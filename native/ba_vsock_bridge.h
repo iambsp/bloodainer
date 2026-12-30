@@ -4,17 +4,18 @@
 // Reusable private same-user Unix domain socket <-> guest AF_VSOCK stream bridge.
 // Interface contract for callers (e.g. buildkit-relay):
 //   - Set BA_VSOCK_UDS_PATH=/path/to/private.sock (created 0600, verified via getpeereid == geteuid()).
-//   - Connect to BA_VSOCK_UDS_PATH; each UDS connection maps 1:1 to a virtio-vsock stream
-//     (host_cid=2, host_port=40001+slot) -> (guest_cid=3, guest_port=1024).
-//   - Stream carries raw binary bytes bidirectionally with virtio-vsock credit flow control,
-//     half-close (OP_SHUTDOWN), reset (OP_RST), and cleanup on disconnect.
-//   - Supports up to BA_VSOCK_MAX_CONNS (8) concurrent independent streams.
-//   - Zero periodic wakeups when idle (blocks in poll(..., -1)).
+//   - Set BA_VSOCK_GUEST_PORT=<port> (optional, default 1025; distinct from BAV1 supervisor port 1024).
+//   - Each UDS connection maps 1:1 to a virtio-vsock stream:
+//     (host_cid=2, host_port=40001+slot) -> (guest_cid=3, guest_port).
+//   - Supports up to BA_VSOCK_MAX_CONNS (8) concurrent raw binary streams with credit backpressure,
+//     half-close (OP_SHUTDOWN), reset (OP_RST), slot reuse, and teardown cleanup.
+//   - Blocks in poll(..., -1) with zero periodic wakeups when idle.
 
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,18 +26,22 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#define BA_VSOCK_MAX_CONNS      8
-#define BA_VSOCK_BASE_HPORT     40001u
-#define BA_VSOCK_CHUNK_SIZE     2048u
+#define BA_VSOCK_MAX_CONNS          8
+#define BA_VSOCK_BASE_HPORT         40001u
+#define BA_VSOCK_DEFAULT_GPORT      1025u
+#define BA_VSOCK_CHUNK_SIZE         2048u
+#define BA_VSOCK_G2H_CAP            65536u
 
-#define BA_VSOCK_SHUT_RD        1u
-#define BA_VSOCK_SHUT_WR        2u
+#define BA_VSOCK_SHUT_RCV           1u
+#define BA_VSOCK_SHUT_SEND          2u
 
 typedef struct {
     bool     active;
+    bool     connect_sent;
     bool     connected;
     bool     host_eof;
     bool     guest_eof;
+    bool     rd_ready;
     int      uds_fd;
     uint32_t host_port;
     uint32_t guest_port;
@@ -45,26 +50,44 @@ typedef struct {
     uint32_t peer_fwd_cnt;
     uint32_t host_fwd_cnt;
     uint32_t last_credit_fwd_cnt;
+    uint32_t g2h_head;
+    uint32_t g2h_len;
+    uint8_t  g2h_buf[BA_VSOCK_G2H_CAP];
 } ba_vsock_conn_t;
 
 typedef struct {
     int             listen_fd;
     int             wake_pipe[2];
     char            uds_path[256];
+    uint32_t        guest_port;
     bool            enabled;
+    atomic_bool     stop;
+    atomic_bool     event_pending;
     pthread_mutex_t mu;
     ba_vsock_conn_t conns[BA_VSOCK_MAX_CONNS];
     uint64_t        accepts;
     uint64_t        peer_rejects;
     uint64_t        bytes_h2g;
     uint64_t        bytes_g2h;
+    uint64_t        resets;
 } ba_vsock_bridge_t;
 
-static inline int ba_vsock_bridge_open(ba_vsock_bridge_t *b, const char *uds_path) {
+static inline uint32_t ba_vsock_parse_guest_port(const char *env_val) {
+    if (!env_val || env_val[0] == '\0') return BA_VSOCK_DEFAULT_GPORT;
+    char *end = NULL;
+    unsigned long v = strtoul(env_val, &end, 10);
+    if (end == env_val || *end != '\0' || v == 0 || v > 65535ul) {
+        return BA_VSOCK_DEFAULT_GPORT;
+    }
+    return (uint32_t)v;
+}
+
+static inline int ba_vsock_bridge_open(ba_vsock_bridge_t *b, const char *uds_path, uint32_t guest_port) {
     memset(b, 0, sizeof(*b));
     b->listen_fd = -1;
     b->wake_pipe[0] = -1;
     b->wake_pipe[1] = -1;
+    b->guest_port = guest_port ? guest_port : BA_VSOCK_DEFAULT_GPORT;
     for (int i = 0; i < BA_VSOCK_MAX_CONNS; i++) b->conns[i].uds_fd = -1;
     pthread_mutex_init(&b->mu, NULL);
 
@@ -107,16 +130,21 @@ static inline int ba_vsock_bridge_open(ba_vsock_bridge_t *b, const char *uds_pat
     b->listen_fd = fd;
     memcpy(b->uds_path, uds_path, plen + 1);
     b->enabled = true;
-    fprintf(stderr, "VSOCK_BRIDGE listening path=%s mode=0600 max_conns=%d\n",
-            b->uds_path, BA_VSOCK_MAX_CONNS);
+    fprintf(stderr, "VSOCK_BRIDGE listening path=%s mode=0600 guest_port=%u max_conns=%d\n",
+            b->uds_path, b->guest_port, BA_VSOCK_MAX_CONNS);
     return 0;
 }
 
-static inline void ba_vsock_bridge_close(ba_vsock_bridge_t *b) {
+static inline void ba_vsock_bridge_wake(ba_vsock_bridge_t *b) {
     if (b->wake_pipe[1] >= 0) {
         char c = 1;
         (void)write(b->wake_pipe[1], &c, 1);
     }
+}
+
+static inline void ba_vsock_bridge_close(ba_vsock_bridge_t *b) {
+    atomic_store(&b->stop, true);
+    ba_vsock_bridge_wake(b);
     pthread_mutex_lock(&b->mu);
     for (int i = 0; i < BA_VSOCK_MAX_CONNS; i++) {
         if (b->conns[i].uds_fd >= 0) {
@@ -140,7 +168,7 @@ static inline void ba_vsock_bridge_close(ba_vsock_bridge_t *b) {
     pthread_mutex_destroy(&b->mu);
 }
 
-static inline int ba_vsock_bridge_accept(ba_vsock_bridge_t *b, uint32_t guest_port) {
+static inline int ba_vsock_bridge_accept(ba_vsock_bridge_t *b) {
     if (!b->enabled || b->listen_fd < 0) return -1;
     int cfd = accept(b->listen_fd, NULL, NULL);
     if (cfd < 0) return -1;
@@ -163,7 +191,7 @@ static inline int ba_vsock_bridge_accept(ba_vsock_bridge_t *b, uint32_t guest_po
             b->conns[i].active = true;
             b->conns[i].uds_fd = cfd;
             b->conns[i].host_port = BA_VSOCK_BASE_HPORT + (uint32_t)i;
-            b->conns[i].guest_port = guest_port;
+            b->conns[i].guest_port = b->guest_port;
             b->conns[i].peer_buf_alloc = 65536u;
             b->accepts++;
             break;
@@ -196,6 +224,20 @@ static inline void ba_vsock_bridge_reset_slot(ba_vsock_bridge_t *b, int slot) {
     }
     b->conns[slot].active = false;
     b->conns[slot].connected = false;
+    b->conns[slot].connect_sent = false;
+    b->conns[slot].g2h_head = 0;
+    b->conns[slot].g2h_len = 0;
+    b->resets++;
+}
+
+static inline void ba_vsock_bridge_dump_stats(const ba_vsock_bridge_t *b) {
+    fprintf(stderr, "VSOCK_BRIDGE_STATS accepts=%llu peer_rejects=%llu bytes_h2g=%llu bytes_g2h=%llu resets=%llu guest_port=%u\n",
+            (unsigned long long)b->accepts,
+            (unsigned long long)b->peer_rejects,
+            (unsigned long long)b->bytes_h2g,
+            (unsigned long long)b->bytes_g2h,
+            (unsigned long long)b->resets,
+            b->guest_port);
 }
 
 #endif
