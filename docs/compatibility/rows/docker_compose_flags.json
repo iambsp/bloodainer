@@ -6,1423 +6,1423 @@
       "id": "docker compose attach::--detach-keys",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose attach::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose attach::--index",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose attach::--no-stdin",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose attach::--sig-proxy",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose bridge convert::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose bridge convert::--output",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose bridge convert::--templates",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose bridge convert::--transformation",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose bridge convert::--yes",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose bridge::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--build-arg",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--builder",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--check",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--memory",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--no-cache",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--print",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--provenance",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--pull",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--push",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--sbom",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--ssh",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose build::--with-dependencies",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose commit::--author",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose commit::--change",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose commit::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose commit::--index",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose commit::--message",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose commit::--pause",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--environment",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--format",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--hash",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--images",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--lock-image-digests",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--models",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--networks",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--no-consistency",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--no-env-resolution",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--no-interpolate",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--no-normalize",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--no-path-resolution",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--output",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--profiles",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--resolve-image-digests",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--services",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--variables",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose config::--volumes",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose cp::--all",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose cp::--archive",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose cp::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose cp::--follow-link",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose cp::--index",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--build",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--force-recreate",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--no-build",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--no-recreate",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--pull",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--quiet-pull",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--remove-orphans",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--scale",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose create::--yes",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose down::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose down::--remove-orphans",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose down::--rmi",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose down::--timeout",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose down::--volumes",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose events::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose events::--json",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose events::--since",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose events::--until",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose exec::--detach",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose exec::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose exec::--env",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose exec::--index",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose exec::--no-tty",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose exec::--privileged",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose exec::--user",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose exec::--workdir",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose export::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose export::--index",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose export::--output",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose images::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose images::--format",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose images::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose kill::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose kill::--remove-orphans",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose kill::--signal",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--follow",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--index",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--no-color",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--no-log-prefix",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--since",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--tail",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--timestamps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose logs::--until",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ls::--all",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ls::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ls::--filter",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ls::--format",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ls::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose pause::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose port::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose port::--index",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose port::--protocol",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--all",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--filter",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--format",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--no-trunc",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--orphans",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--services",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose ps::--status",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose publish::--app",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose publish::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose publish::--oci-version",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose publish::--resolve-image-digests",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose publish::--with-env",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose publish::--yes",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose pull::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose pull::--ignore-buildable",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose pull::--ignore-pull-failures",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose pull::--include-deps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose pull::--policy",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose pull::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose push::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose push::--ignore-missing",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose push::--include-deps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose push::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose restart::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose restart::--no-deps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose restart::--timeout",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose rm::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose rm::--force",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose rm::--stop",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose rm::--volumes",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--build",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--cap-add",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--cap-drop",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--detach",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--entrypoint",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--env",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--env-from-file",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--interactive",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--label",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--name",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--no-deps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--no-recreate",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--no-tty",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--publish",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--pull",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--quiet-build",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--quiet-pull",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--remove-orphans",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--rm",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--service-ports",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--use-aliases",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--user",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--volume",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose run::--workdir",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose scale::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose scale::--no-deps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose start::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose start::--wait",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose start::--wait-timeout",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stats::--aggregate",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stats::--all",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stats::--all-projects",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stats::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stats::--format",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stats::--no-stream",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stats::--no-trunc",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stop::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose stop::--timeout",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose top::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose unpause::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--abort-on-container-exit",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--abort-on-container-failure",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--always-recreate-deps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--attach",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--attach-dependencies",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--build",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--detach",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--exit-code-from",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--force-recreate",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--menu",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--no-attach",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--no-build",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--no-color",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--no-deps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--no-log-prefix",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--no-recreate",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--no-start",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--pull",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--quiet-build",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--quiet-pull",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--remove-orphans",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--renew-anon-volumes",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--scale",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--timeout",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--timestamps",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--wait",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--wait-timeout",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--watch",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose up::--yes",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose version::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose version::--format",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose version::--short",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose volumes::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose volumes::--format",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose volumes::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose wait::--down-project",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose wait::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose watch::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose watch::--no-up",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose watch::--prune",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose watch::--quiet",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--all-resources",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--ansi",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--compatibility",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--dry-run",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--env-file",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--file",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--parallel",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--profile",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--progress",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--project-directory",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     },
     {
       "id": "docker compose::--project-name",
       "kind": "cli_flag",
       "status": "unverified",
-      "evidence": "docker_compose --help (max_depth=2)"
+      "evidence": "docker_compose --help (cycle-guarded to leaves)"
     }
   ]
 }
