@@ -248,14 +248,30 @@ int32_t ba_api_cleanup(const char *path) {
     return rc;
 }
 
-int32_t ba_api_stage(int32_t fd, int64_t length, const char *root, uint8_t *out, uint64_t cap) {
+int32_t ba_api_private_dir(const char *path) {
+    if (mkdir(path, 0700) && errno != EEXIST) return -1;
+    struct stat st;
+    if (lstat(path, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077)) return -1;
+    return 0;
+}
+
+int32_t ba_api_prepare(const char *root, uint8_t *out, uint64_t cap) {
     char temp[PATH_MAX];
     int n = snprintf(temp, sizeof(temp), "%s/.upload-XXXXXX", root);
     if (n < 0 || (size_t)n >= sizeof(temp) || (uint64_t)n >= cap) return -3;
-    if (mkdir(root, 0700) && errno != EEXIST) return -3;
-    struct stat st;
-    if (lstat(root, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
-        (st.st_mode & 077) || !mkdtemp(temp)) return -3;
+    if (ba_api_private_dir(root) || !mkdtemp(temp)) return -3;
+    memcpy(out, temp, (size_t)n + 1);
+    return n;
+}
+
+int32_t ba_api_stage(int32_t fd, int64_t length, const char *root, uint8_t *out, uint64_t cap) {
+    char temp[PATH_MAX];
+    int n = ba_api_prepare(root, (uint8_t *)temp, sizeof(temp));
+    if (n < 0) return n;
+    if ((uint64_t)n >= cap) {
+        ba_api_cleanup(temp);
+        return -3;
+    }
     int parent = open(temp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     int wire = -1, context = -1, rc = -3;
     if (parent < 0 || mkdirat(parent, "context", 0700)) goto done;
