@@ -8,6 +8,8 @@ extern service BaNative {
     fn hvf_max_vcpus() -> u32 = "ba_hvf_max_vcpus"
     fn hvf_guest_smoke_test() -> i64 = "ba_hvf_guest_smoke_test"
     fn hvf_pl011_boot_test() -> i64 = "ba_hvf_pl011_boot_test"
+    fn hvf_virtio_mmio_test() -> i64 = "ba_hvf_virtio_mmio_test"
+    fn hvf_boot_kernel(image_path: std.ffi.CStr, dtb_path: std.ffi.CStr, ram_mb: u64) -> i64 = "ba_hvf_boot_kernel"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
     fn host_compressor_bytes() -> u64 = "ba_host_compressor_bytes"
@@ -63,6 +65,51 @@ priv fn run_vm_pl011() -> u8 needs { BaNative, std.sys.Stdio } {
     } else {
         std.sys.Stdio.eprintln("FAIL vm-boot-pl011: rc=$n")
         1
+    }
+}
+
+priv fn run_vm_virtio() -> u8 needs { BaNative, std.sys.Stdio } {
+    let rc = BaNative.hvf_virtio_mmio_test()
+    if (rc == 1) {
+        std.sys.Stdio.write_out("PASS vm-virtio-test: guest probed virtio-mmio v2 balloon and negotiated VIRTIO_BALLOON_F_REPORTING\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-virtio-test: rc=$rc")
+        1
+    }
+}
+
+priv fn run_boot_kernel(image_path: str, ram_mb: u64) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
+    let dtb_path = "/tmp/bloodainer-boot.dtb"
+    let ram_bytes = ram_mb * 1024 * 1024
+    let dtb = build_arm64_linux_dtb(0x80000000, ram_bytes, 1, "console=ttyAMA0 earlycon=pl011,0x09000000 root=/dev/vda rw")
+    std.sys.Fs.write_atomic(dtb_path, dtb.view_of()) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("failed writing dtb: $path")
+            return 1
+        }
+    }
+    provide { std.mem.Arena } {
+        let c_img = std.ffi.CStr.from_str(image_path) catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("invalid image path")
+                return 2
+            }
+        }
+        let c_dtb = std.ffi.CStr.from_str(dtb_path) catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("invalid dtb path")
+                return 2
+            }
+        }
+        let exits = BaNative.hvf_boot_kernel(c_img, c_dtb, ram_mb)
+        if (exits >= 0) {
+            std.sys.Stdio.write_out("boot exited cleanly after $exits VM exits\n") catch { _ => () }
+            0
+        } else {
+            std.sys.Stdio.eprintln("boot failed rc=$exits")
+            1
+        }
     }
 }
 
@@ -146,6 +193,19 @@ pub fn main() -> u8 {
                 run_vm_smoke()
             } else if (cmd == "vm-boot-pl011") {
                 run_vm_pl011()
+            } else if (cmd == "vm-virtio-test") {
+                run_vm_virtio()
+            } else if (cmd == "boot") {
+                if (args.len() < 2) {
+                    std.sys.Stdio.eprintln("usage: bloodainer boot <arm64-Image> [ram_mb]")
+                    return 2
+                }
+                let mb: u64 = if (args.len() > 2) {
+                    std.num.parse_u64(args[2]) catch { _ => 512 }
+                } else {
+                    512
+                }
+                run_boot_kernel(args[1], mb)
             } else if (cmd == "dtb") {
                 let out = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.dtb" }
                 run_dtb(out)
@@ -186,7 +246,7 @@ pub fn main() -> u8 {
                     0
                 }
             } else {
-                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | dtb [out.dtb] | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
+                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-virtio-test | boot <Image> [ram_mb] | dtb [out.dtb] | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
                 2
             }
         }

@@ -10,6 +10,8 @@ Package {
             "ba_hvf_max_vcpus",
             "ba_hvf_guest_smoke_test",
             "ba_hvf_pl011_boot_test",
+            "ba_hvf_virtio_mmio_test",
+            "ba_hvf_boot_kernel",
             "ba_host_mem_bytes",
             "ba_host_free_bytes",
             "ba_host_compressor_bytes",
