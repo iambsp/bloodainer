@@ -73,6 +73,12 @@ def compare(rows_dir):
         ok, _, _, _ = check_set("podman_cli_flags", pod_flags["flags"], rows_dir)
         all_ok = all_ok and ok
 
+    pod_linux_path = UP / "podman_linux_flags_snapshot.json"
+    if pod_linux_path.exists():
+        pod_linux = json.loads(pod_linux_path.read_text())
+        ok, _, _, _ = check_set("podman_linux_cli_flags", pod_linux["flags"], rows_dir)
+        all_ok = all_ok and ok
+
     # Separate 38-category summary check
     inv = json.loads(INV_PATH.read_text())
     counts = Counter(item["status"] for item in inv["items"])
