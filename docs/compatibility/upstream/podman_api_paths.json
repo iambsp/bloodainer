@@ -200,5 +200,7 @@
     "POST /libpod/volumes/{name}/import",
     "PUT /libpod/containers/{name}/archive",
     "PUT /libpod/manifests/{name}"
-  ]
+  ],
+  "sha256": "7d75085e82a2016d5cf88f8e6dd039479c1e35bdecbbd4c8119ea3500eb85d3d",
+  "advertised_api_version": "unknown"
 }
