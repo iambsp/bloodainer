@@ -1839,14 +1839,36 @@ int64_t ba_hvf_net_live_test(void) {
     fflush(stdout);
     return 1;
 }
+struct ba_boot_watchdog {
+    hv_vcpu_t vcpu;
+    atomic_bool done;
+    atomic_bool expired;
+};
+
+static void *ba_boot_watch(void *opaque) {
+    struct ba_boot_watchdog *watchdog = opaque;
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 30ull * NSEC_PER_SEC;
+    while (!atomic_load(&watchdog->done)) {
+        usleep(10000);
+        if (atomic_load(&watchdog->done)) break;
+        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) {
+            atomic_store(&watchdog->expired, true);
+            (void)hv_vcpus_exit(&watchdog->vcpu, 1);
+        }
+    }
+    return NULL;
+}
+
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
-int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, const char *initrd_path, uint64_t ram_mb) {
+int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ram_mb,
+                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap) {
+    if (serial_cap == 0) serial = NULL;
     const uint64_t ram_base = 0x80000000ull;
     const uint64_t pl011_gpa = 0x09000000ull;
     const uint64_t virtio_gpa = 0x0A000000ull;
     size_t ram_sz = 0;
-    if (!image_path || !dtb_path || safe_mb_to_bytes(ram_mb, &ram_sz) != 0 || ram_sz < (64u * 1024u * 1024u)) {
+    if (!image_path || !dtb || dlen < 40 || dlen > 0x200000u || safe_mb_to_bytes(ram_mb, &ram_sz) != 0 || ram_sz < (64u * 1024u * 1024u)) {
         return -1;
     }
     FILE *kf = fopen(image_path, "rb");
@@ -1860,22 +1882,12 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
     }
     size_t klen = (size_t)klen_l;
 
-    FILE *df = fopen(dtb_path, "rb");
-    if (!df) { fclose(kf); return -4; }
-    fseek(df, 0, SEEK_END);
-    long dlen_l = ftell(df);
-    fseek(df, 0, SEEK_SET);
-    if (dlen_l < 40 || (size_t)dlen_l > 0x200000u) {
-        fclose(df); fclose(kf); return -5;
-    }
-    size_t dlen = (size_t)dlen_l;
-
-    if (hv_vm_create(NULL) != HV_SUCCESS) { fclose(df); fclose(kf); return -6; }
+    if (hv_vm_create(NULL) != HV_SUCCESS) { fclose(kf); return -6; }
     {
         hv_gic_config_t gcfg = hv_gic_config_create();
         if (!gcfg) {
             (void)hv_vm_destroy();
-            fclose(df); fclose(kf);
+            fclose(kf);
             return -61;
         }
         if (hv_gic_config_set_distributor_base(gcfg, 0x08000000ull) != HV_SUCCESS ||
@@ -1883,7 +1895,7 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
             hv_gic_create(gcfg) != HV_SUCCESS) {
             os_release(gcfg);
             (void)hv_vm_destroy();
-            fclose(df); fclose(kf);
+            fclose(kf);
             return -62;
         }
         os_release(gcfg);
@@ -1891,20 +1903,19 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
     void *hva = mmap(NULL, ram_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (hva == MAP_FAILED) {
         (void)hv_vm_destroy();
-        fclose(df); fclose(kf);
+        fclose(kf);
         return -7;
     }
 
     const size_t kern_off = 0x200000u; // 2 MiB aligned
     const size_t dtb_off = ram_sz - 0x200000u;
-    if (fread((uint8_t *)hva + kern_off, 1, klen, kf) != klen ||
-        fread((uint8_t *)hva + dtb_off, 1, dlen, df) != dlen) {
-        fclose(df); fclose(kf);
+    if (fread((uint8_t *)hva + kern_off, 1, klen, kf) != klen) {
+        fclose(kf);
         (void)munmap(hva, ram_sz);
         (void)hv_vm_destroy();
         return -8;
     }
-    fclose(df);
+    memcpy((uint8_t *)hva + dtb_off, dtb, dlen);
     fclose(kf);
 
     if (initrd_path && initrd_path[0] != '\0') {
@@ -1918,7 +1929,7 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
         long rlen_l = ftell(rf);
         fseek(rf, 0, SEEK_SET);
         const size_t initrd_off = 0x04000000u; // 64 MiB offset inside guest RAM
-        if (rlen_l <= 0 || initrd_off >= dtb_off || (size_t)rlen_l > (dtb_off - initrd_off)) {
+        if (rlen_l <= 0 || klen > initrd_off - kern_off || initrd_off >= dtb_off || (size_t)rlen_l > (dtb_off - initrd_off)) {
             fclose(rf);
             (void)munmap(hva, ram_sz);
             (void)hv_vm_destroy();
@@ -1969,37 +1980,52 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
     vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
     vdevs[3].device_features = (1ull << 32);                     // VERSION_1
 
-    // Optional backing disk for virtio-blk slot 1 (0x0A001000) when present at /tmp/bloodainer-root.raw
-    int blk_fd = open("/tmp/bloodainer-root.raw", O_RDWR | O_NOFOLLOW);
-    uint64_t blk_size_bytes = 0;
-    if (blk_fd >= 0) {
-        struct stat bst;
-        if (fstat(blk_fd, &bst) == 0 && bst.st_size > 0) {
-            blk_size_bytes = (uint64_t)bst.st_size;
-        } else {
-            close(blk_fd);
-            blk_fd = -1;
-        }
+    // Assign CPU 0's affinity before running it. Without this, HVF cannot bind
+    // the vCPU to its redistributor and Linux's local timer interrupt never wakes it.
+    int64_t result = -12;
+    if (hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_MPIDR_EL1, 0x80000000ull) != HV_SUCCESS ||
+        hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull) != HV_SUCCESS ||
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, ram_base + kern_off) != HV_SUCCESS ||
+        hv_vcpu_set_reg(vcpu, HV_REG_X0, ram_base + dtb_off) != HV_SUCCESS) {
+        goto cleanup;
+    }
+    hv_ipa_t redistributor_base = 0;
+    uint32_t vtimer_intid = 0, ptimer_intid = 0;
+    if (hv_gic_get_redistributor_base(vcpu, &redistributor_base) != HV_SUCCESS ||
+        redistributor_base != 0x080A0000ull ||
+        hv_gic_get_intid(HV_GIC_INT_EL1_VIRTUAL_TIMER, &vtimer_intid) != HV_SUCCESS ||
+        hv_gic_get_intid(HV_GIC_INT_EL1_PHYSICAL_TIMER, &ptimer_intid) != HV_SUCCESS ||
+        vtimer_intid != 27 || ptimer_intid != 30) {
+        fprintf(stderr, "boot: HVF GIC timer layout disagrees with the device tree\n");
+        goto cleanup;
     }
 
-    (void)hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull);
-    (void)hv_vcpu_set_reg(vcpu, HV_REG_PC, ram_base + kern_off);
-    (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, ram_base + dtb_off);
-
+    // No implicit host disk or network on a workload VM.
+    if (serial) {
+        for (size_t i = 0; i < 4; i++) vdevs[i].device_id = 0;
+    }
     int64_t exits = 0;
+    uint64_t serial_len = 0;
+    uint32_t uart_imsc = 0;
+    struct ba_boot_watchdog watchdog = { .vcpu = vcpu };
+    pthread_t watchdog_thread;
+    if (pthread_create(&watchdog_thread, NULL, ba_boot_watch, &watchdog) != 0) goto cleanup;
+
     for (int i = 0; i < 2000000; i++) {
+        if (atomic_load(&watchdog.expired)) {
+            result = -13;
+            break;
+        }
         if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info) {
             fprintf(stderr, "ba_hvf_boot_kernel: hv_vcpu_run failed at exit %lld\n", (long long)exits);
             break;
         }
         exits++;
-        if (exit_info->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
-            (void)hv_vcpu_set_vtimer_mask(vcpu, true);
-            continue;
-        }
         if (exit_info->reason == HV_EXIT_REASON_CANCELED) {
             continue;
         }
+        // With Apple's hardware GIC the virtual timer is routed directly to
+        // PPI 27. An unexpected userspace timer exit must fail closed.
         if (exit_info->reason != HV_EXIT_REASON_EXCEPTION) {
             fprintf(stderr, "ba_hvf_boot_kernel: exit reason=%u at exit %lld\n",
                     (unsigned)exit_info->reason, (long long)exits);
@@ -2022,8 +2048,7 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
                     ? 0ull : (uint64_t)-1;
                 (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, ret);
             } else if (fn == 0x84000008ull) { // PSCI_SYSTEM_OFF
-                fprintf(stdout, "\n[bloodainer] PSCI SYSTEM_OFF after %lld VM exits\n", (long long)exits);
-                fflush(stdout);
+                result = serial ? (int64_t)serial_len : exits;
                 break;
             } else if (fn == 0x84000009ull) { // PSCI_SYSTEM_RESET
                 fprintf(stdout, "\n[bloodainer] PSCI SYSTEM_RESET after %lld VM exits\n", (long long)exits);
@@ -2049,12 +2074,28 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
                 if (wnr && off == 0) {
                     uint64_t val = 0;
                     if (srt < 31) (void)hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val);
-                    fputc((int)(val & 0xFFu), stdout);
-                    fflush(stdout);
+                    if (serial) {
+                        if (serial_len >= serial_cap) {
+                            result = -14;
+                            break;
+                        }
+                        serial[serial_len++] = (uint8_t)val;
+                    } else {
+                        fputc((int)(val & 0xFFu), stdout);
+                        fflush(stdout);
+                    }
+                } else if (wnr && off == 0x038) {
+                    uint64_t val = 0;
+                    if (srt < 31) (void)hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val);
+                    uart_imsc = (uint32_t)val;
+                    (void)hv_gic_set_spi(33u, (uart_imsc & 0x20u) != 0);
                 } else if (!wnr && srt < 31) {
                     uint64_t rval = 0ull;
                     switch (off) {
                         case 0x018: rval = 0x90ull; break; // UARTFR: TXFE | RXFE
+                        case 0x038: rval = uart_imsc; break;
+                        case 0x03C: rval = 0x20u; break; // raw TX interrupt: FIFO empty
+                        case 0x040: rval = uart_imsc & 0x20u; break;
                         case 0xFE0: rval = 0x11ull; break; // PeriphID0
                         case 0xFE4: rval = 0x10ull; break; // PeriphID1
                         case 0xFE8: rval = 0x34ull; break; // PeriphID2 (rev 3, ARM)
@@ -2093,13 +2134,6 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
                                 (void)hv_gic_set_spi(48u, true);
                                 (void)hv_gic_set_spi(48u, false);
                             }
-                        }
-                    } else if (slot == 1 && off == 0x050 && blk_fd >= 0) {
-                        uint32_t punched = 0;
-                        if (ba_virtio_blk_handle_notify(&vdevs[1], blk_fd, blk_size_bytes,
-                                                        (uint8_t *)hva, ram_base, ram_sz, &punched) == 0) {
-                            (void)hv_gic_set_spi(49u, true);
-                            (void)hv_gic_set_spi(49u, false);
                         }
                     }
                 } else if (srt < 31) {
@@ -2140,16 +2174,14 @@ int64_t ba_hvf_boot_kernel_initrd(const char *image_path, const char *dtb_path, 
         }
     }
 
-    if (blk_fd >= 0) close(blk_fd);
+    atomic_store(&watchdog.done, true);
+    (void)pthread_join(watchdog_thread, NULL);
+cleanup:
     (void)hv_vcpu_destroy(vcpu);
     (void)hv_vm_unmap(ram_base, ram_sz);
     (void)munmap(hva, ram_sz);
     (void)hv_vm_destroy();
-    return exits;
-}
-
-int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_t ram_mb) {
-    return ba_hvf_boot_kernel_initrd(image_path, dtb_path, NULL, ram_mb);
+    return result;
 }
 
 uint64_t ba_host_mem_bytes(void) {
