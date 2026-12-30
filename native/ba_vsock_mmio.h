@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define BA_VSOCK_QUEUE_CAP      256u
 #define BA_VSOCK_VIRTIO_V1      (UINT64_C(1) << 32)
@@ -73,6 +74,11 @@ typedef struct {
     uint32_t peer_buf_alloc;
     uint32_t peer_fwd_cnt;
     uint32_t host_fwd_cnt;
+    uint32_t last_credit_fwd_cnt;
+    uint64_t next_retry_ns;
+    uint32_t retry_count;
+    uint32_t max_retries;
+    bool retry_armed;
 
     // Live probe state machine
     // 0=idle, 1=req_sent, 2=connected, 3=ping_sent, 4=pong_verified, 5=poweroff_sent, 6=done, 99=failed
@@ -131,6 +137,7 @@ static inline bool ba_vs_vq_valid(const ba_vsock_vq_t *q, uint64_t ram_base, uin
 
 static inline void ba_vsock_init(ba_vsock_dev_t *d, const char *marker) {
     memset(d, 0, sizeof(*d));
+    d->max_retries = 100u;
     if (marker && marker[0] != '\0') {
         size_t n = strlen(marker);
         if (n >= sizeof(d->marker)) n = sizeof(d->marker) - 1;
@@ -321,6 +328,7 @@ static inline void ba_vsock_handle_guest_pkt(ba_vsock_dev_t *d, uint8_t *hva, ui
     d->peer_fwd_cnt = hdr->fwd_cnt;
 
     if (hdr->op == BA_VSOCK_OP_CREDIT_REQUEST) {
+        d->last_credit_fwd_cnt = d->host_fwd_cnt;
         (void)ba_vsock_send_op(d, hva, ram_base, ram_sz, BA_VSOCK_OP_CREDIT_UPDATE, NULL, 0);
         return;
     }
@@ -329,11 +337,15 @@ static inline void ba_vsock_handle_guest_pkt(ba_vsock_dev_t *d, uint8_t *hva, ui
                 (unsigned long long)hdr->dst_cid, (unsigned)hdr->dst_port,
                 (unsigned long long)hdr->src_cid, (unsigned)hdr->src_port);
         d->probe_state = 2;
+        d->retry_armed = false;
         return;
     }
     if (hdr->op == BA_VSOCK_OP_RW && plen > 0) {
         d->host_fwd_cnt += plen;
-        (void)ba_vsock_send_op(d, hva, ram_base, ram_sz, BA_VSOCK_OP_CREDIT_UPDATE, NULL, 0);
+        if (d->host_fwd_cnt - d->last_credit_fwd_cnt >= (BA_VSOCK_BUF_ALLOC / 2u)) {
+            d->last_credit_fwd_cnt = d->host_fwd_cnt;
+            (void)ba_vsock_send_op(d, hva, ram_base, ram_sz, BA_VSOCK_OP_CREDIT_UPDATE, NULL, 0);
+        }
         if (d->rx_accum_len + plen <= sizeof(d->rx_accum)) {
             memcpy(d->rx_accum + d->rx_accum_len, payload, plen);
             d->rx_accum_len += plen;
@@ -364,7 +376,19 @@ static inline void ba_vsock_handle_guest_pkt(ba_vsock_dev_t *d, uint8_t *hva, ui
         return;
     }
     if (hdr->op == BA_VSOCK_OP_RST && d->probe_state == 1) {
-        // Guest agent might not have called bind()/listen() yet; retry shortly.
+        // Guest agent might not have called bind()/listen() yet; back off 10ms with bounded retries.
+        if (d->retry_count >= d->max_retries) {
+            d->retry_armed = false;
+            d->probe_state = 99;
+            fprintf(stderr, "VSOCK_HOST retry_deadline_exceeded retries=%u\n", d->retry_count);
+            return;
+        }
+        d->retry_count++;
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+        d->next_retry_ns = now + 10000000ull;
+        d->retry_armed = true;
         d->probe_state = 0;
         return;
     }
@@ -445,8 +469,13 @@ static inline void ba_vsock_probe_tick(ba_vsock_dev_t *d, uint8_t *hva, uint64_t
     if (!(d->status & 4u)) return; // DRIVER_OK
 
     if (d->probe_state == 0) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        uint64_t now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+        if (d->next_retry_ns != 0 && now < d->next_retry_ns) return;
         if (ba_vsock_send_op(d, hva, ram_base, ram_sz, BA_VSOCK_OP_REQUEST, NULL, 0)) {
             d->probe_state = 1;
+            d->retry_armed = false;
             fprintf(stderr, "VSOCK_HOST tx OP_REQUEST\n");
         }
     } else if (d->probe_state == 2) {

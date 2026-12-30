@@ -1912,6 +1912,8 @@ struct ba_boot_watchdog {
     hv_vcpu_t vcpu;
     atomic_bool done;
     atomic_bool expired;
+    atomic_bool vsock_wake_armed;
+    atomic_uint_fast64_t vsock_wake_ns;
 };
 
 static void *ba_boot_watch(void *opaque) {
@@ -1920,9 +1922,19 @@ static void *ba_boot_watch(void *opaque) {
     while (!atomic_load(&watchdog->done)) {
         usleep(10000);
         if (atomic_load(&watchdog->done)) break;
-        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now >= deadline) {
             atomic_store(&watchdog->expired, true);
+            atomic_store(&watchdog->vsock_wake_armed, false);
             (void)hv_vcpus_exit(&watchdog->vcpu, 1);
+        } else if (atomic_load(&watchdog->vsock_wake_armed)) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            uint64_t mono_now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+            if (mono_now >= atomic_load(&watchdog->vsock_wake_ns)) {
+                atomic_store(&watchdog->vsock_wake_armed, false);
+                (void)hv_vcpus_exit(&watchdog->vcpu, 1);
+            }
         }
     }
     return NULL;
@@ -2084,6 +2096,21 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
             break;
         }
         exits++;
+        if (vsock_dev.probe_enabled && vsock_dev.probe_state == 0) {
+            ba_vsock_probe_tick(&vsock_dev, hva, ram_base, ram_sz);
+            if (vsock_dev.retry_armed) {
+                atomic_store(&watchdog.vsock_wake_ns, vsock_dev.next_retry_ns);
+                atomic_store(&watchdog.vsock_wake_armed, true);
+            } else {
+                atomic_store(&watchdog.vsock_wake_armed, false);
+            }
+            if (vsock_dev.irq_pending) {
+                vsock_dev.irq_pending = false;
+                vsock_dev.irqs++;
+                (void)hv_gic_set_spi(50u, true);
+                (void)hv_gic_set_spi(50u, false);
+            }
+        }
         if (exit_info->reason == HV_EXIT_REASON_CANCELED) {
             continue;
         }
@@ -2216,7 +2243,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                                 break;
                             }
                         }
-                    } else if (slot == 2 && !serial) {
+                        } else if (slot == 2 && !serial) {
                         ba_vsock_mmio_write(&vsock_dev, off, (uint32_t)val);
                         vdevs[2].status = vsock_dev.status;
                         if (off == 0x050) {
@@ -2226,6 +2253,12 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                                 vsock_dev.event_notifies++;
                             }
                             ba_vsock_probe_tick(&vsock_dev, hva, ram_base, ram_sz);
+                            if (vsock_dev.retry_armed) {
+                                atomic_store(&watchdog.vsock_wake_ns, vsock_dev.next_retry_ns);
+                                atomic_store(&watchdog.vsock_wake_armed, true);
+                            } else {
+                                atomic_store(&watchdog.vsock_wake_armed, false);
+                            }
                             if (vsock_dev.irq_pending) {
                                 vsock_dev.irq_pending = false;
                                 vsock_dev.irqs++;
