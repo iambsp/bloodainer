@@ -4,6 +4,11 @@ Package {
     entry: "bloodainer.main"
     ffi: Ffi {
         symbols: [
+            "ba_image_context",
+            "ba_image_close",
+            "ba_image_read",
+            "ba_image_hash",
+            "ba_image_publish",
             "ba_geteuid",
             "ba_unlink_path",
             "ba_set_sock_timeouts",
@@ -36,7 +41,7 @@ Package {
             "ba_set_pcore_qos",
         ]
         macos: Link {
-            c_sources: ["native/ba_shim.c"]
+            c_sources: ["native/ba_shim.c", "native/ba_image.c"]
             c_flags: ["-O3", "-Wall", "-Wextra"]
             frameworks: ["Hypervisor"]
         }
