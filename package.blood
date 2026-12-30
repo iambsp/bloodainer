@@ -10,6 +10,14 @@ Package {
             "ba_image_hash",
             "ba_image_publish",
             "ba_api_head",
+            "ba_api_prepare",
+            "ba_api_private_dir",
+            "ba_image_get",
+            "ba_image_gzip_digest",
+            "ba_image_cache",
+            "ba_image_cache_read",
+            "ba_image_cache_store",
+            "ba_image_publish_pull",
             "ba_api_stage",
             "ba_api_cleanup",
             "ba_api_commit_layout",
@@ -45,7 +53,7 @@ Package {
             "ba_set_pcore_qos",
         ]
         macos: Link {
-            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_build_api.c"]
+            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_build_api.c", "native/ba_image_pull.c"]
             c_flags: ["-O3", "-Wall", "-Wextra"]
             libs: ["z"]
             frameworks: ["Hypervisor"]
