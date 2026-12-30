@@ -1662,15 +1662,20 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         return .Some(one_shot_create(mut st, raw_path, body, libpod))
     }
     if (normalized == "/containers/json" && libpod && method == "GET") {
+        poll_active_runs(mut st)
         let show_all = is_query_true(raw_path, "all")
         let listing = "["
         for run in st.runs {
-            if (!show_all) { continue }
+            if (!show_all && run.child_pid <= 0) { continue }
             let .Some(index) = find_container_idx(st, run.id) else { continue }
             let rec = st.containers[index]
             if (listing.len() > 1) { listing.push(",") }
             let exited = if (run.status >= 0) { "true" } else { "false" }
-            listing.push("{\"Id\":\"${run.id}\",\"Image\":\"${json_escape(rec.image)}\",\"Names\":[\"${json_escape(rec.name)}\"],\"State\":\"${rec.state}\",\"Status\":\"${rec.state}\",\"Exited\":$exited,\"ExitCode\":${run.status}}")
+            let ports_arr = match (run.port_spec) {
+                .Some(spec) => format_libpod_ports_json(spec, run.published_port),
+                .None => "[]",
+            }
+            listing.push("{\"Id\":\"${run.id}\",\"Image\":\"${json_escape(rec.image)}\",\"Names\":[\"${json_escape(rec.name)}\"],\"State\":\"${rec.state}\",\"Status\":\"${rec.state}\",\"Exited\":$exited,\"ExitCode\":${run.status},\"Ports\":$ports_arr}")
         }
         listing.push("]")
         return .Some(http_resp("200 OK", "application/json", listing))
@@ -1750,7 +1755,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let c_img = std.ffi.CStr.from_str(st.runtime_kernel) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid kernel path")) }
             let c_base = std.ffi.CStr.from_str(st.runtime_base_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid base path")) }
             let c_state = std.ffi.CStr.from_str(st.runtime_state_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid state path")) }
-            let c_ref = std.ffi.CStr.from_str(st.runs[i].image.reference) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid image reference")) }
+            let c_ref = std.ffi.CStr.from_str(st.runs[i].image.digest) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid image digest")) }
             let c_adapter = std.ffi.CStr.from_str(st.runtime_adapter) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid adapter path")) }
             let arg_count = st.runs[i].args.len().to_u32()
             let args_encoded = encode_null_args(st.runs[i].args.clone())
@@ -1760,7 +1765,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let rc = PortChildNative.spawn(
                 c_exe, c_img, c_base, c_state, c_ref, c_adapter,
                 spec.guest_port.to_u32(), spec.host_port.to_u32(),
-                args_encoded.view_of(), args_encoded.len(), arg_count,
+                args_encoded.view_of(), arg_count,
                 mut pid, mut out_fd, mut err_fd,
             )
             if (rc != 0 || pid <= 0) {

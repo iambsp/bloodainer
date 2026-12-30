@@ -94,6 +94,7 @@ int32_t ba_port_child_spawn(
         size_t max_rem = (size_t)(args_len - off);
         size_t slen = strnlen(s, max_rem);
         if (slen == max_rem) {
+            fprintf(stderr, "ba_port_child_spawn: arg %u missing NUL (off=%llu len=%llu)\n", i, (unsigned long long)off, (unsigned long long)args_len);
             free(argv);
             return -1;
         }

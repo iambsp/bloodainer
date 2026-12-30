@@ -234,6 +234,12 @@ pub fn format_ports_json(spec: PortBindingSpec, published_port: u16) -> str {
     "{\"${json_escape(key)}\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"$published_port\"}]}"
 }
 
+// Format Libpod list container Ports JSON array.
+pub fn format_libpod_ports_json(spec: PortBindingSpec, published_port: u16) -> str {
+    if (published_port == 0) { return "[]" }
+    "[{\"host_ip\":\"127.0.0.1\",\"container_port\":${spec.guest_port},\"host_port\":$published_port,\"range\":1,\"protocol\":\"${json_escape(spec.proto)}\"}]"
+}
+
 pub fn encode_null_args(args: Vec<str>) -> std.bytes.Bytes {
     let out = Vec.new<u8>()
     for arg in args {
@@ -281,7 +287,6 @@ extern service PortChildNative {
         guest_port: u32,
         host_port: u32,
         args_buf: [u8],
-        args_len: u64,
         arg_count: u32,
         mut out_pid: i32,
         mut out_stdout_fd: i32,

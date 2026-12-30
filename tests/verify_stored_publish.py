@@ -82,8 +82,9 @@ def main():
         sock, state = root / "sock", root / "state"
         ref = "localhost/bloodainer-publish:local"
         daemon_log = stack.enter_context((root / "daemon.log").open("w+b"))
+        daemon_env = {**env, "BLOODAINER_NET_ADAPTER": str(adapter)}
         process(stack, [engine, "docker-api", sock, state, image, base],
-                stdout=daemon_log, stderr=daemon_log, env=env)
+                stdout=daemon_log, stderr=daemon_log, env=daemon_env)
         for _ in range(100):
             if sock.is_socket():
                 break
