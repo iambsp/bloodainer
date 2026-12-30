@@ -1297,7 +1297,11 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
     }
     if (path == "/grpc" || path == "/session") {
-        return json_err("501 Not Implemented", "BuildKit gRPC and session upgrades are unsupported")
+        let error = buildkit_upgrade_error(method, parts[2], headers)
+        if (error != "") {
+            return json_err("400 Bad Request", error)
+        }
+        return json_err("501 Not Implemented", "BuildKit guest worker is unavailable")
     }
 
     let .Some(length) = parse_content_length_strict(headers) else {

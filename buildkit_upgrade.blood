@@ -1,0 +1,59 @@
+namespace bloodainer
+
+/// Validate the HTTP envelope before a BuildKit connection can take ownership
+/// of the socket. The caller must leave the post-header bytes in the socket.
+pub fn buildkit_upgrade_error(method: str, version: str, headers: str) -> str {
+    if (method != "POST" || version != "HTTP/1.1") {
+        return "BuildKit requires an HTTP/1.1 POST"
+    }
+    let connection_upgrade = false
+    let upgrades: u64 = 0
+    for line in headers.split("\r\n") {
+        let colon = line.find(":") catch { NotFound => continue }
+        let name = line[0..colon]
+        let value = line[(colon + 1)..line.len()].trim()
+        if (eq_ascii_icase(name, "Connection")) {
+            for token in value.split(",") {
+                if (eq_ascii_icase(token.trim(), "upgrade")) {
+                    connection_upgrade = true
+                }
+            }
+        }
+        if (eq_ascii_icase(name, "Upgrade")) {
+            if (!eq_ascii_icase(value, "h2c")) {
+                return "BuildKit requires the h2c upgrade"
+            }
+            upgrades += 1
+        }
+        if (eq_ascii_icase(name, "Transfer-Encoding") || eq_ascii_icase(name, "Expect")) {
+            return "BuildKit upgrade cannot carry an HTTP request body"
+        }
+    }
+    let .Some(length) = parse_content_length_strict(headers) else {
+        return "invalid or conflicting Content-Length header"
+    }
+    if (length != 0) {
+        return "BuildKit upgrade cannot carry an HTTP request body"
+    }
+    if (!connection_upgrade || upgrades != 1) {
+        return "BuildKit requires a single h2c upgrade"
+    }
+    ""
+}
+
+test "BuildKit accepts the Docker h2c envelope on a bodyless HTTP/1.1 POST" {
+    let headers = "POST /grpc HTTP/1.1\r\nconnection: keep-alive, UpGrAdE\r\nupgrade: h2c\r\nContent-Length: 0\r\n\r\n"
+    assert(buildkit_upgrade_error("POST", "HTTP/1.1", headers) == "")
+    assert(buildkit_upgrade_error("GET", "HTTP/1.1", headers) != "")
+    assert(buildkit_upgrade_error("POST", "HTTP/1.0", headers) != "")
+}
+
+test "BuildKit rejects ambiguous upgrade or HTTP request body framing" {
+    let upgrade = "Connection: Upgrade\r\nUpgrade: h2c\r\n"
+    assert(buildkit_upgrade_error("POST", "HTTP/1.1", "$upgrade\r\n") == "")
+    assert(buildkit_upgrade_error("POST", "HTTP/1.1", "${upgrade}Upgrade: h2c\r\n\r\n") != "")
+    assert(buildkit_upgrade_error("POST", "HTTP/1.1", "Connection: Upgraded\r\nUpgrade: h2c\r\n\r\n") != "")
+    assert(buildkit_upgrade_error("POST", "HTTP/1.1", "${upgrade}Content-Length: 4\r\n\r\n") != "")
+    assert(buildkit_upgrade_error("POST", "HTTP/1.1", "${upgrade}Content-Length: 0\r\nContent-Length: 4\r\n\r\n") != "")
+    assert(buildkit_upgrade_error("POST", "HTTP/1.1", "${upgrade}Transfer-Encoding: chunked\r\n\r\n") != "")
+}
