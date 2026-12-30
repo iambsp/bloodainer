@@ -242,3 +242,22 @@ pub fn step_reclaim(prev: ControllerState, t: Telemetry) -> (ControllerState, Re
         }
     }
 }
+
+/// Gate free-page reporting using a trusted, timestamped guest PSI sample.
+/// The native caller owns the byte budget and must discard stale or absent samples.
+@export("ba_report_psi_allowance")
+pub fn report_psi_allowance(now_ns: u64, sample_ns: u64, some_bps: u32, full_bps: u32, mut retry_ns: u64) -> u64 {
+    if (sample_ns == 0 || sample_ns > now_ns || now_ns - sample_ns > 6000000000) {
+        return 0
+    }
+    if (some_bps >= 300 || full_bps >= 200) {
+        let deadline = sat_add(sample_ns, 20000000000)
+        retry_ns = std.num.max(retry_ns, deadline)
+        return 0
+    }
+    if (retry_ns > 0 && (now_ns < retry_ns || some_bps >= 100 || full_bps >= 50)) {
+        return 0
+    }
+    retry_ns = 0
+    32 * 1024 * 1024
+}
