@@ -35,16 +35,255 @@ pub fn validate_blk_range(disk_bytes: u64, sector: u64, byte_len: u64) -> Result
 /// Aligns a `VIRTIO_BLK_T_DISCARD` byte range inward to 16 KiB APFS/host-page boundaries
 /// so `F_PUNCHHOLE` never zeros adjacent live filesystem blocks.
 pub fn align_discard_inward(byte_off: u64, byte_len: u64, block_size: u64) -> Option<(u64, u64)> {
-    if (block_size == 0 || byte_len < block_size) {
+    if (block_size == 0 || byte_len < block_size || byte_len > std.u64.MAX - byte_off) {
         return .None
     }
-    let start = ((byte_off + block_size - 1) / block_size) * block_size
-    if (byte_len > std.u64.MAX - byte_off) {
-        return .None
-    }
+    let remainder = byte_off % block_size
+    let start = if (remainder == 0) { byte_off } else { byte_off + (block_size - remainder) }
     let end = ((byte_off + byte_len) / block_size) * block_size
     if (end <= start) {
         return .None
     }
     .Some((start, end - start))
+}
+
+/// Boots a trusted storage supervisor on an explicitly supplied private disk.
+pub fn run_storage_guest(image: str, supervisor: str, disk: str, create: bool) -> u8
+    needs { BaNative, std.sys.Fs, std.sys.Stdio } {
+    let initrd = std.sys.Fs.read_regular_bounded_nofollow(supervisor, 16777216) catch {
+        _ => {
+            std.sys.Stdio.eprintln("cannot read trusted storage supervisor")
+            return 125
+        }
+    }
+    if (initrd.len() == 0) { return 125 }
+    boot_storage_guest(image, initrd.view_of(), disk, create, -1)
+}
+
+pub fn boot_storage_guest(image: str, initrd: [u8], disk: str, create: bool, stage: i32) -> u8
+    needs { BaNative, std.sys.Stdio } {
+    let ram_mb: u64 = 256
+    let start: u64 = 0x84000000
+    let args = if (create) { " ba.storage=new" } else { "" }
+    let cmdline = "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init$args"
+    let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, ram_mb * 1048576, 1, cmdline, start, start + initrd.len())
+    provide { std.mem.Arena } {
+        let kernel = std.ffi.CStr.from_str(image) catch { _ => return 125 }
+        let path = std.ffi.CStr.from_str(disk) catch { _ => return 125 }
+        let serial = std.bytes.Bytes.zeroed(262144)
+        let mode: u32 = if (create) { 1 } else { 0 }
+        let result = BaNative.hvf_boot_disk(kernel, initrd, ram_mb,
+            dtb.view_of(), mut serial.slice_mut(0, serial.len()), path, mode, stage)
+        if (result < 0) {
+            std.sys.Stdio.eprintln("storage boot failed rc=$result")
+            return 125
+        }
+        let log = serial.to_str_range(0, result.to_u64()) catch { _ => return 125 }
+        std.sys.Stdio.write_out(log) catch { _ => return 125 }
+        for line in log.split("\r\n") {
+            if (line == "BA-STORAGE-OK") { return 0 }
+        }
+    }
+    125
+}
+
+extern service StorageNative {
+    fn stage() -> i32 = "ba_storage_stage"
+    fn read(fd: i32, offset: u64, mut header: [u8]) -> i32 = "ba_storage_read"
+    fn stage_layer(root: i32, fd: i32, offset: u64, digest: std.ffi.CStr,
+        diff_id: std.ffi.CStr, size: u64, gzip: u32) -> i64 = "ba_storage_stage_layer"
+}
+
+priv fn storage_tar_text(field: [u8]) -> Result<str, str> {
+    let end: u64 = 0
+    while (end < field.len() && field[end] != 0) { end += 1 }
+    let value = std.text.from_utf8_slice(field[0..end]) catch { _ => return .Err("invalid tar text") }
+    .Ok(value)
+}
+
+priv fn storage_tar_path(value: str, directory: bool) -> Result<str, str> {
+    let start: u64 = if (value.starts_with("./")) { 2 } else { 0 }
+    let end = if (directory && value.ends_with("/")) { value.len() - 1 } else { value.len() }
+    if (value == "." || value == "./") {
+        if (directory) { return .Ok("") }
+        return .Err("invalid tar root entry")
+    }
+    if (end <= start) { return .Err("empty tar name") }
+    let path = value[start..end].clone()
+    for part in path.split("/") {
+        if (part == "." || part == ".." || part.len() == 0) { return .Err("unsafe tar path") }
+        for index in 0..part.len() {
+            let byte = part.byte(index)
+            if (byte < 32 || byte > 126 || byte == 92) { return .Err("unsupported tar path character") }
+        }
+    }
+    .Ok(path.clone())
+}
+
+// Check structure before a verified byte stream can reach the guest extractor.
+priv fn storage_check_layer(fd: i32, start: u64, size: u64) -> Result<u64, str> needs { StorageNative } {
+    let entries = Map.new<str, u8>()
+    let block = std.bytes.Bytes.zeroed(512)
+    let offset: u64 = 0
+    let end_blocks: u64 = 0
+    let count: u64 = 0
+    while (offset < size) {
+        if (StorageNative.read(fd, start + offset, mut block.slice_mut(0, 512)) != 0) {
+            return .Err("cannot read staged tar")
+        }
+        let header = block.view_of()
+        offset += 512
+        if (header[0] == 0) {
+            for byte in header {
+                if (byte != 0) { return .Err("invalid tar terminator") }
+            }
+            end_blocks += 1
+            continue
+        }
+        count += 1
+        if (end_blocks != 0 || count > 8192 || header[345] != 0 ||
+            header[257] != 117 || header[258] != 115 || header[259] != 116 ||
+            header[260] != 97 || header[261] != 114 ||
+            (header[262] != 0 && !(header[262] == 32 && header[263] == 32 && header[264] == 0))) {
+            return .Err("unsupported tar layout")
+        }
+        let checksum: u64 = 0
+        for i in 0..512 {
+            checksum += if (i >= 148 && i < 156) { 32 } else { header[i].to_u64() }
+        }
+        let .Some(expected) = guest_tar_octal(header[148..156]) else { return .Err("invalid tar checksum") }
+        let .Some(length) = guest_tar_octal(header[124..136]) else { return .Err("invalid tar size") }
+        let .Some(mode) = guest_tar_octal(header[100..108]) else { return .Err("invalid tar mode") }
+        let kind = header[156]
+        let file = kind == 0 || kind == 48
+        let directory = kind == 53
+        if (checksum != expected || mode > 1023 || length > size - offset ||
+            (!file && length != 0) || (!file && !directory && kind != 49 && kind != 50)) {
+            return .Err("unsupported tar entry")
+        }
+        let .Ok(raw) = storage_tar_text(header[0..100]) else { return .Err("invalid tar name") }
+        let .Ok(name) = storage_tar_path(raw, directory) else { return .Err("unsafe tar name") }
+        if (name.len() == 0) {
+            if (count != 1) { return .Err("tar root entry must be first") }
+            continue
+        }
+        let parent_end = name.rfind("/") catch { _ => 0 }
+        if (parent_end > 0 && (entries.get(name[0..parent_end]) catch { _ => 0 }) != 53) {
+            return .Err("tar directory must precede children")
+        }
+        let leaf = if (parent_end > 0) { name[parent_end + 1..name.len()].clone() } else { name.clone() }
+        if (entries.contains(name)) { return .Err("duplicate tar member") }
+        if (leaf.starts_with(".wh.")) {
+            let target = leaf[4..leaf.len()]
+            if (!file || length != 0 || target.len() == 0 || target == "." || target == "..") {
+                return .Err("invalid OCI whiteout")
+            }
+        } else if (kind == 49 || kind == 50) {
+            let .Ok(target) = storage_tar_text(header[157..257]) else { return .Err("invalid tar link") }
+            if (kind == 49) {
+                let .Ok(path) = storage_tar_path(target, false) else { return .Err("unsafe tar hardlink") }
+                if ((entries.get(path) catch { _ => 0 }) != 48) { return .Err("invalid tar hardlink target") }
+            } else {
+                if (target.len() == 0 || target.starts_with("/") || target.contains("\\")) {
+                    return .Err("unsafe tar symlink")
+                }
+                let depth = name.split("/").len() - 1
+                for part in target.split("/") {
+                    if (part == "..") {
+                        if (depth == 0) { return .Err("tar symlink escapes image") }
+                        depth -= 1
+                    } else if (part.len() > 0 && part != ".") {
+                        depth += 1
+                    }
+                }
+            }
+        }
+        entries.insert(name.clone(), if (file && !leaf.starts_with(".wh.")) { 48 } else { kind })
+        offset += ((length + 511) / 512) * 512
+    }
+    if (end_blocks < 2) { return .Err("missing tar terminator") }
+    .Ok(count)
+}
+
+priv fn storage_prepare(root: i32, stage: i32, reference: str, expected: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
+    needs { StorageNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    if (!is_valid_sha256_digest(expected)) { return .Err("expected pinned manifest digest") }
+    let .Ok(layout) = guest_oci_read(root, "oci-layout", 4096) else { return .Err("missing OCI layout") }
+    if ((std.json.Cursor.new(layout.view_of()).field("imageLayoutVersion").as_str() catch { _ => "" }) != "1.0.0") {
+        return .Err("bad OCI layout version")
+    }
+    let .Ok(index) = guest_oci_read(root, "index.json", 65536) else { return .Err("missing OCI index") }
+    let .Some(selected) = guest_oci_manifest(std.json.Cursor.new(index.view_of()), reference) else {
+        return .Err("missing linux/arm64 image reference")
+    }
+    let descriptor = std.json.Cursor.new(selected.view_of())
+    if ((descriptor.field("digest").as_str() catch { _ => "" }) != expected) { return .Err("manifest identity mismatch") }
+    let .Ok(manifest) = guest_oci_blob(root, descriptor, GUEST_OCI_MANIFEST, 65536) else {
+        return .Err("manifest verification failed")
+    }
+    let image = std.json.Cursor.new(manifest.view_of())
+    if ((image.field("schemaVersion").as_u64() catch { _ => 0 }) != 2) { return .Err("invalid OCI schema") }
+    let cfg = image.field("config") catch { _ => return .Err("missing image config") }
+    let .Ok(config) = guest_oci_blob(root, cfg, GUEST_OCI_CONFIG, 65536) else { return .Err("config verification failed") }
+    let meta = std.json.Cursor.new(config.view_of())
+    if ((meta.field("os").as_str() catch { _ => "" }) != "linux" ||
+        (meta.field("architecture").as_str() catch { _ => "" }) != "arm64" ||
+        (meta.field("rootfs").field("type").as_str() catch { _ => "" }) != "layers") {
+        return .Err("unsupported OCI platform or rootfs")
+    }
+    let diff_ids = meta.field("rootfs").field("diff_ids").decode<Vec<str>>() catch { _ => return .Err("invalid OCI DiffIDs") }
+    if (diff_ids.len() > 32) { return .Err("too many OCI layers") }
+    let layers = image.field("layers") catch { _ => return .Err("missing OCI layers") }
+    let process = meta.field("config") catch { _ => return .Err("missing OCI process") }
+    let .Ok(argv) = guest_oci_argv(process, override) else { return .Err("invalid OCI command") }
+    let name = expected[7..expected.len()]
+    let commands = "storage_image_begin '$name' || return 1\n"
+    let offset: u64 = 0
+    for diff in diff_ids {
+        let .Some(layer) = layers.next_elem() catch { _ => return .Err("invalid OCI layers") } else {
+            return .Err("missing layer for DiffID")
+        }
+        let media = layer.field("mediaType").as_str() catch { _ => "" }
+        let gzip: u32 = if (media == "application/vnd.oci.image.layer.v1.tar+gzip") { 1 } else { 0 }
+        let digest = layer.field("digest").as_str() catch { _ => "" }
+        let size = layer.field("size").as_u64() catch { _ => 0 }
+        if ((gzip == 0 && media != GUEST_OCI_LAYER) || !is_valid_sha256_digest(digest) || !is_valid_sha256_digest(diff)) {
+            return .Err("unsupported OCI layer")
+        }
+        let blob = std.ffi.CStr.from_str(digest[7..digest.len()]) catch { _ => return .Err("bad layer digest") }
+        let uncompressed = std.ffi.CStr.from_str(diff[7..diff.len()]) catch { _ => return .Err("bad DiffID") }
+        let length = StorageNative.stage_layer(root, stage, offset, blob, uncompressed, size, gzip)
+        if (length < 0) { return .Err("OCI layer verification failed") }
+        let count = length.to_u64()
+        match (storage_check_layer(stage, offset, count)) {
+            .Err(message) => return .Err(message),
+            .Ok(_) => (),
+        }
+        commands.push("storage_image_layer ${offset / 512} ${count / 512} || return 1\n")
+        offset += count
+    }
+    if ((layers.next_elem() catch { _ => return .Err("invalid OCI layers") }).is_some()) {
+        return .Err("OCI layer without DiffID")
+    }
+    commands.push("storage_image_commit || return 1\n")
+    let archive = std.bytes.Bytes.with_capacity(base.len() + 4096)
+    archive.push_bytes(base)
+    guest_cpio_pad(mut archive)
+    let cmd_bytes = std.bytes.of_str(commands)
+    let argv_bytes = std.bytes.of_str(argv)
+    let empty = std.bytes.Bytes.new()
+    guest_cpio_write(mut archive, "storage-import", 33152, 10, 0, 0, 1, cmd_bytes.view_of())
+    guest_cpio_write(mut archive, "argv", 33152, 11, 0, 0, 1, argv_bytes.view_of())
+    guest_cpio_write(mut archive, "TRAILER!!!", 0, 12, 0, 0, 1, empty.view_of())
+    .Ok(move archive)
+}
+
+pub fn prepare_storage_oci(layout: str, reference: str, expected: str, override: [str], base: [u8], stage: i32) -> Result<std.bytes.Bytes, str>
+    needs { StorageNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let path = std.ffi.CStr.from_str(layout) catch { _ => return .Err("invalid layout path") }
+    let root = ImageNative.context(path)
+    if (root < 0) { return .Err("cannot open OCI layout") }
+    let result = storage_prepare(root, stage, reference, expected, override, base)
+    let _ = ImageNative.close(root)
+    result
 }
