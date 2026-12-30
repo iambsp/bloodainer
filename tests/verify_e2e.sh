@@ -46,6 +46,12 @@ echo "=== 2b5. vm-vsock-test (live virtio-vsock v2 OP_REQUEST -> OP_RESPONSE + S
 echo "=== 2b6. vm-net-test (live virtio-net v2 probe/MAC/VERSION_1 + SPI 51) ==="
 "$BA" vm-net-test
 
+echo "=== 2b7. vm-vsock-mux-test (multiplexed bidirectional virtio-vsock streams) ==="
+"$BA" vm-vsock-mux-test
+
+echo "=== 2b8. vm-net-io-test (rootless ARP + port-forward + DNS resolver) ==="
+"$BA" vm-net-io-test
+
 echo "=== 2c. dtb (pure Blood ARM64 Linux DTB v17) ==="
 "$BA" dtb /tmp/bloodainer-e2e.dtb
 rm -f /tmp/bloodainer-e2e.dtb

@@ -1,0 +1,20 @@
+namespace bloodainer
+
+test "virtio-fs allowlist normalizes valid /Users/<user> bind-mount paths" {
+    let .Ok(p) = validate_virtiofs_path("/Users/alice/work", "src/./main.rs") else {
+        assert(false)
+        return
+    }
+    assert(p == "/Users/alice/work/src/main.rs")
+}
+
+test "virtio-fs allowlist rejects traversal, encoded traversal, and system roots" {
+    assert(validate_virtiofs_path("/etc", "passwd").is_err())
+    assert(validate_virtiofs_path("/", "etc/passwd").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "../.ssh/id_rsa").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "a/%2e%2e/secret").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "a%2fb").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "a\\b").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "/etc/passwd").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "").is_err())
+}

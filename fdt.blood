@@ -158,8 +158,16 @@ pub fn FdtBuilder.finish(mut f: FdtBuilder) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Builds a complete ARM64 Linux VM Device Tree for Apple Silicon `Hypervisor.framework`.
-pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdline: str) -> Vec<u8> {
+/// Builds a complete ARM64 Linux VM Device Tree for Apple Silicon `Hypervisor.framework`
+/// with optional initramfs range (`linux,initrd-start` / `linux,initrd-end` when `initrd_end > initrd_start`).
+pub fn build_arm64_linux_dtb_with_initrd(
+    ram_base: u64,
+    ram_size: u64,
+    num_cpus: u32,
+    cmdline: str,
+    initrd_start: u64,
+    initrd_end: u64,
+) -> Vec<u8> {
     let f = FdtBuilder.new()
     f.begin_node("")
     f.prop_str("compatible", "linux,dummy-virt")
@@ -171,6 +179,10 @@ pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdlin
     f.begin_node("chosen")
     f.prop_str("bootargs", cmdline)
     f.prop_str("stdout-path", "/pl011@09000000")
+    if (initrd_end > initrd_start) {
+        f.prop_u32("linux,initrd-start", initrd_start.to_u32())
+        f.prop_u32("linux,initrd-end", initrd_end.to_u32())
+    }
     f.end_node()
 
     // /memory@<ram_base> (unit address dynamically matches reg!)
@@ -288,4 +300,9 @@ pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdlin
 
     f.end_node()
     f.finish()
+}
+
+/// Builds a complete ARM64 Linux VM Device Tree without an initramfs.
+pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdline: str) -> Vec<u8> {
+    build_arm64_linux_dtb_with_initrd(ram_base, ram_size, num_cpus, cmdline, 0, 0)
 }

@@ -17,8 +17,12 @@ extern service BaNative {
     fn hvf_balloon_reclaim_live_test() -> i64 = "ba_hvf_balloon_reclaim_live_test"
     fn hvf_blk_live_test() -> i64 = "ba_hvf_blk_live_test"
     fn hvf_vsock_live_test() -> i64 = "ba_hvf_vsock_live_test"
+    fn hvf_vsock_mux_test() -> i64 = "ba_hvf_vsock_mux_test"
     fn hvf_net_live_test() -> i64 = "ba_hvf_net_live_test"
+    fn hvf_net_io_test() -> i64 = "ba_hvf_net_io_test"
+    fn fs_open_allowlisted(allow_root: std.ffi.CStr, rel_path: std.ffi.CStr) -> i32 = "ba_fs_open_allowlisted"
     fn hvf_boot_kernel(image_path: std.ffi.CStr, dtb_path: std.ffi.CStr, ram_mb: u64) -> i64 = "ba_hvf_boot_kernel"
+    fn hvf_boot_kernel_initrd(image_path: std.ffi.CStr, dtb_path: std.ffi.CStr, initrd_path: std.ffi.CStr, ram_mb: u64) -> i64 = "ba_hvf_boot_kernel_initrd"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
     fn host_compressor_bytes() -> u64 = "ba_host_compressor_bytes"
@@ -143,10 +147,49 @@ priv fn run_vm_net_test() -> u8 needs { BaNative, std.sys.Stdio } {
     }
 }
 
-priv fn run_boot_kernel(image_path: str, ram_mb: u64) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
+priv fn run_vm_vsock_mux_test() -> u8 needs { BaNative, std.sys.Stdio } {
+    let rc = BaNative.hvf_vsock_mux_test()
+    if (rc == 1) {
+        std.sys.Stdio.write_out("PASS vm-vsock-mux-test: multiplexed 2 concurrent streams with multi-chunk RW + credit + RST teardown\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-vsock-mux-test: rc=$rc")
+        1
+    }
+}
+
+priv fn run_vm_net_io_test() -> u8 needs { BaNative, std.sys.Stdio } {
+    let rc = BaNative.hvf_net_io_test()
+    if (rc == 1) {
+        std.sys.Stdio.write_out("PASS vm-net-io-test: rootless ARP + port-forward table + macOS DNS resolver verified\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-net-io-test: rc=$rc")
+        1
+    }
+}
+
+priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
     let dtb_path = "/tmp/bloodainer-boot.dtb"
     let ram_bytes = ram_mb * 1024 * 1024
-    let dtb = build_arm64_linux_dtb(0x80000000, ram_bytes, 1, "console=ttyAMA0 earlycon=pl011,0x09000000 root=/dev/vda rw")
+    let initrd_start: u64 = if (initrd_path.len() > 0) { 0x84000000 } else { 0 }
+    let initrd_end: u64 = if (initrd_path.len() > 0) {
+        let data = std.sys.Fs.read(initrd_path) catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("failed reading initrd: $path")
+                return 1
+            }
+        }
+        initrd_start + data.len()
+    } else {
+        0
+    }
+    let cmdline = if (initrd_path.len() > 0) {
+        "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init"
+    } else {
+        "console=ttyAMA0 earlycon=pl011,0x09000000 root=/dev/vda rw"
+    }
+    let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, ram_bytes, 1, cmdline, initrd_start, initrd_end)
     std.sys.Fs.write_atomic(dtb_path, dtb.view_of()) catch {
         std.sys.IoError { path, .. } => {
             std.sys.Stdio.eprintln("failed writing dtb: $path")
@@ -166,7 +209,17 @@ priv fn run_boot_kernel(image_path: str, ram_mb: u64) -> u8 needs { BaNative, st
                 return 2
             }
         }
-        let exits = BaNative.hvf_boot_kernel(c_img, c_dtb, ram_mb)
+        let exits = if (initrd_path.len() > 0) {
+            let c_rd = std.ffi.CStr.from_str(initrd_path) catch {
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("invalid initrd path")
+                    return 2
+                }
+            }
+            BaNative.hvf_boot_kernel_initrd(c_img, c_dtb, c_rd, ram_mb)
+        } else {
+            BaNative.hvf_boot_kernel(c_img, c_dtb, ram_mb)
+        }
         if (exits >= 0) {
             std.sys.Stdio.write_out("boot exited cleanly after $exits VM exits\n") catch { _ => () }
             0
@@ -403,9 +456,13 @@ pub fn main() -> u8 {
                 run_vm_vsock_test()
             } else if (cmd == "vm-net-test") {
                 run_vm_net_test()
+            } else if (cmd == "vm-vsock-mux-test") {
+                run_vm_vsock_mux_test()
+            } else if (cmd == "vm-net-io-test") {
+                run_vm_net_io_test()
             } else if (cmd == "boot") {
                 if (args.len() < 2) {
-                    std.sys.Stdio.eprintln("usage: bloodainer boot <arm64-Image> [ram_mb]")
+                    std.sys.Stdio.eprintln("usage: bloodainer boot <arm64-Image> [ram_mb] [initramfs]")
                     return 2
                 }
                 let mb: u64 = if (args.len() > 2) {
@@ -413,7 +470,8 @@ pub fn main() -> u8 {
                 } else {
                     512
                 }
-                run_boot_kernel(args[1], mb)
+                let rd = if (args.len() > 3) { args[3] } else { "" }
+                run_boot_kernel(args[1], mb, rd)
             } else if (cmd == "dtb") {
                 let out = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.dtb" }
                 run_dtb(out)

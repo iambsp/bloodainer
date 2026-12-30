@@ -1,0 +1,57 @@
+namespace bloodainer
+
+/// Strict allowlisted host bind-mount path validator (`virtio-fs` foundation).
+/// Rejects path traversal (`..`, `%2e%2e`, `%2f`, `%5c`), NUL bytes, root/system
+/// directories (`/`, `/etc`, `/var`, etc.), and any path escaping the allowlisted
+/// `/Users/<user>` root directory.
+pub fn validate_virtiofs_path(allow_root: str, guest_rel: str) -> Result<str, str> {
+    if (!allow_root.starts_with("/Users/") || allow_root.len() <= 7) {
+        return .Err("allow_root must be under /Users/<user>")
+    }
+    if (allow_root.contains("..") || allow_root.contains("\\") || allow_root.contains("\0")) {
+        return .Err("allow_root contains forbidden characters")
+    }
+    if (guest_rel.len() == 0) {
+        return .Err("empty relative path")
+    }
+    if (guest_rel.starts_with("/") || guest_rel.starts_with("\\")) {
+        return .Err("absolute paths are not permitted inside bind mount")
+    }
+    if (guest_rel.contains("\0") || guest_rel.contains("\\")) {
+        return .Err("path contains NUL or backslash")
+    }
+    let lower = guest_rel.lower()
+    if (lower.contains("%2e%2e") || lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00")) {
+        return .Err("encoded path traversal rejected")
+    }
+    let parts = guest_rel.split("/")
+    let clean = Vec.new<str>()
+    for p in parts {
+        if (p == "" || p == ".") {
+            continue
+        }
+        if (p == "..") {
+            return .Err("parent traversal (..) rejected")
+        }
+        clean.push(p.clone())
+    }
+    if (clean.len() == 0) {
+        return .Err("normalized relative path is empty")
+    }
+    let root_trimmed = if (allow_root.ends_with("/")) {
+        allow_root[0..(allow_root.len() - 1)]
+    } else {
+        allow_root
+    }
+    let out = std.bytes.Bytes.with_capacity(root_trimmed.len() + guest_rel.len() + 2)
+    out.push_str(root_trimmed)
+    for seg in clean.view_of() {
+        out.push_str("/")
+        out.push_str(seg)
+    }
+    let full = out.to_str() catch { std.Malformed { .. } => return .Err("invalid UTF-8 path") }
+    if (!full.starts_with("/Users/")) {
+        return .Err("resolved path escaped /Users allowlist")
+    }
+    .Ok(full)
+}
