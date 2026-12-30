@@ -1,0 +1,270 @@
+namespace bloodainer
+
+const GUEST_OCI_MANIFEST: str = "application/vnd.oci.image.manifest.v1+json"
+const GUEST_OCI_CONFIG: str = "application/vnd.oci.image.config.v1+json"
+const GUEST_OCI_LAYER: str = "application/vnd.oci.image.layer.v1.tar"
+
+priv fn guest_oci_read(fd: i32, path: str, cap: u64) -> Result<std.bytes.Bytes, str>
+    needs { ImageNative, std.mem.Arena } {
+    let cpath = std.ffi.CStr.from_str(path) catch { _ => return .Err("invalid OCI path") }
+    let data = std.bytes.Bytes.zeroed(cap)
+    let executable: u64 = 0
+    let n = ImageNative.read(fd, cpath, mut data.slice_mut(0, cap), mut executable)
+    if (n < 0) { return .Err("cannot read OCI file $path ($n)") }
+    data.truncate(n.to_u64())
+    .Ok(move data)
+}
+
+priv fn guest_oci_blob(fd: i32, descriptor: std.json.Cursor, media: str, cap: u64) -> Result<std.bytes.Bytes, str>
+    needs { ImageNative, std.mem.Arena } {
+    let kind = descriptor.field("mediaType").as_str() catch { _ => return .Err("missing OCI media type") }
+    let size = descriptor.field("size").as_u64() catch { _ => return .Err("missing OCI blob size") }
+    let digest = descriptor.field("digest").as_str() catch { _ => return .Err("missing OCI blob digest") }
+    if (kind != media || size == 0 || size > cap || !is_valid_sha256_digest(digest)) {
+        return .Err("unsupported OCI descriptor")
+    }
+    let name = digest[7..digest.len()]
+    match (guest_oci_read(fd, "blobs/sha256/$name", size)) {
+        .Err(message) => .Err(message),
+        .Ok(data) => {
+            if (data.len() != size) { return .Err("OCI blob length mismatch") }
+            match (image_digest(data.view_of())) {
+                .Ok(got) => {
+                    if (got != digest) { return .Err("OCI blob SHA-256 mismatch") }
+                    .Ok(move data)
+                },
+                .Err(message) => .Err(message),
+            }
+        },
+    }
+}
+
+priv fn guest_cpio_pad(mut archive: std.bytes.Bytes) {
+    while (archive.len() % 4 != 0) { archive.push_byte(0) }
+}
+
+priv fn guest_cpio_write(mut archive: std.bytes.Bytes, name: str, mode: u64, inode: u64, data: [u8]) {
+    archive.push_str("070701")
+    let fields: [u64; 13] = [inode, mode, 0, 0, 1, 0, data.len(), 0, 0, 0, 0, name.len() + 1, 0]
+    let hex = "0123456789abcdef"
+    for field in fields {
+        let divisor: u64 = 268435456
+        for _ in 0..8 {
+            archive.push_byte(hex.byte(field / divisor % 16))
+            divisor = divisor / 16
+        }
+    }
+    archive.push_str(name)
+    archive.push_byte(0)
+    guest_cpio_pad(mut archive)
+    archive.push_bytes(data)
+    guest_cpio_pad(mut archive)
+}
+
+priv fn guest_tar_octal(field: [u8]) -> Option<u64> {
+    let n: u64 = 0
+    let seen = false
+    let ended = false
+    for digit in field {
+        if (digit == 0 || digit == 32) {
+            if (seen) { ended = true }
+        } else {
+            if (ended || digit < 48 || digit > 55) { return .None }
+            seen = true
+            n = n * 8 + (digit - 48).to_u64()
+        }
+    }
+    if (seen) { .Some(n) } else { .None }
+}
+
+priv fn guest_unpack_ustar(layer: [u8], mut archive: std.bytes.Bytes) -> Result<u64, str> {
+    let offset: u64 = 0
+    let inode: u64 = 10
+    let members = Map.new<str, bool>()
+    while (offset + 512 <= layer.len() && inode <= 4096) {
+        let header = layer[offset..offset + 512]
+        if (header[0] == 0) {
+            if (layer.len() - offset < 1024 || layer.len() % 512 != 0) {
+                return .Err("incomplete tar terminator")
+            }
+            for byte in layer[offset..layer.len()] {
+                if (byte != 0) { return .Err("data after tar terminator") }
+            }
+            return .Ok(inode)
+        }
+        if (header[257] != 117 || header[258] != 115 || header[259] != 116 ||
+            header[260] != 97 || header[261] != 114 || header[262] != 0 || header[345] != 0) {
+            return .Err("expected USTAR with short paths")
+        }
+        let checksum: u64 = 0
+        for i in 0..512 {
+            checksum += if (i >= 148 && i < 156) { 32 } else { header[i].to_u64() }
+        }
+        let .Some(expected_sum) = guest_tar_octal(header[148..156]) else { return .Err("invalid USTAR checksum") }
+        if (checksum != expected_sum) { return .Err("USTAR checksum mismatch") }
+        let .Some(size) = guest_tar_octal(header[124..136]) else { return .Err("invalid USTAR size") }
+        let .Some(mode) = guest_tar_octal(header[100..108]) else { return .Err("invalid USTAR mode") }
+        let directory = header[156] == 53
+        if ((!directory && header[156] != 48 && header[156] != 0) ||
+            (directory && size != 0) || mode > 511 || size > layer.len() - offset - 512) {
+            return .Err("unsupported USTAR member type, mode or size")
+        }
+        let n: u64 = 0
+        while (n < 100 && header[n] != 0) { n += 1 }
+        let raw_name = std.text.from_utf8_slice(header[0..n]) catch { _ => return .Err("invalid USTAR name") }
+        let name = if (directory && raw_name.ends_with("/")) { raw_name[0..n - 1].clone() } else { raw_name.clone() }
+        match (validate_tar_member_path(name, "")) {
+            .Err(message) => return .Err(message),
+            .Ok(_) => (),
+        }
+        for part in name.split("/") {
+            if (part.len() == 0 || part == "." || part.starts_with(".wh.")) {
+                return .Err("unsupported USTAR path component")
+            }
+        }
+        if (members.contains(name)) { return .Err("duplicate tar member") }
+        let parent_end = name.rfind("/") catch { _ => 0 }
+        if (parent_end > 0) {
+            if (! (members.get(name[0..parent_end]) catch { _ => false })) {
+                return .Err("USTAR directory must precede its children")
+            }
+        }
+        members.insert(name.clone(), directory)
+        let file_mode = if (directory) { 16384 + mode } else { 32768 + mode }
+        guest_cpio_write(mut archive, "rootfs/$name", file_mode, inode, layer[offset + 512..offset + 512 + size])
+        inode += 1
+        offset += 512 + ((size + 511) / 512) * 512
+    }
+    .Err("missing USTAR terminator or too many members")
+}
+
+priv fn guest_oci_argv(process: std.json.Cursor, override: [str]) -> Result<str, str> {
+    let entry = process.field("Entrypoint").decode<Vec<str>>() catch { _ => return .Err("OCI Entrypoint is required") }
+    let defaults = match (process.get_field("Cmd") catch { _ => return .Err("invalid OCI process") }) {
+        .Some(cmd) => cmd.decode<Vec<str>>() catch { _ => return .Err("invalid OCI Cmd") },
+        .None => Vec.new<str>(),
+    }
+    if (entry.len() == 0 || !entry[0].starts_with("/") || entry.len() + defaults.len() + override.len() > 128) {
+        return .Err("expected a bounded absolute OCI Entrypoint")
+    }
+    let argv = "set --"
+    let tail = if (override.len() != 0) { override } else { defaults.items.slice_mut(0, defaults.len()) }
+    for args in [entry.items.slice_mut(0, entry.len()), tail] {
+        for arg in args {
+            if (arg.contains("\0") || arg.len() > 4096) { return .Err("invalid OCI process argument") }
+            argv.push(" '${std.text.replace(arg, "'", "'\\''")}'")
+        }
+    }
+    argv.push("\n")
+    .Ok(argv)
+}
+
+priv fn guest_oci_manifest(index: std.json.Cursor, reference: str) -> Option<std.bytes.Bytes> {
+    let manifests = index.field("manifests") catch { _ => return .None }
+    let selected: Option<std.bytes.Bytes> = .None
+    while (true) {
+        let .Some(item) = manifests.next_elem() catch { _ => return .None } else { break }
+        let name = item.field("annotations").field("org.opencontainers.image.ref.name").as_str() catch { _ => "" }
+        if (name == reference) {
+            let platform = item.field("platform") catch { _ => return .None }
+            let arch = platform.field("architecture").as_str() catch { _ => "" }
+            let os = platform.field("os").as_str() catch { _ => "" }
+            if (arch == "arm64" && os == "linux") {
+                if (selected.is_some()) { return .None }
+                let raw = item.raw() catch { _ => return .None }
+                let bytes = std.bytes.Bytes.with_capacity(raw.len())
+                bytes.push_bytes(raw)
+                selected = .Some(move bytes)
+            }
+        }
+    }
+    selected
+}
+
+priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
+    needs { ImageNative, std.mem.Arena } {
+    let index = std.json.Cursor.new(index_bytes)
+    let version = index.field("schemaVersion").as_u64() catch { _ => 0 }
+    if (version != 2) { return .Err("expected an OCI image index") }
+    let .Some(desc) = guest_oci_manifest(index, reference) else { return .Err("expected one matching OCI linux/arm64 reference") }
+    let .Ok(manifest_bytes) = guest_oci_blob(fd, std.json.Cursor.new(desc.view_of()), GUEST_OCI_MANIFEST, 65536) else {
+        return .Err("OCI manifest verification failed")
+    }
+    let manifest = std.json.Cursor.new(manifest_bytes.view_of())
+    let version = manifest.field("schemaVersion").as_u64() catch { _ => 0 }
+    if (version != 2) { return .Err("expected OCI manifest schema 2") }
+    let cfg = manifest.field("config") catch { _ => return .Err("OCI manifest lacks config") }
+    let .Ok(config_bytes) = guest_oci_blob(fd, cfg, GUEST_OCI_CONFIG, 65536) else {
+        return .Err("OCI config verification failed")
+    }
+    let config = std.json.Cursor.new(config_bytes.view_of())
+    let arch = config.field("architecture").as_str() catch { _ => "" }
+    let os = config.field("os").as_str() catch { _ => "" }
+    let rootfs = config.field("rootfs") catch { _ => return .Err("missing OCI rootfs") }
+    let root_type = rootfs.field("type").as_str() catch { _ => "" }
+    if (arch != "arm64" || os != "linux" || root_type != "layers") { return .Err("unsupported OCI config platform or rootfs type") }
+    let diff_ids = rootfs.field("diff_ids").decode<Vec<str>>() catch { _ => return .Err("invalid OCI DiffIDs") }
+    let layers = manifest.field("layers") catch { _ => return .Err("missing OCI layers") }
+    let first = layers.next_elem() catch { _ => return .Err("invalid OCI layers") }
+    let more = layers.next_elem() catch { _ => return .Err("invalid OCI layers") }
+    if (more.is_some() || diff_ids.len() > 1 || (diff_ids.len() == 0) != first.is_none()) {
+        return .Err("expected at most one uncompressed OCI layer")
+    }
+    let process = config.field("config") catch { _ => return .Err("missing OCI process metadata") }
+    let config_fields = process
+    while (true) {
+        let .Some(field) = config_fields.next_field() catch { _ => return .Err("invalid OCI process config") } else { break }
+        if (!field.key_eq("Entrypoint") && !field.key_eq("Cmd")) {
+            return .Err("unsupported OCI process config field")
+        }
+    }
+    let argv = ""
+    match (guest_oci_argv(process, override)) {
+        .Ok(value) => { argv = value },
+        .Err(message) => return .Err(message),
+    }
+    let archive = std.bytes.Bytes.with_capacity(base.len() + 4096)
+    archive.push_bytes(base)
+    guest_cpio_pad(mut archive)
+    let inode: u64 = 10
+    if first is .Some(layer) {
+        let digest = layer.field("digest").as_str() catch { _ => "" }
+        if (digest != diff_ids[0]) { return .Err("uncompressed OCI DiffID mismatch") }
+        let .Ok(tar) = guest_oci_blob(fd, layer, GUEST_OCI_LAYER, 33554432) else {
+            return .Err("OCI layer verification failed")
+        }
+        match (guest_unpack_ustar(tar.view_of(), mut archive)) {
+            .Ok(next) => { inode = next },
+            .Err(message) => return .Err(message),
+        }
+    }
+    let bytes = std.bytes.of_str(argv)
+    let empty = std.bytes.Bytes.new()
+    guest_cpio_write(mut archive, "argv", 33152, inode, bytes.view_of())
+    guest_cpio_write(mut archive, "TRAILER!!!", 0, inode + 1, empty.view_of())
+    .Ok(move archive)
+}
+
+pub fn prepare_guest_oci(layout: str, reference: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
+    needs { ImageNative, std.mem.Arena } {
+    if (reference.len() == 0 || base.len() == 0) { return .Err("missing OCI reference or trusted base initramfs") }
+    let cpath = std.ffi.CStr.from_str(layout) catch { _ => return .Err("invalid OCI layout path") }
+    let fd = ImageNative.context(cpath)
+    if (fd < 0) { return .Err("cannot open OCI layout ($fd)") }
+    let result: Result<std.bytes.Bytes, str> = match (guest_oci_read(fd, "oci-layout", 4096)) {
+        .Err(message) => .Err(message),
+        .Ok(meta) => {
+            let version = std.json.Cursor.new(meta.view_of()).field("imageLayoutVersion").as_str() catch { _ => "" }
+            if (version != "1.0.0") {
+                .Err("expected OCI image layout 1.0.0")
+            } else {
+                match (guest_oci_read(fd, "index.json", 65536)) {
+                    .Err(message) => .Err(message),
+                    .Ok(index) => guest_oci_pack(fd, index.view_of(), reference, override, base),
+                }
+            }
+        },
+    }
+    let _ = ImageNative.close(fd)
+    result
+}

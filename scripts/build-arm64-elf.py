@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Assemble a relocation-free fixture and put its text in a Linux ELF executable."""
+"""Wrap relocation-free AArch64 assembly in a static Linux executable."""
 import pathlib
 import struct
 import subprocess
 import sys
 import tempfile
 
-source = pathlib.Path(__file__).with_name("probe.S")
+source = pathlib.Path(sys.argv[1])
 with tempfile.TemporaryDirectory() as tmp:
     obj = pathlib.Path(tmp) / "probe.o"
     subprocess.run(["clang", "--target=aarch64-linux-gnu", "-c", source, "-o", obj], check=True)
@@ -24,7 +24,7 @@ code = data[text[4]:][:text[5]]
 
 base, code_offset = 0x400000, 120
 length = code_offset + len(code)
-output = pathlib.Path(sys.argv[1])
+output = pathlib.Path(sys.argv[2])
 with output.open("xb") as elf:
     elf.write(struct.pack("<16sHHIQQQIHHHHHH", ident, 2, 183, 1, base + code_offset,
                           64, 0, 0, 64, 56, 1, 0, 0, 0))

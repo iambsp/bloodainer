@@ -1861,7 +1861,7 @@ static void *ba_boot_watch(void *opaque) {
 
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
-int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ram_mb,
+int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
                     const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap) {
     if (serial_cap == 0) serial = NULL;
     const uint64_t ram_base = 0x80000000ull;
@@ -1918,30 +1918,14 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
     memcpy((uint8_t *)hva + dtb_off, dtb, dlen);
     fclose(kf);
 
-    if (initrd_path && initrd_path[0] != '\0') {
-        FILE *rf = fopen(initrd_path, "rb");
-        if (!rf) {
-            (void)munmap(hva, ram_sz);
-            (void)hv_vm_destroy();
-            return -81;
-        }
-        fseek(rf, 0, SEEK_END);
-        long rlen_l = ftell(rf);
-        fseek(rf, 0, SEEK_SET);
-        const size_t initrd_off = 0x04000000u; // 64 MiB offset inside guest RAM
-        if (rlen_l <= 0 || klen > initrd_off - kern_off || initrd_off >= dtb_off || (size_t)rlen_l > (dtb_off - initrd_off)) {
-            fclose(rf);
+    if (initrd_len != 0) {
+        const size_t initrd_off = 0x04000000u;
+        if (klen > initrd_off - kern_off || initrd_off >= dtb_off || initrd_len > dtb_off - initrd_off) {
             (void)munmap(hva, ram_sz);
             (void)hv_vm_destroy();
             return -82;
         }
-        if (fread((uint8_t *)hva + initrd_off, 1, (size_t)rlen_l, rf) != (size_t)rlen_l) {
-            fclose(rf);
-            (void)munmap(hva, ram_sz);
-            (void)hv_vm_destroy();
-            return -83;
-        }
-        fclose(rf);
+        memcpy((uint8_t *)hva + initrd_off, initrd, initrd_len);
     }
 
     // Verify ARM64 Image magic at offset 0x38
@@ -2177,10 +2161,10 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
     atomic_store(&watchdog.done, true);
     (void)pthread_join(watchdog_thread, NULL);
 cleanup:
-    (void)hv_vcpu_destroy(vcpu);
-    (void)hv_vm_unmap(ram_base, ram_sz);
-    (void)munmap(hva, ram_sz);
-    (void)hv_vm_destroy();
+    if (hv_vcpu_destroy(vcpu) != HV_SUCCESS) result = -15;
+    if (hv_vm_unmap(ram_base, ram_sz) != HV_SUCCESS) result = -15;
+    if (hv_vm_destroy() != HV_SUCCESS) result = -15;
+    if (munmap(hva, ram_sz) != 0) result = -15;
     return result;
 }
 

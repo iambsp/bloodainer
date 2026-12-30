@@ -22,9 +22,8 @@ printf '16\n' > "$cg/pids.max" || fail
 (
     printf '0\n' > "$cg/cgroup.procs" || exit 125
     ulimit -f 16 || exit 125
-    cd /rootfs || exit 125
     exec "$bb" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/ \
-        "$bb" setpriv --nnp "$bb" unshare -mpnf "$bb" chroot . "$@"
+        "$bb" unshare -mpnuf /bin/launch "$@"
 ) </dev/null >/out 2>/err &
 child=$!
 wait "$child"
