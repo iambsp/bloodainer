@@ -1,0 +1,296 @@
+namespace bloodainer
+
+pub struct PortBindingSpec {
+    pub guest_port: u16
+    pub host_port: u16
+    pub proto: str
+    pub host_ip: str
+}
+
+pub fn PortBindingSpec.duplicate(p: PortBindingSpec) -> PortBindingSpec {
+    PortBindingSpec {
+        guest_port: p.guest_port,
+        host_port: p.host_port,
+        proto: p.proto.clone(),
+        host_ip: p.host_ip.clone(),
+    }
+}
+
+pub fn parse_u16_strict(text: str) -> Option<u16> {
+    let trimmed = text.trim()
+    if (trimmed.len() == 0) { return .None }
+    let val: u64 = 0
+    for b in std.bytes.of_str(trimmed).view_of() {
+        if (b < 48 || b > 57) { return .None }
+        val = val * 10 + (b - 48).to_u64()
+        if (val > 65535) { return .None }
+    }
+    .Some(val.to_u16())
+}
+
+pub fn is_loopback_ip(ip: str) -> bool {
+    ip == "" || ip == "127.0.0.1"
+}
+
+// Find matching closing bracket/brace starting at index `start` (which holds `open`).
+priv fn find_matching_delim(s: str, start: u64, open: u8, close: u8) -> Option<u64> {
+    let bytes = std.bytes.of_str(s)
+    let depth: u64 = 0
+    let in_str = false
+    let esc = false
+    let i = start
+    while (i < bytes.len()) {
+        let b = bytes[i]
+        if (in_str) {
+            if (esc) { esc = false }
+            else if (b == 92) { esc = true }
+            else if (b == 34) { in_str = false }
+        } else {
+            if (b == 34) { in_str = true }
+            else if (b == open) { depth += 1 }
+            else if (b == close) {
+                if (depth == 0) { return .None }
+                depth -= 1
+                if (depth == 0) { return .Some(i) }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+// Parse a JSON object containing a single published port entry from Docker HostConfig.PortBindings:
+//   {"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":""}]}
+//   {"8080/tcp":[{"HostIp":"","HostPort":"0"}]}
+//   {"8080/tcp":[]}
+//   {} or null -> Ok(None)
+pub fn parse_docker_port_bindings(raw_json: str) -> Result<Option<PortBindingSpec>, str> {
+    let trimmed = raw_json.trim()
+    if (trimmed == "" || trimmed == "null" || trimmed == "{}") {
+        return .Ok(.None)
+    }
+    if (!trimmed.starts_with("{") || !trimmed.ends_with("}")) {
+        return .Err("PortBindings must be a JSON object")
+    }
+    let found: Option<PortBindingSpec> = .None
+    let count: u64 = 0
+    let pos: u64 = 1
+    let end = trimmed.len() - 1
+    while (pos < end) {
+        let rest = trimmed[pos..end].trim()
+        if (rest.len() == 0) { break }
+        if (rest.starts_with(",")) {
+            pos += (trimmed[pos..end].len() - rest.len()) + 1
+            continue
+        }
+        let key_start = pos + (trimmed[pos..end].len() - rest.len())
+        if (!trimmed[key_start..end].starts_with("\"")) {
+            return .Err("invalid PortBindings key")
+        }
+        let key_after = trimmed[key_start + 1..end]
+        let key_end_rel = key_after.find("\"") catch { _ => return .Err("unterminated PortBindings key") }
+        let key = key_after[0..key_end_rel]
+        let after_key = key_after[key_end_rel + 1..key_after.len()]
+        let colon_rel = after_key.find(":") catch { _ => return .Err("missing colon in PortBindings") }
+        let val_start = key_start + 1 + key_end_rel + 1 + colon_rel + 1
+        let val_rest = trimmed[val_start..end].trim()
+        let val_abs = val_start + (trimmed[val_start..end].len() - val_rest.len())
+
+        let slash = key.find("/") catch { _ => return .Err("invalid container port key: $key") }
+        let port_str = key[0..slash]
+        let proto = key[slash + 1..key.len()]
+        if (proto != "tcp") {
+            return .Err("only tcp published ports are supported: $key")
+        }
+        let .Some(guest_port) = parse_u16_strict(port_str) else {
+            return .Err("invalid guest port: $port_str")
+        }
+        if (guest_port == 0) {
+            return .Err("guest port must be between 1 and 65535")
+        }
+
+        if (val_rest.starts_with("null")) {
+            pos = val_abs + 4
+            continue
+        }
+        if (!val_rest.starts_with("[")) {
+            return .Err("invalid PortBindings array for $key")
+        }
+        let .Some(arr_end) = find_matching_delim(trimmed, val_abs, 91, 93) else {
+            return .Err("unterminated PortBindings array for $key")
+        }
+        let inner = trimmed[val_abs + 1..arr_end].trim()
+        pos = arr_end + 1
+        if (inner.len() == 0) { continue }
+        if (!inner.starts_with("{")) {
+            return .Err("invalid PortBindings object for $key")
+        }
+        let .Some(obj_end) = find_matching_delim(inner, 0, 123, 125) else {
+            return .Err("unterminated PortBindings object for $key")
+        }
+        let after_obj = inner[obj_end + 1..inner.len()].trim()
+        if (after_obj.len() > 0) {
+            return .Err("multiple host bindings for $key are unsupported")
+        }
+        if (count >= 1) {
+            return .Err("only one published tcp port is supported")
+        }
+        let obj_str = inner[0..obj_end + 1]
+        let item = std.json.Cursor.new(std.bytes.of_str(obj_str).view_of())
+        let host_ip = item.str_or("HostIp", "") catch { _ => return .Err("invalid HostIp") }
+        if (!is_loopback_ip(host_ip)) {
+            return .Err("only loopback HostIp 127.0.0.1 is supported: $host_ip")
+        }
+        let host_port_str = item.str_or("HostPort", "") catch { _ => return .Err("invalid HostPort") }
+        let host_port: u16 = if (host_port_str == "" || host_port_str == "0") {
+            0
+        } else {
+            let .Some(p) = parse_u16_strict(host_port_str) else {
+                return .Err("invalid HostPort: $host_port_str")
+            }
+            p
+        }
+        count += 1
+        found = .Some(PortBindingSpec {
+            guest_port,
+            host_port,
+            proto: "tcp",
+            host_ip: "127.0.0.1",
+        })
+    }
+    .Ok(found)
+}
+
+// Parse native Libpod portmappings JSON array, e.g.:
+//   [{"container_port":8080,"host_ip":"127.0.0.1","host_port":0,"protocol":"tcp","range":1}]
+pub fn parse_libpod_port_mappings(raw_json: str) -> Result<Option<PortBindingSpec>, str> {
+    let trimmed = raw_json.trim()
+    if (trimmed == "" || trimmed == "null" || trimmed == "[]") {
+        return .Ok(.None)
+    }
+    if (!trimmed.starts_with("[") || !trimmed.ends_with("]")) {
+        return .Err("invalid portmappings array")
+    }
+    let inner = trimmed[1..trimmed.len() - 1].trim()
+    if (inner.len() == 0) { return .Ok(.None) }
+    if (!inner.starts_with("{")) {
+        return .Err("invalid portmappings entry")
+    }
+    let .Some(obj_end) = find_matching_delim(inner, 0, 123, 125) else {
+        return .Err("unterminated portmappings entry")
+    }
+    let trailing = inner[obj_end + 1..inner.len()].trim()
+    if (trailing.len() > 0) {
+        return .Err("only one published tcp port is supported")
+    }
+    let item_str = inner[0..obj_end + 1]
+    let item = std.json.Cursor.new(std.bytes.of_str(item_str).view_of())
+    let proto = item.str_or("protocol", "tcp") catch { _ => return .Err("invalid protocol") }
+    if (proto != "" && proto != "tcp") {
+        return .Err("only tcp published ports are supported: $proto")
+    }
+    let host_ip = item.str_or("host_ip", "") catch { _ => return .Err("invalid host_ip") }
+    if (!is_loopback_ip(host_ip)) {
+        return .Err("only loopback host_ip 127.0.0.1 is supported: $host_ip")
+    }
+    let range = item.u64_or("range", 1) catch { _ => return .Err("invalid port range") }
+    if (range > 1) {
+        return .Err("port ranges greater than 1 are unsupported")
+    }
+    let gport = item.u64_or("container_port", 0) catch { _ => return .Err("invalid container_port") }
+    if (gport == 0 || gport > 65535) {
+        return .Err("container_port must be between 1 and 65535")
+    }
+    let hport = item.u64_or("host_port", 0) catch { _ => return .Err("invalid host_port") }
+    if (hport > 65535) {
+        return .Err("host_port must be between 0 and 65535")
+    }
+    .Ok(.Some(PortBindingSpec {
+        guest_port: gport.to_u16(),
+        host_port: hport.to_u16(),
+        proto: "tcp",
+        host_ip: "127.0.0.1",
+    }))
+}
+
+// Parse `GUEST_NET_LISTEN address=127.0.0.1 port=N` from child stderr.
+pub fn parse_guest_net_listen(stderr_text: str) -> Option<u16> {
+    let prefix = "GUEST_NET_LISTEN address=127.0.0.1 port="
+    let start = stderr_text.find(prefix) catch { _ => return .None }
+    let after = stderr_text[start + prefix.len()..stderr_text.len()]
+    let end = after.find("\n") catch { _ => after.len() }
+    let port_str = after[0..end].trim()
+    let .Some(port) = parse_u16_strict(port_str) else { return .None }
+    if (port == 0) { return .None }
+    .Some(port)
+}
+
+// Format Docker NetworkSettings.Ports JSON object.
+pub fn format_ports_json(spec: PortBindingSpec, published_port: u16) -> str {
+    let key = "${spec.guest_port}/${spec.proto}"
+    if (published_port == 0) {
+        return "{\"${json_escape(key)}\":[]}"
+    }
+    "{\"${json_escape(key)}\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"$published_port\"}]}"
+}
+
+pub fn encode_null_args(args: Vec<str>) -> std.bytes.Bytes {
+    let out = Vec.new<u8>()
+    for arg in args {
+        let bytes = std.bytes.of_str(arg)
+        for b in bytes.view_of() {
+            out.push(b)
+        }
+        out.push(0)
+    }
+    std.bytes.Bytes.from_vec(move out)
+}
+
+pub fn inject_inspect_ports(
+    body: str,
+    spec: PortBindingSpec,
+    published_port: u16,
+    running: bool,
+    exit_code: i32,
+) -> str {
+    let ports_json = format_ports_json(spec, published_port)
+    let updated = std.text.replace(
+        body,
+        "\"NetworkSettings\":{\"Networks\":{}}",
+        "\"NetworkSettings\":{\"Ports\":$ports_json,\"Networks\":{}}",
+    )
+    let updated = std.text.replace(updated, "\"ExitCode\":0", "\"ExitCode\":$exit_code")
+    if (running) {
+        updated = std.text.replace(updated, "\"Running\":false", "\"Running\":true")
+        updated = std.text.replace(updated, "\"Status\":\"created\"", "\"Status\":\"running\"")
+        updated = std.text.replace(updated, "\"Status\":\"exited\"", "\"Status\":\"running\"")
+    }
+    updated
+}
+
+extern service PortChildNative {
+    fn self_exe(mut out: [u8]) -> i32 = "ba_port_child_self_exe"
+    fn getenv_adapter(mut out: [u8]) -> i32 = "ba_port_child_getenv_adapter"
+    fn spawn(
+        exe: std.ffi.CStr,
+        image: std.ffi.CStr,
+        base: std.ffi.CStr,
+        state_path: std.ffi.CStr,
+        reference: std.ffi.CStr,
+        adapter_path: std.ffi.CStr,
+        guest_port: u32,
+        host_port: u32,
+        args_buf: [u8],
+        args_len: u64,
+        arg_count: u32,
+        mut out_pid: i32,
+        mut out_stdout_fd: i32,
+        mut out_stderr_fd: i32,
+    ) -> i32 = "ba_port_child_spawn"
+    fn read(fd: i32, mut out: [u8]) -> i32 = "ba_port_child_read"
+    fn wait_nb(pid: i32, mut out_status: i32) -> i32 = "ba_port_child_wait_nb"
+    fn kill(pid: i32, sig: i32) -> i32 = "ba_port_child_kill"
+    fn wait_timeout(pid: i32, timeout_ms: i32, mut out_status: i32) -> i32 = "ba_port_child_wait_timeout"
+    fn poll_accept(listen_fd: i32, timeout_ms: i32) -> i32 = "ba_port_child_poll_accept"
+    fn ms_sleep(ms: i32) = "ba_port_child_ms_sleep"
+}
