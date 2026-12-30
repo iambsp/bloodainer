@@ -35,6 +35,47 @@ pub struct ImageRec {
     pub size_bytes: u64
 }
 
+pub struct StoredImage {
+    pub layout: str
+    pub reference: str
+    pub digest: str
+}
+
+priv fn stored_digest_valid(digest: str) -> bool {
+    if (digest.len() != 71 || !digest.starts_with("sha256:")) {
+        return false
+    }
+    for i in 7..71 {
+        let b = digest.byte(i)
+        if (!((b >= 48 && b <= 57) || (b >= 97 && b <= 102))) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn stored_tag(target: str) -> str {
+    let last = target.split("/")
+    let leaf = last[last.len() - 1]
+    if (leaf.contains(":")) { target.clone() } else { "$target:latest" }
+}
+
+/// Resolve a local tag to a digest-addressed OCI layout and its index reference.
+/// The consumer must independently verify the OCI descriptors before loading layers.
+pub fn resolve_stored_image(st: EngineState, target: str) -> Option<StoredImage> {
+    if (st.image_root.len() == 0) {
+        return .None
+    }
+    let tag = stored_tag(target)
+    for img in st.images {
+        if (stored_digest_valid(img.id) && (img.repo_tag == tag || img.id == target || img.id[7..71] == target)) {
+            let hex = img.id[7..71]
+            return .Some(StoredImage { layout: "${st.image_root}/$hex", reference: "image", digest: img.id.clone() })
+        }
+    }
+    .None
+}
+
 pub struct EventRec {
     pub kind: str
     pub action: str
@@ -49,6 +90,7 @@ pub struct EngineState {
     pub networks: Vec<NetworkRec>
     pub volumes: Vec<VolumeRec>
     pub images: Vec<ImageRec>
+    pub image_root: str
     pub events: Vec<EventRec>
     pub next_seq: u64
     pub mem_total_bytes: u64
@@ -70,6 +112,7 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         networks: nets,
         volumes: Vec.new<VolumeRec>(),
         images: Vec.new<ImageRec>(),
+        image_root: "",
         events: Vec.new<EventRec>(),
         next_seq: 1,
         mem_total_bytes: mem_total_bytes,
@@ -764,6 +807,7 @@ pub fn serve_docker_api(
     }
     let st = EngineState.new(mem_total_bytes, ncpu, owner_uid)
     if (state_path.len() > 0) {
+        st.image_root = "$state_path.images"
         let saved = std.sys.Fs.read_regular_bounded_nofollow(state_path, 4194304) catch {
             std.sys.IoError { .. } => std.bytes.Bytes.new()
         }
