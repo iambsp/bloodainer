@@ -6,6 +6,8 @@ Package {
         symbols: [
             "ba_report_psi_allowance",
             "ba_api_head",
+            "ba_api_prepare",
+            "ba_api_private_dir",
             "ba_api_stage",
             "ba_api_cleanup",
             "ba_api_commit_layout",

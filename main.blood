@@ -579,9 +579,9 @@ pub fn main() -> u8 {
                         },
                     }
                 }
-            } else if (cmd == "run-oci") {
+            } else if (cmd == "run-oci" || cmd == "run-stored") {
                 if (args.len() < 5) {
-                    std.sys.Stdio.eprintln("usage: bloodainer run-oci <arm64-Image> <base-initramfs> <layout> <reference> [args...]")
+                    std.sys.Stdio.eprintln("usage: bloodainer $cmd <arm64-Image> <base-initramfs> <layout-or-state-path> <reference> [args...]")
                     return 2
                 }
                 let base = std.sys.Fs.read_regular_bounded_nofollow(args[2], 8388608) catch {
@@ -591,7 +591,31 @@ pub fn main() -> u8 {
                     }
                 }
                 provide { ImageNative, ImageRegistryNative, std.mem.Arena } {
-                    write_guest_result(run_verified_oci_capture(args[1], base.view_of(), args[3], args[4], "", args[5..args.len()]))
+                    if (cmd == "run-oci") {
+                        return write_guest_result(run_verified_oci_capture(args[1], base.view_of(), args[3], args[4], "", args[5..args.len()]))
+                    }
+                    let state_path = args[3]
+                    let state_bytes = std.sys.Fs.read_regular_bounded_nofollow(state_path, 4194304) catch {
+                        _ => {
+                            std.sys.Stdio.eprintln("cannot read private engine state")
+                            return 125
+                        }
+                    }
+                    let text = state_bytes.to_str() catch {
+                        _ => {
+                            std.sys.Stdio.eprintln("invalid private engine state")
+                            return 125
+                        }
+                    }
+                    let st = EngineState.new(0, 1, BaNative.geteuid())
+                    st.image_root = "$state_path.images"
+                    load_state_from_tsv(mut st, text)
+                    let .Some(image) = resolve_stored_image(st, args[4]) else {
+                        std.sys.Stdio.eprintln("no such local image")
+                        return 125
+                    }
+                    write_guest_result(run_verified_oci_capture(args[1], base.view_of(), image.layout,
+                        image.reference, image.digest, args[5..args.len()]))
                 }
             } else if (cmd == "dtb") {
                 let out = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.dtb" }
