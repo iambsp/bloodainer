@@ -800,6 +800,356 @@ int64_t ba_hvf_balloon_reclaim_live_test(void) {
     fflush(stdout);
     return (int64_t)vdev.reclaimed_bytes;
 }
+
+#define VIRTIO_BLK_T_IN      0u
+#define VIRTIO_BLK_T_OUT     1u
+#define VIRTIO_BLK_T_FLUSH   4u
+#define VIRTIO_BLK_T_DISCARD 11u
+
+#define VIRTIO_BLK_S_OK      0u
+#define VIRTIO_BLK_S_IOERR   1u
+#define VIRTIO_BLK_S_UNSUPP  2u
+
+#define VIRTQ_DESC_F_NEXT    1u
+#define VIRTQ_DESC_F_WRITE   2u
+
+typedef struct {
+    uint64_t addr;
+    uint32_t len;
+    uint16_t flags;
+    uint16_t next;
+} ba_virtq_desc_t;
+
+typedef struct {
+    uint32_t type;
+    uint32_t reserved;
+    uint64_t sector;
+} ba_blk_req_hdr_t;
+
+typedef struct {
+    uint64_t sector;
+    uint32_t num_sectors;
+    uint32_t flags;
+} ba_blk_discard_seg_t;
+
+static inline uint8_t *ba_gpa_to_hva(uint8_t *hva, uint64_t ram_base, size_t ram_sz,
+                                     uint64_t gpa, size_t len) {
+    if (gpa < ram_base) return NULL;
+    uint64_t off = gpa - ram_base;
+    if (off > (uint64_t)ram_sz || len > (size_t)((uint64_t)ram_sz - off)) return NULL;
+    return hva + off;
+}
+
+// Handles a single virtio-blk v2 QUEUE_NOTIFY using the descriptor chain at vdev->desc_addr.
+// Strictly validates guest RAM bounds, disk sector bounds, and 16 KiB inward alignment for F_PUNCHHOLE.
+static int ba_virtio_blk_handle_notify(ba_virtio_dev_t *vdev,
+                                       int blk_fd,
+                                       uint64_t blk_size_bytes,
+                                       uint8_t *hva,
+                                       uint64_t ram_base,
+                                       size_t ram_sz,
+                                       uint32_t *out_discard_punched) {
+    if (!vdev || blk_fd < 0 || !hva) return -1;
+    uint8_t *d0_ptr = ba_gpa_to_hva(hva, ram_base, ram_sz, vdev->desc_addr, sizeof(ba_virtq_desc_t));
+    if (!d0_ptr) return -2;
+
+    ba_virtq_desc_t d0;
+    memcpy(&d0, d0_ptr, sizeof(d0));
+    if (d0.len < sizeof(ba_blk_req_hdr_t) || !(d0.flags & VIRTQ_DESC_F_NEXT)) return -3;
+
+    uint8_t *hdr_ptr = ba_gpa_to_hva(hva, ram_base, ram_sz, d0.addr, sizeof(ba_blk_req_hdr_t));
+    if (!hdr_ptr) return -4;
+
+    ba_blk_req_hdr_t hdr;
+    memcpy(&hdr, hdr_ptr, sizeof(hdr));
+
+    uint8_t *d1_ptr = ba_gpa_to_hva(hva, ram_base, ram_sz,
+                                    vdev->desc_addr + (uint64_t)d0.next * sizeof(ba_virtq_desc_t),
+                                    sizeof(ba_virtq_desc_t));
+    if (!d1_ptr) return -5;
+
+    ba_virtq_desc_t d1;
+    memcpy(&d1, d1_ptr, sizeof(d1));
+
+    uint8_t *status_ptr = NULL;
+    uint8_t status = VIRTIO_BLK_S_IOERR;
+    uint64_t max_sectors = blk_size_bytes / 512ull;
+
+    if (hdr.type == VIRTIO_BLK_T_FLUSH) {
+        status_ptr = ba_gpa_to_hva(hva, ram_base, ram_sz, d1.addr, 1u);
+        if (!status_ptr) return -6;
+        status = (fsync(blk_fd) == 0) ? VIRTIO_BLK_S_OK : VIRTIO_BLK_S_IOERR;
+    } else {
+        if (!(d1.flags & VIRTQ_DESC_F_NEXT)) return -7;
+        uint8_t *d2_ptr = ba_gpa_to_hva(hva, ram_base, ram_sz,
+                                        vdev->desc_addr + (uint64_t)d1.next * sizeof(ba_virtq_desc_t),
+                                        sizeof(ba_virtq_desc_t));
+        if (!d2_ptr) return -8;
+        ba_virtq_desc_t d2;
+        memcpy(&d2, d2_ptr, sizeof(d2));
+        if (d2.len < 1u) return -9;
+        status_ptr = ba_gpa_to_hva(hva, ram_base, ram_sz, d2.addr, 1u);
+        if (!status_ptr) return -10;
+
+        if (hdr.type == VIRTIO_BLK_T_IN || hdr.type == VIRTIO_BLK_T_OUT) {
+            uint8_t *buf_ptr = ba_gpa_to_hva(hva, ram_base, ram_sz, d1.addr, d1.len);
+            if (!buf_ptr || hdr.sector > max_sectors) {
+                status = VIRTIO_BLK_S_IOERR;
+            } else {
+                uint64_t byte_off = hdr.sector * 512ull;
+                if ((uint64_t)d1.len > blk_size_bytes - byte_off) {
+                    status = VIRTIO_BLK_S_IOERR;
+                } else if (hdr.type == VIRTIO_BLK_T_OUT) {
+                    ssize_t w = pwrite(blk_fd, buf_ptr, d1.len, (off_t)byte_off);
+                    status = (w == (ssize_t)d1.len) ? VIRTIO_BLK_S_OK : VIRTIO_BLK_S_IOERR;
+                } else {
+                    ssize_t r = pread(blk_fd, buf_ptr, d1.len, (off_t)byte_off);
+                    status = (r == (ssize_t)d1.len) ? VIRTIO_BLK_S_OK : VIRTIO_BLK_S_IOERR;
+                }
+            }
+        } else if (hdr.type == VIRTIO_BLK_T_DISCARD) {
+            uint8_t *seg_ptr = ba_gpa_to_hva(hva, ram_base, ram_sz, d1.addr, sizeof(ba_blk_discard_seg_t));
+            if (!seg_ptr || d1.len < sizeof(ba_blk_discard_seg_t)) {
+                status = VIRTIO_BLK_S_IOERR;
+            } else {
+                ba_blk_discard_seg_t seg;
+                memcpy(&seg, seg_ptr, sizeof(seg));
+                if (seg.sector > max_sectors || (uint64_t)seg.num_sectors > max_sectors - seg.sector) {
+                    status = VIRTIO_BLK_S_IOERR;
+                } else {
+                    uint64_t raw_off = seg.sector * 512ull;
+                    uint64_t raw_len = (uint64_t)seg.num_sectors * 512ull;
+                    // Align inward to 16 KiB APFS allocation block size
+                    uint64_t rem = raw_off % BA_HOST_PAGE_SIZE;
+                    uint64_t pad = (rem == 0) ? 0 : (BA_HOST_PAGE_SIZE - rem);
+                    if (pad >= raw_len) {
+                        status = VIRTIO_BLK_S_OK; // smaller than 16 KiB, safely no-op
+                    } else {
+                        uint64_t al_off = raw_off + pad;
+                        uint64_t al_len = ((raw_len - pad) / BA_HOST_PAGE_SIZE) * BA_HOST_PAGE_SIZE;
+#ifdef F_PUNCHHOLE
+                        if (al_len >= BA_HOST_PAGE_SIZE) {
+                            fpunchhole_t ph;
+                            memset(&ph, 0, sizeof(ph));
+                            ph.fp_offset = (off_t)al_off;
+                            ph.fp_length = (off_t)al_len;
+                            if (fcntl(blk_fd, F_PUNCHHOLE, &ph) == 0) {
+                                if (out_discard_punched) (*out_discard_punched)++;
+                                status = VIRTIO_BLK_S_OK;
+                            } else {
+                                status = VIRTIO_BLK_S_IOERR;
+                            }
+                        } else {
+                            status = VIRTIO_BLK_S_OK;
+                        }
+#else
+                        status = VIRTIO_BLK_S_UNSUPP;
+#endif
+                    }
+                }
+            }
+        } else {
+            status = VIRTIO_BLK_S_UNSUPP;
+        }
+    }
+
+    *status_ptr = status;
+    vdev->interrupt_status |= 1u;
+    return (status == VIRTIO_BLK_S_OK) ? 0 : -11;
+}
+
+// End-to-end live virtio-blk v2 test on Hypervisor.framework:
+// 1. Creates a temporary 0600 64 MiB APFS sparse raw disk image.
+// 2. Boots a real ARM64 guest with virtio-mmio v2 blk slot at 0x0A001000 (device_id=2, DISCARD|VERSION_1).
+// 3. Guest writes 512 bytes to sector 4 (VIRTIO_BLK_T_OUT), reads it back (VIRTIO_BLK_T_IN),
+//    and issues a 16 KiB aligned VIRTIO_BLK_T_DISCARD triggering real F_PUNCHHOLE.
+// 4. Verifies byte-for-byte match, all VIRTIO_BLK_S_OK, real F_PUNCHHOLE, and cleans up temp disk.
+int64_t ba_hvf_blk_live_test(void) {
+    const uint64_t gpa = 0x40000000ull;
+    const uint64_t blk_gpa = 0x0A001000ull;
+    const uint64_t v_size = 0x1000ull;
+    const size_t ram_sz = 65536u;
+    const uint64_t disk_mb = 64u;
+    const uint64_t disk_bytes = disk_mb * 1024ull * 1024ull;
+    const char *disk_path = "/tmp/bloodainer-blk-live.raw";
+
+    (void)unlink(disk_path);
+    int blk_fd = open(disk_path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (blk_fd < 0) return -1;
+    if (ftruncate(blk_fd, (off_t)disk_bytes) != 0) {
+        close(blk_fd);
+        (void)unlink(disk_path);
+        return -2;
+    }
+    (void)fchmod(blk_fd, 0600);
+
+    if (hv_vm_create(NULL) != HV_SUCCESS) {
+        close(blk_fd);
+        (void)unlink(disk_path);
+        return -3;
+    }
+    void *hva = mmap(NULL, ram_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (hva == MAP_FAILED) {
+        (void)hv_vm_destroy();
+        close(blk_fd);
+        (void)unlink(disk_path);
+        return -4;
+    }
+    uint8_t *ram = (uint8_t *)hva;
+
+    // Guest RAM layout:
+    //   0x0000: ARM64 code
+    //   0x0200: OUT desc table (3 x 16 = 48B)
+    //   0x0300: IN  desc table (3 x 16 = 48B)
+    //   0x0400: DISCARD desc table (3 x 16 = 48B)
+    //   0x1000: OUT hdr (16B)   | 0x1020: OUT data (512B)   | 0x1240: OUT status (1B)
+    //   0x2000: IN  hdr (16B)   | 0x2020: IN  data (512B)   | 0x2240: IN  status (1B)
+    //   0x3000: DSC hdr (16B)   | 0x3020: DSC seg  (16B)    | 0x3040: DSC status (1B)
+    const uint64_t out_desc = gpa + 0x0200ull;
+    const uint64_t in_desc  = gpa + 0x0300ull;
+    const uint64_t dsc_desc = gpa + 0x0400ull;
+
+    // Prepare 512-byte pattern
+    uint8_t pattern[512];
+    for (size_t i = 0; i < 512; i++) pattern[i] = (uint8_t)(0xA5u ^ (uint8_t)i);
+
+    // 1. OUT chain -> sector 4
+    ba_blk_req_hdr_t out_hdr = { VIRTIO_BLK_T_OUT, 0u, 4ull };
+    memcpy(ram + 0x1000, &out_hdr, sizeof(out_hdr));
+    memcpy(ram + 0x1020, pattern, 512);
+    ram[0x1240] = 0xFFu;
+    ba_virtq_desc_t out_chain[3] = {
+        { gpa + 0x1000ull, sizeof(ba_blk_req_hdr_t), VIRTQ_DESC_F_NEXT, 1u },
+        { gpa + 0x1020ull, 512u,                     VIRTQ_DESC_F_NEXT, 2u },
+        { gpa + 0x1240ull, 1u,                       VIRTQ_DESC_F_WRITE, 0u },
+    };
+    memcpy(ram + 0x0200, out_chain, sizeof(out_chain));
+
+    // 2. IN chain <- sector 4
+    ba_blk_req_hdr_t in_hdr = { VIRTIO_BLK_T_IN, 0u, 4ull };
+    memcpy(ram + 0x2000, &in_hdr, sizeof(in_hdr));
+    memset(ram + 0x2020, 0, 512);
+    ram[0x2240] = 0xFFu;
+    ba_virtq_desc_t in_chain[3] = {
+        { gpa + 0x2000ull, sizeof(ba_blk_req_hdr_t), VIRTQ_DESC_F_NEXT, 1u },
+        { gpa + 0x2020ull, 512u,                     VIRTQ_DESC_F_NEXT | VIRTQ_DESC_F_WRITE, 2u },
+        { gpa + 0x2240ull, 1u,                       VIRTQ_DESC_F_WRITE, 0u },
+    };
+    memcpy(ram + 0x0300, in_chain, sizeof(in_chain));
+
+    // 3. DISCARD chain -> sector 32 (16 KiB offset), 32 sectors (16 KiB len)
+    ba_blk_req_hdr_t dsc_hdr = { VIRTIO_BLK_T_DISCARD, 0u, 0ull };
+    ba_blk_discard_seg_t dsc_seg = { 32ull, 32u, 0u };
+    memcpy(ram + 0x3000, &dsc_hdr, sizeof(dsc_hdr));
+    memcpy(ram + 0x3020, &dsc_seg, sizeof(dsc_seg));
+    ram[0x3040] = 0xFFu;
+    ba_virtq_desc_t dsc_chain[3] = {
+        { gpa + 0x3000ull, sizeof(ba_blk_req_hdr_t),     VIRTQ_DESC_F_NEXT, 1u },
+        { gpa + 0x3020ull, sizeof(ba_blk_discard_seg_t), VIRTQ_DESC_F_NEXT, 2u },
+        { gpa + 0x3040ull, 1u,                           VIRTQ_DESC_F_WRITE, 0u },
+    };
+    memcpy(ram + 0x0400, dsc_chain, sizeof(dsc_chain));
+
+    // ARM64 guest submits OUT, IN, and DISCARD descriptor chains to virtio-blk at 0x0A001000
+    uint32_t *code = (uint32_t *)hva;
+    code[0]  = 0xD2A14001u; // MOVZ X1, #0x0A00, LSL #16
+    code[1]  = 0x91400421u; // ADD  X1, X1, #0x1000 (0x0A001000 = virtio-blk slot 1)
+    code[2]  = 0xD2A80002u; // MOVZ X2, #0x4000, LSL #16
+    // OUT
+    code[3]  = 0x91080043u; // ADD  X3, X2, #0x200
+    code[4]  = 0xB9008023u; // STR  W3, [X1, #0x80]
+    code[5]  = 0xB900843Fu; // STR  WZR, [X1, #0x84]
+    code[6]  = 0xB900503Fu; // STR  WZR, [X1, #0x50] (notify)
+    // IN
+    code[7]  = 0x910C0043u; // ADD  X3, X2, #0x300
+    code[8]  = 0xB9008023u; // STR  W3, [X1, #0x80]
+    code[9]  = 0xB900503Fu; // STR  WZR, [X1, #0x50] (notify)
+    // DISCARD
+    code[10] = 0x91100043u; // ADD  X3, X2, #0x400
+    code[11] = 0xB9008023u; // STR  W3, [X1, #0x80]
+    code[12] = 0xB900503Fu; // STR  WZR, [X1, #0x50] (notify)
+    code[13] = 0xD4000002u; // HVC  #0
+
+    if (hv_vm_map(hva, gpa, ram_sz, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS) {
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        close(blk_fd);
+        (void)unlink(disk_path);
+        return -5;
+    }
+
+    hv_vcpu_t vcpu = 0;
+    hv_vcpu_exit_t *exit_info = NULL;
+    if (hv_vcpu_create(&vcpu, &exit_info, NULL) != HV_SUCCESS) {
+        (void)hv_vm_unmap(gpa, ram_sz);
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        close(blk_fd);
+        (void)unlink(disk_path);
+        return -6;
+    }
+
+    ba_virtio_dev_t vdev;
+    memset(&vdev, 0, sizeof(vdev));
+    vdev.base_gpa = blk_gpa;
+    vdev.device_id = 2u; // VIRTIO_DEV_BLK
+    vdev.device_features = (1ull << 13) | (1ull << 32); // DISCARD | VERSION_1
+
+    int ok = 0;
+    uint32_t discard_punched = 0;
+    if (hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull) == HV_SUCCESS &&
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, gpa) == HV_SUCCESS) {
+        for (int iter = 0; iter < 64; iter++) {
+            if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info || exit_info->reason != HV_EXIT_REASON_EXCEPTION) break;
+            uint64_t syn = exit_info->exception.syndrome;
+            uint64_t ec = (syn >> 26) & 0x3Full;
+            if (ec == 0x16ull) {
+                ok = 1;
+                break;
+            } else if (ec == 0x24ull) {
+                uint64_t ipa = exit_info->exception.physical_address;
+                uint64_t isv = (syn >> 24) & 1ull;
+                uint64_t srt = (syn >> 16) & 0x1Full;
+                uint64_t wnr = (syn >> 6) & 1ull;
+                if (!isv || !wnr || ipa < blk_gpa || ipa >= blk_gpa + v_size) break;
+                uint64_t off = ipa - blk_gpa;
+                uint64_t val = 0;
+                if (srt < 31 && hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val) != HV_SUCCESS) break;
+                ba_virtio_write(&vdev, off, (uint32_t)(val & 0xFFFFFFFFu));
+                if (off == 0x050) {
+                    (void)ba_virtio_blk_handle_notify(&vdev, blk_fd, disk_bytes, ram, gpa, ram_sz, &discard_punched);
+                }
+                uint64_t pc = 0;
+                if (hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc) != HV_SUCCESS) break;
+                if (hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4) != HV_SUCCESS) break;
+            } else {
+                break;
+            }
+        }
+    }
+
+    int data_match = (memcmp(ram + 0x2020, pattern, 512) == 0);
+    int statuses_ok = (ram[0x1240] == VIRTIO_BLK_S_OK &&
+                       ram[0x2240] == VIRTIO_BLK_S_OK &&
+                       ram[0x3040] == VIRTIO_BLK_S_OK);
+    (void)out_desc; (void)in_desc; (void)dsc_desc;
+
+    (void)hv_vcpu_destroy(vcpu);
+    (void)hv_vm_unmap(gpa, ram_sz);
+    (void)munmap(hva, ram_sz);
+    (void)hv_vm_destroy();
+    close(blk_fd);
+    (void)unlink(disk_path);
+
+    if (!ok || !data_match || !statuses_ok || discard_punched != 1u) {
+        fprintf(stderr, "FAIL vm-blk-test: ok=%d match=%d st=(%u,%u,%u) punched=%u\n",
+                ok, data_match, ram[0x1240], ram[0x2240], ram[0x3040], discard_punched);
+        return -10;
+    }
+    fprintf(stdout, "VIRTIO_BLK_LIVE: write=512B(sector=4) readback_match=1 discard=16KiB(F_PUNCHHOLE) status=OK\n");
+    fflush(stdout);
+    return 1;
+}
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
 int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_t ram_mb) {
@@ -904,6 +1254,19 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
     vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
     vdevs[3].device_features = (1ull << 32);                     // VERSION_1
 
+    // Optional backing disk for virtio-blk slot 1 (0x0A001000) when present at /tmp/bloodainer-root.raw
+    int blk_fd = open("/tmp/bloodainer-root.raw", O_RDWR | O_NOFOLLOW);
+    uint64_t blk_size_bytes = 0;
+    if (blk_fd >= 0) {
+        struct stat bst;
+        if (fstat(blk_fd, &bst) == 0 && bst.st_size > 0) {
+            blk_size_bytes = (uint64_t)bst.st_size;
+        } else {
+            close(blk_fd);
+            blk_fd = -1;
+        }
+    }
+
     (void)hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull);
     (void)hv_vcpu_set_reg(vcpu, HV_REG_PC, ram_base + kern_off);
     (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, ram_base + dtb_off);
@@ -964,6 +1327,13 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
                                 (void)hv_gic_set_spi(48u, false);
                             }
                         }
+                    } else if (slot == 1 && off == 0x050 && blk_fd >= 0) {
+                        uint32_t punched = 0;
+                        if (ba_virtio_blk_handle_notify(&vdevs[1], blk_fd, blk_size_bytes,
+                                                        (uint8_t *)hva, ram_base, ram_sz, &punched) == 0) {
+                            (void)hv_gic_set_spi(49u, true);
+                            (void)hv_gic_set_spi(49u, false);
+                        }
                     }
                 } else if (srt < 31) {
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), ba_virtio_read(&vdevs[slot], off));
@@ -979,6 +1349,7 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
         }
     }
 
+    if (blk_fd >= 0) close(blk_fd);
     (void)hv_vcpu_destroy(vcpu);
     (void)hv_vm_unmap(ram_base, ram_sz);
     (void)munmap(hva, ram_sz);
