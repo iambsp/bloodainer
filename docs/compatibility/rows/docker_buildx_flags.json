@@ -1,0 +1,1380 @@
+{
+  "row_set": "docker_buildx_flags",
+  "count": 229,
+  "rows": [
+    {
+      "id": "docker buildx bake::--allow",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--call",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--check",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--jobs",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--list",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--load",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--metadata-file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--no-cache",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--policy",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--print",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--progress",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--provenance",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--pull",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--push",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--sbom",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--set",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx bake::--var",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--add-host",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--allow",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--annotation",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--attest",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--build-arg",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--build-context",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--cache-from",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--cache-to",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--call",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--cgroup-parent",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--check",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--iidfile",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--label",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--load",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--metadata-file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--network",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--no-cache",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--no-cache-filter",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--output",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--platform",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--policy",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--progress",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--provenance",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--pull",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--push",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--quiet",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--resource",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--sbom",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--secret",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--shm-size",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--ssh",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--tag",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--target",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx build::--ulimit",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--append",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--bootstrap",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--buildkitd-config",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--buildkitd-flags",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--driver",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--driver-opt",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--leave",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--name",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--node",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--platform",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--timeout",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx create::--use",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--add-host",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--allow",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--annotation",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--attest",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--build-arg",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--build-context",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--cache-from",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--cache-to",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--call",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--cgroup-parent",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--check",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--iidfile",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--label",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--load",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--metadata-file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--network",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--no-cache",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--no-cache-filter",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--output",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--platform",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--policy",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--progress",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--provenance",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--pull",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--push",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--quiet",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--resource",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--sbom",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--secret",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--shm-size",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--ssh",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--tag",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--target",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap build::--ulimit",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dap::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dial-stdio::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dial-stdio::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dial-stdio::--platform",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx dial-stdio::--progress",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx du::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx du::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx du::--filter",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx du::--format",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx du::--timeout",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx du::--verbose",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history export::--all",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history export::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history export::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history export::--finalize",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history export::--output",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history import::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history import::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history import::--file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history inspect::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history inspect::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history inspect::--format",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history logs::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history logs::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history logs::--progress",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history ls::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history ls::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history ls::--filter",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history ls::--format",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history ls::--local",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history ls::--no-trunc",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history open::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history open::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history rm::--all",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history rm::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history rm::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history trace::--addr",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history trace::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history trace::--compare",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history trace::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx history::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--annotation",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--append",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--dry-run",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--metadata-file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--platform",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--prefer-index",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--progress",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools create::--tag",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools inspect::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools inspect::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools inspect::--format",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools inspect::--raw",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx imagetools::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx inspect::--bootstrap",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx inspect::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx inspect::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx inspect::--timeout",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx ls::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx ls::--format",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx ls::--no-trunc",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx ls::--timeout",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy eval::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy eval::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy eval::--fields",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy eval::--file",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy eval::--platform",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy eval::--print",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy test::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy test::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy test::--filename",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy test::--run",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx policy::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--all",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--filter",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--force",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--max-used-space",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--min-free-space",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--reserved-space",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--timeout",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx prune::--verbose",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--dry-run",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--format",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--load",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--network",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--output",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--platform",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--progress",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--push",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--replay-mode",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--secret",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--ssh",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay build::--tag",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx replay::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx rm::--all-inactive",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx rm::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx rm::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx rm::--force",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx rm::--keep-daemon",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx rm::--keep-state",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx rm::--timeout",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx stop::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx stop::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx use::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx use::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx use::--default",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx use::--global",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx version::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx::--builder",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    },
+    {
+      "id": "docker buildx::--debug",
+      "kind": "cli_flag",
+      "status": "unverified",
+      "evidence": "docker_buildx --help (max_depth=2)"
+    }
+  ]
+}
