@@ -6,6 +6,8 @@ priv const MAX_VOLUMES: u64 = 512
 priv const MAX_IMAGES: u64 = 512
 priv const MAX_EVENTS: u64 = 256
 extern service BuildApiNative {
+    fn lock(path: std.ffi.CStr) -> i32 = "ba_api_lock"
+    fn remove_stale_socket(path: std.ffi.CStr) -> i32 = "ba_api_remove_stale_socket"
     fn head(fd: i32, mut out: [u8]) -> i32 = "ba_api_head"
     fn private_dir(path: std.ffi.CStr) -> i32 = "ba_api_private_dir"
     fn prepare(root: std.ffi.CStr, mut out: [u8]) -> i32 = "ba_api_prepare"
@@ -71,20 +73,60 @@ priv fn stored_tag(target: str) -> str {
     if (leaf.contains(":")) { target.clone() } else { "$target:latest" }
 }
 
+priv fn stored_name_key(target: str) -> str {
+    let tag = stored_tag(target)
+    if (tag.starts_with("localhost/")) {
+        return tag[10..tag.len()].clone()
+    }
+    let short = if (tag.starts_with("docker.io/")) { tag[10..tag.len()].clone() } else { tag }
+    if (short.starts_with("library/") && !short[8..short.len()].contains("/")) {
+        return short[8..short.len()].clone()
+    }
+    short
+}
+
+priv fn stored_repository(tag: str) -> str {
+    let at = tag.find("@") catch { NotFound => tag.len() }
+    if (at < tag.len()) { return tag[0..at].clone() }
+    let colon = tag.rfind(":") catch { NotFound => tag.len() }
+    let slash = tag.rfind("/") catch { NotFound => 0 }
+    if (colon > slash) { tag[0..colon].clone() } else { tag.clone() }
+}
+
 /// Resolve a local tag to a digest-addressed OCI layout and its index reference.
 /// The consumer must independently verify the OCI descriptors before loading layers.
 pub fn resolve_stored_image(st: EngineState, target: str) -> Option<StoredImage> {
-    if (st.image_root.len() == 0) {
-        return .None
-    }
+    if (st.image_root.len() == 0) { return .None }
     let tag = stored_tag(target)
+    let key = stored_name_key(target)
+    let selected = ""
     for img in st.images {
-        if (stored_digest_valid(img.id) && (img.repo_tag == tag || img.id == target || img.id[7..71] == target || (stored_digest_valid(img.config_id) && (img.config_id == target || img.config_id[7..71] == target)) || (img.registry_digest != "" && img.registry_digest == target))) {
-            let hex = img.id[7..71]
-            return .Some(StoredImage { layout: "${st.image_root}/$hex", reference: "image", digest: img.id.clone() })
+        if (!stored_digest_valid(img.id)) { continue }
+        let config_match = stored_digest_valid(img.config_id) &&
+            (img.config_id == target || (target.len() >= 12 && img.config_id[7..71].starts_with(target)))
+        if (img.repo_tag == tag || img.id == target || img.id[7..71] == target || config_match) {
+            if (img.repo_tag == tag) {
+                return .Some(StoredImage { layout: "${st.image_root}/${img.id[7..71]}", reference: "image", digest: img.id.clone() })
+            }
+            if (selected != "" && selected != img.id) { return .None }
+            selected = img.id.clone()
         }
     }
-    .None
+    if (selected == "") {
+        for img in st.images {
+            if (!stored_digest_valid(img.id)) { continue }
+            let repository = stored_repository(img.repo_tag)
+            let repo_digest = "$repository@${img.registry_digest}"
+            let registry_match = img.registry_digest != "" &&
+                (target == img.registry_digest || key == stored_name_key(repo_digest))
+            if (stored_name_key(img.repo_tag) == key || registry_match) {
+                if (selected != "" && selected != img.id) { return .None }
+                selected = img.id.clone()
+            }
+        }
+    }
+    if (selected == "") { return .None }
+    .Some(StoredImage { layout: "${st.image_root}/${selected[7..71]}", reference: "image", digest: selected })
 }
 
 pub struct EventRec {
@@ -820,19 +862,41 @@ pub fn serve_docker_api(
     kernel: str,
     base: str,
 ) -> u8 needs { BuildApiNative, ImageNative, ImageRegistryNative, BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
-    // Clean up any stale socket left after a crash before atomic 0600 bind.
+    let socket_lock = -1
+    let state_lock = -1
     provide { std.mem.Arena } {
-        let c_sock = std.ffi.CStr.from_str(sock_path) catch {
-            std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("invalid socket path")
+        let c_sock = std.ffi.CStr.from_str(sock_path) catch { _ => return 1 }
+        socket_lock = BuildApiNative.lock(c_sock)
+        if (socket_lock < 0) {
+            std.sys.Stdio.eprintln("docker-api socket lock unavailable")
+            return 1
+        }
+        if (state_path.len() > 0) {
+            let c_state = std.ffi.CStr.from_str(state_path) catch {
+                _ => {
+                    let _ = ImageNative.close(socket_lock)
+                    return 1
+                }
+            }
+            state_lock = BuildApiNative.lock(c_state)
+            if (state_lock < 0) {
+                let _ = ImageNative.close(socket_lock)
+                std.sys.Stdio.eprintln("docker-api state lock unavailable")
                 return 1
             }
         }
-        let _ = BaNative.unlink_path(c_sock)
+        if (BuildApiNative.remove_stale_socket(c_sock) != 0) {
+            let _ = ImageNative.close(socket_lock)
+            if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
+            std.sys.Stdio.eprintln("docker-api could not remove stale socket")
+            return 1
+        }
     }
     let listener = std.sys.Unix.listen_with_mode(sock_path, 128, 0o600) catch {
         std.sys.IoError { path, .. } => {
             std.sys.Stdio.eprintln("docker-api listen_with_mode(0600) failed: $path")
+            let _ = ImageNative.close(socket_lock)
+            if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
             return 1
         }
     }
@@ -892,6 +956,8 @@ pub fn serve_docker_api(
         std.sys.Net.close_quiet(move conn)
     }
     std.sys.Net.close_quiet(move listener)
+    let _ = ImageNative.close(socket_lock)
+    if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
     0
 }
 
@@ -973,12 +1039,8 @@ priv fn api_repo_digests(st: EngineState, digest: str) -> str {
     let seen = Vec.new<str>()
     for rec in st.images {
         if (rec.id != digest || rec.registry_digest == "") { continue }
-        let at = rec.repo_tag.find("@") catch { NotFound => rec.repo_tag.len() }
-        let repo = rec.repo_tag[0..at]
-        let colon = repo.rfind(":") catch { NotFound => repo.len() }
-        let slash = repo.rfind("/") catch { NotFound => 0 }
-        let end = if (colon > slash && at == rec.repo_tag.len()) { colon } else { repo.len() }
-        let key = "${repo[0..end]}@${rec.registry_digest}"
+        let repository = stored_repository(rec.repo_tag)
+        let key = "$repository@${rec.registry_digest}"
         if (seen.contains(key)) { continue }
         if (seen.len() > 0) { result.push(",") }
         seen.push(key.clone())
@@ -1073,6 +1135,15 @@ priv fn api_publish_build(mut st: EngineState, state_path: str, stage: str, reci
     http_resp("200 OK", "application/json", "{\"stream\":\"Successfully tagged $tag\\n\"}\n{\"aux\":{\"ID\":\"$config_id\"}}\n")
 }
 
+priv fn api_tag_valid(tag: str) -> bool {
+    if (!is_safe_image_ref(tag) || tag.contains("@") || tag.starts_with("/") || tag.contains("//")) { return false }
+    let separator = tag.rfind(":") catch { NotFound => return false }
+    if (separator == 0 || separator + 1 >= tag.len() || tag.len() - separator > 129) { return false }
+    let name = tag[0..separator]
+    let suffix = tag[(separator + 1)..tag.len()]
+    !name.ends_with("/") && !suffix.contains("/") && !suffix.starts_with(".") && !suffix.starts_with("-")
+}
+
 priv fn api_build(mut st: EngineState, fd: i32, state_path: str, raw_path: str, length: i64, libpod: bool) -> str
     needs { BuildApiNative, ImageNative, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
     if (state_path.len() == 0) {
@@ -1087,7 +1158,7 @@ priv fn api_build(mut st: EngineState, fd: i32, state_path: str, raw_path: str, 
     }
     let tag_raw = extract_query_param(raw_path, "t", "")
     let tag = stored_tag(api_url_value(tag_raw))
-    if (tag_raw == "" || !is_safe_image_ref(tag)) {
+    if (tag_raw == "" || !api_tag_valid(tag)) {
         return json_err("400 Bad Request", "one valid build tag is required")
     }
     let recipe_raw = api_url_value(extract_query_param(raw_path, "dockerfile", if (libpod) { "[\"Dockerfile\"]" } else { "Dockerfile" }))
@@ -1220,6 +1291,19 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     let raw_path = parts[1]
     let path = strip_api_version(raw_path)
     std.sys.Stdio.eprintln("API $method $path")
+    if (raw_path.starts_with("/v") && !path.starts_with("/libpod/") && !raw_path.starts_with(path)) {
+        let slash = raw_path.find_from("/", 2) catch { NotFound => 0 }
+        if (slash > 2) {
+            let version = raw_path[2..slash].clone().split(".")
+            if (version.len() == 2) {
+                let major = std.num.parse_u64(version[0]) catch { _ => 0 }
+                let minor = std.num.parse_u64(version[1]) catch { _ => 0 }
+                if (major != 1 || minor < 24 || minor > 45) {
+                    return json_err("400 Bad Request", "Docker API version is outside supported 1.24 through 1.45")
+                }
+            }
+        }
+    }
     if (path == "/grpc" || path == "/session") {
         return json_err("501 Not Implemented", "BuildKit gRPC and session upgrades are unsupported")
     }
