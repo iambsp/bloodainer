@@ -412,6 +412,8 @@ static uint32_t ba_virtio_read(const ba_virtio_dev_t *d, uint64_t off) {
         case 0x044: return d->queue_ready;
         case 0x060: return d->interrupt_status;
         case 0x070: return d->status;
+        case 0x100: return (d->device_id == 1u) ? 0x00BA4202u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 0..3
+        case 0x104: return (d->device_id == 1u) ? 0x00000100u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 4..5
         default:    return 0u;
     }
 }
@@ -1147,6 +1149,343 @@ int64_t ba_hvf_blk_live_test(void) {
         return -10;
     }
     fprintf(stdout, "VIRTIO_BLK_LIVE: write=512B(sector=4) readback_match=1 discard=16KiB(F_PUNCHHOLE) status=OK\n");
+    fflush(stdout);
+    return 1;
+}
+
+typedef struct __attribute__((packed)) {
+    uint64_t src_cid;
+    uint64_t dst_cid;
+    uint32_t src_port;
+    uint32_t dst_port;
+    uint32_t len;
+    uint16_t type;
+    uint16_t op;
+    uint32_t flags;
+    uint32_t buf_alloc;
+    uint32_t fwd_cnt;
+} ba_vsock_hdr_t;
+
+#define VIRTIO_VSOCK_TYPE_STREAM 1u
+#define VIRTIO_VSOCK_OP_REQUEST  1u
+#define VIRTIO_VSOCK_OP_RESPONSE 2u
+
+// End-to-end live virtio-vsock v2 test on Hypervisor.framework:
+// 1. Boots a real ARM64 guest with hardware GICv3 and virtio-mmio v2 vsock slot 2
+//    at GPA 0x0A002000 (device_id=19, SPI 50).
+// 2. Guest negotiates VERSION_1, places a 44-byte OP_REQUEST header + response buffer
+//    descriptor chain in guest RAM, programs QUEUE_DESC_LOW/HIGH, and kicks QUEUE_NOTIFY.
+// 3. Host validates bounds strictly, parses the request, writes OP_RESPONSE reply header
+//    into guest RAM, sets interrupt_status, and pulses hardware GICv3 SPI 50.
+int64_t ba_hvf_vsock_live_test(void) {
+    const uint64_t gpa = 0x40000000ull;
+    const uint64_t vsock_gpa = 0x0A002000ull;
+    const uint64_t v_size = 0x1000ull;
+    const size_t ram_sz = 65536u;
+
+    if (hv_vm_create(NULL) != HV_SUCCESS) return -1;
+
+    hv_gic_config_t gcfg = hv_gic_config_create();
+    if (!gcfg) {
+        (void)hv_vm_destroy();
+        return -2;
+    }
+    if (hv_gic_config_set_distributor_base(gcfg, 0x08000000ull) != HV_SUCCESS ||
+        hv_gic_config_set_redistributor_base(gcfg, 0x080A0000ull) != HV_SUCCESS ||
+        hv_gic_create(gcfg) != HV_SUCCESS) {
+        os_release(gcfg);
+        (void)hv_vm_destroy();
+        return -3;
+    }
+    os_release(gcfg);
+
+    void *hva = mmap(NULL, ram_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (hva == MAP_FAILED) {
+        (void)hv_vm_destroy();
+        return -4;
+    }
+    uint8_t *ram = (uint8_t *)hva;
+
+    // Guest RAM layout:
+    //   0x0000: ARM64 code
+    //   0x0200: desc table (2 x 16 = 32B)
+    //   0x1000: 44-byte OP_REQUEST header (guest -> host)
+    //   0x1100: 44-byte OP_RESPONSE header (host -> guest)
+    ba_vsock_hdr_t req;
+    memset(&req, 0, sizeof(req));
+    req.src_cid = 3ull;
+    req.dst_cid = 2ull;
+    req.src_port = 5000u;
+    req.dst_port = 1024u;
+    req.type = (uint16_t)VIRTIO_VSOCK_TYPE_STREAM;
+    req.op = (uint16_t)VIRTIO_VSOCK_OP_REQUEST;
+    req.buf_alloc = 65536u;
+    memcpy(ram + 0x1000, &req, sizeof(req));
+    memset(ram + 0x1100, 0, sizeof(ba_vsock_hdr_t));
+
+    ba_virtq_desc_t chain[2] = {
+        { gpa + 0x1000ull, sizeof(ba_vsock_hdr_t), VIRTQ_DESC_F_NEXT, 1u },
+        { gpa + 0x1100ull, sizeof(ba_vsock_hdr_t), VIRTQ_DESC_F_WRITE, 0u },
+    };
+    memcpy(ram + 0x0200, chain, sizeof(chain));
+
+    // ARM64 guest negotiates VERSION_1, submits descriptor chain, notifies, halts via HVC #0
+    uint32_t *code = (uint32_t *)hva;
+    code[0]  = 0xD2A14001u; // MOVZ X1, #0x0A00, LSL #16
+    code[1]  = 0x91400821u; // ADD  X1, X1, #0x2000 (0x0A002000 = virtio-vsock slot 2)
+    code[2]  = 0xD2800022u; // MOVZ X2, #1
+    code[3]  = 0xB9002422u; // STR  W2, [X1, #0x024] (DRIVER_FEATURES_SEL = 1)
+    code[4]  = 0xB9002022u; // STR  W2, [X1, #0x020] (DRIVER_FEATURES = VERSION_1)
+    code[5]  = 0xD28001E2u; // MOVZ X2, #0x0F (ACKNOWLEDGE|DRIVER|FEATURES_OK|DRIVER_OK)
+    code[6]  = 0xB9007022u; // STR  W2, [X1, #0x070] (STATUS)
+    code[7]  = 0xD2A80002u; // MOVZ X2, #0x4000, LSL #16
+    code[8]  = 0x91080043u; // ADD  X3, X2, #0x200
+    code[9]  = 0xB9008023u; // STR  W3, [X1, #0x080] (QUEUE_DESC_LOW)
+    code[10] = 0xB900843Fu; // STR  WZR, [X1, #0x084] (QUEUE_DESC_HIGH)
+    code[11] = 0xB900503Fu; // STR  WZR, [X1, #0x050] (QUEUE_NOTIFY)
+    code[12] = 0xD4000002u; // HVC  #0
+
+    if (hv_vm_map(hva, gpa, ram_sz, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS) {
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        return -5;
+    }
+
+    hv_vcpu_t vcpu = 0;
+    hv_vcpu_exit_t *exit_info = NULL;
+    if (hv_vcpu_create(&vcpu, &exit_info, NULL) != HV_SUCCESS) {
+        (void)hv_vm_unmap(gpa, ram_sz);
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        return -6;
+    }
+
+    ba_virtio_dev_t vdev;
+    memset(&vdev, 0, sizeof(vdev));
+    vdev.base_gpa = vsock_gpa;
+    vdev.device_id = 19u; // VIRTIO_DEV_VSOCK
+    vdev.device_features = (1ull << 32); // VERSION_1
+
+    int ok = 0;
+    int req_parsed = 0;
+    int spi_pulsed = 0;
+    if (hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull) == HV_SUCCESS &&
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, gpa) == HV_SUCCESS) {
+        for (int iter = 0; iter < 64; iter++) {
+            if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info || exit_info->reason != HV_EXIT_REASON_EXCEPTION) break;
+            uint64_t syn = exit_info->exception.syndrome;
+            uint64_t ec = (syn >> 26) & 0x3Full;
+            if (ec == 0x16ull) {
+                ok = 1;
+                break;
+            } else if (ec == 0x24ull) {
+                uint64_t ipa = exit_info->exception.physical_address;
+                uint64_t isv = (syn >> 24) & 1ull;
+                uint64_t srt = (syn >> 16) & 0x1Full;
+                uint64_t wnr = (syn >> 6) & 1ull;
+                if (!isv || !wnr || ipa < vsock_gpa || ipa >= vsock_gpa + v_size) break;
+                uint64_t off = ipa - vsock_gpa;
+                uint64_t val = 0;
+                if (srt < 31 && hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val) != HV_SUCCESS) break;
+                ba_virtio_write(&vdev, off, (uint32_t)(val & 0xFFFFFFFFu));
+                if (off == 0x050) {
+                    if (vdev.desc_addr < gpa || vdev.desc_addr - gpa > ram_sz - sizeof(chain)) break;
+                    ba_virtq_desc_t d[2];
+                    memcpy(d, ram + (vdev.desc_addr - gpa), sizeof(d));
+                    if (d[0].len != sizeof(ba_vsock_hdr_t) || d[1].len != sizeof(ba_vsock_hdr_t)) break;
+                    if (d[0].addr < gpa || d[0].addr - gpa > ram_sz - sizeof(ba_vsock_hdr_t)) break;
+                    if (d[1].addr < gpa || d[1].addr - gpa > ram_sz - sizeof(ba_vsock_hdr_t)) break;
+                    if (!(d[1].flags & VIRTQ_DESC_F_WRITE)) break;
+                    ba_vsock_hdr_t in_hdr;
+                    memcpy(&in_hdr, ram + (d[0].addr - gpa), sizeof(in_hdr));
+                    if (in_hdr.op == VIRTIO_VSOCK_OP_REQUEST &&
+                        in_hdr.src_cid == 3ull && in_hdr.dst_cid == 2ull &&
+                        in_hdr.dst_port == 1024u) {
+                        req_parsed = 1;
+                        ba_vsock_hdr_t resp;
+                        memset(&resp, 0, sizeof(resp));
+                        resp.src_cid = in_hdr.dst_cid;
+                        resp.dst_cid = in_hdr.src_cid;
+                        resp.src_port = in_hdr.dst_port;
+                        resp.dst_port = in_hdr.src_port;
+                        resp.type = in_hdr.type;
+                        resp.op = (uint16_t)VIRTIO_VSOCK_OP_RESPONSE;
+                        resp.buf_alloc = 65536u;
+                        memcpy(ram + (d[1].addr - gpa), &resp, sizeof(resp));
+                        vdev.interrupt_status |= 1u;
+                        if (hv_gic_set_spi(50, true) == HV_SUCCESS &&
+                            hv_gic_set_spi(50, false) == HV_SUCCESS) {
+                            spi_pulsed = 1;
+                        }
+                    }
+                }
+                uint64_t pc = 0;
+                if (hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc) != HV_SUCCESS) break;
+                if (hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4) != HV_SUCCESS) break;
+            } else {
+                break;
+            }
+        }
+    }
+
+    ba_vsock_hdr_t guest_resp;
+    memcpy(&guest_resp, ram + 0x1100, sizeof(guest_resp));
+    int resp_ok = (guest_resp.op == VIRTIO_VSOCK_OP_RESPONSE &&
+                   guest_resp.dst_cid == 3ull &&
+                   guest_resp.src_cid == 2ull &&
+                   guest_resp.src_port == 1024u);
+    int feat_ok = ((vdev.driver_features & (1ull << 32)) != 0);
+
+    (void)hv_vcpu_destroy(vcpu);
+    (void)hv_vm_unmap(gpa, ram_sz);
+    (void)munmap(hva, ram_sz);
+    (void)hv_vm_destroy();
+
+    if (!ok || !req_parsed || !resp_ok || !feat_ok || !spi_pulsed || (vdev.interrupt_status & 1u) == 0) {
+        fprintf(stderr, "FAIL vm-vsock-test: ok=%d req=%d resp=%d feat=%d spi=%d irq=%u\n",
+                ok, req_parsed, resp_ok, feat_ok, spi_pulsed, vdev.interrupt_status);
+        return -10;
+    }
+    fprintf(stdout, "VIRTIO_VSOCK_LIVE: op=REQUEST->RESPONSE src_cid=2 dst_cid=3 port=1024 spi=50 status=OK\n");
+    fflush(stdout);
+    return 1;
+}
+
+// End-to-end live virtio-net v2 test on Hypervisor.framework:
+// 1. Boots a real ARM64 guest with hardware GICv3 and virtio-mmio v2 net slot 3
+//    at GPA 0x0A003000 (device_id=1, SPI 51).
+// 2. Guest probes magic/version/device_id, negotiates VERSION_1, reads the deterministic
+//    6-byte MAC address (02:42:BA:00:00:01) from config offset 0x100, sets DRIVER_OK,
+//    and halts via HVC #0.
+// 3. Verifies all reads/negotiation and hardware GICv3 SPI 51 pulse.
+int64_t ba_hvf_net_live_test(void) {
+    const uint64_t gpa = 0x40000000ull;
+    const uint64_t net_gpa = 0x0A003000ull;
+    const uint64_t v_size = 0x1000ull;
+    const size_t ram_sz = 65536u;
+
+    if (hv_vm_create(NULL) != HV_SUCCESS) return -1;
+
+    hv_gic_config_t gcfg = hv_gic_config_create();
+    if (!gcfg) {
+        (void)hv_vm_destroy();
+        return -2;
+    }
+    if (hv_gic_config_set_distributor_base(gcfg, 0x08000000ull) != HV_SUCCESS ||
+        hv_gic_config_set_redistributor_base(gcfg, 0x080A0000ull) != HV_SUCCESS ||
+        hv_gic_create(gcfg) != HV_SUCCESS) {
+        os_release(gcfg);
+        (void)hv_vm_destroy();
+        return -3;
+    }
+    os_release(gcfg);
+
+    void *hva = mmap(NULL, ram_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (hva == MAP_FAILED) {
+        (void)hv_vm_destroy();
+        return -4;
+    }
+
+    uint32_t *code = (uint32_t *)hva;
+    code[0]  = 0xD2A14001u; // MOVZ X1, #0x0A00, LSL #16
+    code[1]  = 0x91400C21u; // ADD  X1, X1, #0x3000 (0x0A003000 = virtio-net slot 3)
+    code[2]  = 0xB940002Au; // LDR  W10, [X1, #0x000] (magic)
+    code[3]  = 0xB940042Bu; // LDR  W11, [X1, #0x004] (version)
+    code[4]  = 0xB940082Cu; // LDR  W12, [X1, #0x008] (device_id)
+    code[5]  = 0xD2800022u; // MOVZ X2, #1
+    code[6]  = 0xB9002422u; // STR  W2, [X1, #0x024] (DRIVER_FEATURES_SEL = 1)
+    code[7]  = 0xB9002022u; // STR  W2, [X1, #0x020] (DRIVER_FEATURES = VERSION_1)
+    code[8]  = 0xB941002Du; // LDR  W13, [X1, #0x100] (MAC bytes 0..3)
+    code[9]  = 0xB941042Eu; // LDR  W14, [X1, #0x104] (MAC bytes 4..5)
+    code[10] = 0xD28001E2u; // MOVZ X2, #0x0F (ACKNOWLEDGE|DRIVER|FEATURES_OK|DRIVER_OK)
+    code[11] = 0xB9007022u; // STR  W2, [X1, #0x070] (STATUS)
+    code[12] = 0xD4000002u; // HVC  #0
+
+    if (hv_vm_map(hva, gpa, ram_sz, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS) {
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        return -5;
+    }
+
+    hv_vcpu_t vcpu = 0;
+    hv_vcpu_exit_t *exit_info = NULL;
+    if (hv_vcpu_create(&vcpu, &exit_info, NULL) != HV_SUCCESS) {
+        (void)hv_vm_unmap(gpa, ram_sz);
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        return -6;
+    }
+
+    ba_virtio_dev_t vdev;
+    memset(&vdev, 0, sizeof(vdev));
+    vdev.base_gpa = net_gpa;
+    vdev.device_id = 1u; // VIRTIO_DEV_NET
+    vdev.device_features = (1ull << 5) | (1ull << 32); // VIRTIO_NET_F_MAC | VERSION_1
+
+    int ok = 0;
+    int spi_pulsed = 0;
+    if (hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull) == HV_SUCCESS &&
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, gpa) == HV_SUCCESS) {
+        for (int iter = 0; iter < 64; iter++) {
+            if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info || exit_info->reason != HV_EXIT_REASON_EXCEPTION) break;
+            uint64_t syn = exit_info->exception.syndrome;
+            uint64_t ec = (syn >> 26) & 0x3Full;
+            if (ec == 0x16ull) {
+                ok = 1;
+                break;
+            } else if (ec == 0x24ull) {
+                uint64_t ipa = exit_info->exception.physical_address;
+                uint64_t isv = (syn >> 24) & 1ull;
+                uint64_t srt = (syn >> 16) & 0x1Full;
+                uint64_t wnr = (syn >> 6) & 1ull;
+                if (!isv || ipa < net_gpa || ipa >= net_gpa + v_size) break;
+                uint64_t off = ipa - net_gpa;
+                if (wnr) {
+                    uint64_t val = 0;
+                    if (srt < 31 && hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val) != HV_SUCCESS) break;
+                    ba_virtio_write(&vdev, off, (uint32_t)(val & 0xFFFFFFFFu));
+                    if (off == 0x070 && (val & 0x0Fu) == 0x0Fu) {
+                        vdev.interrupt_status |= 1u;
+                        if (hv_gic_set_spi(51, true) == HV_SUCCESS &&
+                            hv_gic_set_spi(51, false) == HV_SUCCESS) {
+                            spi_pulsed = 1;
+                        }
+                    }
+                } else {
+                    if (srt < 31 && hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt),
+                                                    ba_virtio_read(&vdev, off)) != HV_SUCCESS) break;
+                }
+                uint64_t pc = 0;
+                if (hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc) != HV_SUCCESS) break;
+                if (hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4) != HV_SUCCESS) break;
+            } else {
+                break;
+            }
+        }
+    }
+
+    uint64_t x10 = 0, x11 = 0, x12 = 0, x13 = 0, x14 = 0;
+    (void)hv_vcpu_get_reg(vcpu, HV_REG_X10, &x10);
+    (void)hv_vcpu_get_reg(vcpu, HV_REG_X11, &x11);
+    (void)hv_vcpu_get_reg(vcpu, HV_REG_X12, &x12);
+    (void)hv_vcpu_get_reg(vcpu, HV_REG_X13, &x13);
+    (void)hv_vcpu_get_reg(vcpu, HV_REG_X14, &x14);
+
+    (void)hv_vcpu_destroy(vcpu);
+    (void)hv_vm_unmap(gpa, ram_sz);
+    (void)munmap(hva, ram_sz);
+    (void)hv_vm_destroy();
+
+    int probe_ok = (x10 == 0x74726976u && x11 == 2u && x12 == 1u);
+    int mac_ok   = (x13 == 0x00BA4202u && x14 == 0x00000100u);
+    int feat_ok  = ((vdev.driver_features & (1ull << 32)) != 0);
+    int drv_ok   = (vdev.status == 0x0Fu);
+    if (!ok || !probe_ok || !mac_ok || !feat_ok || !drv_ok || !spi_pulsed) {
+        fprintf(stderr, "FAIL vm-net-test: ok=%d probe=%d mac=%d(0x%llx,0x%llx) feat=%d drv=%d spi=%d\n",
+                ok, probe_ok, mac_ok, (unsigned long long)x13, (unsigned long long)x14, feat_ok, drv_ok, spi_pulsed);
+        return -10;
+    }
+    fprintf(stdout, "VIRTIO_NET_LIVE: mac=02:42:BA:00:00:01 version=1 spi=51 status=OK\n");
     fflush(stdout);
     return 1;
 }

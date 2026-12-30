@@ -1,6 +1,6 @@
 Package {
     name: "bloodainer"
-    version: "0.9.0"
+    version: "0.9.5"
     entry: "bloodainer.main"
     ffi: Ffi {
         symbols: [
@@ -18,6 +18,8 @@ Package {
             "ba_hvf_virtio_mmio_test",
             "ba_hvf_balloon_reclaim_live_test",
             "ba_hvf_blk_live_test",
+            "ba_hvf_vsock_live_test",
+            "ba_hvf_net_live_test",
             "ba_hvf_boot_kernel",
             "ba_host_mem_bytes",
             "ba_host_free_bytes",

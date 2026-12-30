@@ -16,6 +16,8 @@ extern service BaNative {
     fn hvf_virtio_mmio_test() -> i64 = "ba_hvf_virtio_mmio_test"
     fn hvf_balloon_reclaim_live_test() -> i64 = "ba_hvf_balloon_reclaim_live_test"
     fn hvf_blk_live_test() -> i64 = "ba_hvf_blk_live_test"
+    fn hvf_vsock_live_test() -> i64 = "ba_hvf_vsock_live_test"
+    fn hvf_net_live_test() -> i64 = "ba_hvf_net_live_test"
     fn hvf_boot_kernel(image_path: std.ffi.CStr, dtb_path: std.ffi.CStr, ram_mb: u64) -> i64 = "ba_hvf_boot_kernel"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
@@ -115,6 +117,28 @@ priv fn run_vm_blk_test() -> u8 needs { BaNative, std.sys.Stdio } {
         0
     } else {
         std.sys.Stdio.eprintln("FAIL vm-blk-test: rc=$rc")
+        1
+    }
+}
+
+priv fn run_vm_vsock_test() -> u8 needs { BaNative, std.sys.Stdio } {
+    let rc = BaNative.hvf_vsock_live_test()
+    if (rc == 1) {
+        std.sys.Stdio.write_out("PASS vm-vsock-test: guest virtio-mmio v2 vsock OP_REQUEST -> OP_RESPONSE verified + SPI 50 pulsed\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-vsock-test: rc=$rc")
+        1
+    }
+}
+
+priv fn run_vm_net_test() -> u8 needs { BaNative, std.sys.Stdio } {
+    let rc = BaNative.hvf_net_live_test()
+    if (rc == 1) {
+        std.sys.Stdio.write_out("PASS vm-net-test: guest probed virtio-mmio v2 net, read MAC 02:42:BA:00:00:01, DRIVER_OK + SPI 51 pulsed\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-net-test: rc=$rc")
         1
     }
 }
@@ -375,6 +399,10 @@ pub fn main() -> u8 {
                 run_vm_balloon_reclaim()
             } else if (cmd == "vm-blk-test") {
                 run_vm_blk_test()
+            } else if (cmd == "vm-vsock-test") {
+                run_vm_vsock_test()
+            } else if (cmd == "vm-net-test") {
+                run_vm_net_test()
             } else if (cmd == "boot") {
                 if (args.len() < 2) {
                     std.sys.Stdio.eprintln("usage: bloodainer boot <arm64-Image> [ram_mb]")
@@ -466,7 +494,7 @@ pub fn main() -> u8 {
                     0
                 }
             } else {
-                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-gic-test | vm-virtio-test | vm-balloon-reclaim-test | vm-blk-test | boot <Image> [ram_mb] | dtb [out.dtb] | sha256 <file> | oci-parse <ref> | oci-fetch <url> <out> <sha256:...> | disk-init <path> [mb] | disk-trim <path> <off> <len> | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
+                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-gic-test | vm-virtio-test | vm-balloon-reclaim-test | vm-blk-test | vm-vsock-test | vm-net-test | boot <Image> [ram_mb] | dtb [out.dtb] | sha256 <file> | oci-parse <ref> | oci-fetch <url> <out> <sha256:...> | disk-init <path> [mb] | disk-trim <path> <off> <len> | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
                 2
             }
         }

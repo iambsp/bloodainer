@@ -4,7 +4,7 @@
 
 Designed from the ground up for **8 GB M1/M-series Macs** with zero bloat, owner-only security, deterministic zero-allocation memory management, and live dynamic memory release via **`RemapZero`** (`hv_vm_unmap` → `MAP_PRIVATE | MAP_ANON | MAP_FIXED` → `hv_vm_map`).
 
-> **Status: Early Alpha (v0.9.0 Foundation)** — Real `Hypervisor.framework` guest execution, PL011 MMIO console, hardware GICv3, 4-device `virtio-mmio` v2 boot dispatch, live virtqueue `RemapZero` reclaim, live `virtio-blk` v1.2 I/O (`READ`/`WRITE`/`FLUSH`/`DISCARD` → APFS `F_PUNCHHOLE`), pure-Blood ARM64 DTB v17 builder, fail-closed HTTPS/TLS + CommonCrypto `oci-fetch`, rootless OCI runtime spec v1.2 generator, hardened rootless Docker Engine API v1.45+, and `5.2 GiB/s` `kqueue` reactor are **built, tested, and verified on M1**. Full ARM64 Linux kernel boot with guest PID 1 (`clone3`/`overlayfs`/`seccomp`) and end-to-end container image execution are **pending for v1.0.0** (see [Honest Status & Roadmap](#honest-status--roadmap)).
+> **Status: Early Alpha (v0.9.5 Foundation)** — Real `Hypervisor.framework` guest execution, PL011 MMIO console, hardware GICv3, **all 4 `virtio-mmio` v2 devices verified live on M1 HVF** (`virtio-balloon` bit-5 `RemapZero`, `virtio-blk` v1.2 `READ`/`WRITE`/`FLUSH`/`DISCARD` → APFS `F_PUNCHHOLE`, `virtio-vsock` v2 `OP_REQUEST`→`OP_RESPONSE` + SPI 50, `virtio-net` v2 probe/MAC/`VERSION_1` + SPI 51), pure-Blood ARM64 DTB v17 builder, fail-closed HTTPS/TLS + CommonCrypto `oci-fetch`, rootless OCI runtime spec v1.2 generator, hardened rootless Docker Engine API v1.45+, and `5.2 GiB/s` `kqueue` reactor are **built, tested, and verified on M1**. Full ARM64 Linux kernel boot with guest PID 1 (`clone3`/`overlayfs`/`seccomp`) and end-to-end container image execution are **pending for v1.0.0** (see [Honest Status & Roadmap](#honest-status--roadmap)).
 
 ---
 
@@ -36,6 +36,8 @@ The installer verifies macOS `arm64`, downloads the release tarball and `SHA256S
 | `bloodainer vm-virtio-test` | Probe `virtio-mmio` v2 balloon and negotiate `VIRTIO_BALLOON_F_REPORTING` |
 | `bloodainer vm-balloon-reclaim-test` | Trigger live `RemapZero` + SPI 48 via guest virtqueue `QUEUE_NOTIFY` |
 | `bloodainer vm-blk-test` | Live `virtio-blk` v2 `WRITE`/`READ`/`DISCARD` (`F_PUNCHHOLE`) on APFS sparse disk |
+| `bloodainer vm-vsock-test` | Live `virtio-vsock` v2 `OP_REQUEST` → `OP_RESPONSE` header roundtrip + SPI 50 |
+| `bloodainer vm-net-test` | Live `virtio-net` v2 probe, `VERSION_1`, MAC (`02:42:BA:00:00:01`), `DRIVER_OK` + SPI 51 |
 | `bloodainer boot <arm64-Image> [ram_mb]` | Generate DTB v17 and boot an ARM64 Linux `Image` on HVF |
 | `bloodainer dtb [out.dtb]` | Write a pure-Blood ARM64 Linux DTB v17 (default `/tmp/bloodainer.dtb`) |
 | `bloodainer sha256 <file>` | Compute SHA-256 digest via Apple CommonCrypto |

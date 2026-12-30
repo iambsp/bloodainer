@@ -40,6 +40,12 @@ echo "=== 2b3. vm-balloon-reclaim-test (live virtqueue QUEUE_NOTIFY -> RemapZero
 echo "=== 2b4. vm-blk-test (live virtio-blk v2 WRITE/READ/DISCARD -> F_PUNCHHOLE) ==="
 "$BA" vm-blk-test
 
+echo "=== 2b5. vm-vsock-test (live virtio-vsock v2 OP_REQUEST -> OP_RESPONSE + SPI 50) ==="
+"$BA" vm-vsock-test
+
+echo "=== 2b6. vm-net-test (live virtio-net v2 probe/MAC/VERSION_1 + SPI 51) ==="
+"$BA" vm-net-test
+
 echo "=== 2c. dtb (pure Blood ARM64 Linux DTB v17) ==="
 "$BA" dtb /tmp/bloodainer-e2e.dtb
 rm -f /tmp/bloodainer-e2e.dtb
