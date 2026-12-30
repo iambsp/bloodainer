@@ -30,6 +30,12 @@ Package {
             "ba_image_read",
             "ba_image_hash",
             "ba_image_publish",
+            "ba_image_get",
+            "ba_image_gzip_digest",
+            "ba_image_cache",
+            "ba_image_cache_read",
+            "ba_image_cache_store",
+            "ba_image_publish_pull",
             "ba_host_mem_bytes",
             "ba_host_free_bytes",
             "ba_host_compressor_bytes",
@@ -41,7 +47,8 @@ Package {
             "ba_set_pcore_qos",
         ]
         macos: Link {
-            c_sources: ["native/ba_shim.c", "native/ba_image.c"]
+            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_image_pull.c"]
+            libs: ["z"]
             c_flags: ["-O3", "-Wall", "-Wextra"]
             frameworks: ["Hypervisor"]
         }

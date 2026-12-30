@@ -543,6 +543,23 @@ pub fn main() -> u8 {
                         },
                     }
                 }
+            } else if (cmd == "pull") {
+                if (args.len() != 7 || (args[6] != "directory" && args[6] != "digest")) {
+                    std.sys.Stdio.eprintln("usage: bloodainer pull <repository> <selector> <output> <reference> <cache> directory|digest")
+                    return 2
+                }
+                provide { ImageNative, ImageRegistryNative, std.mem.Arena } {
+                    match (pull_dockerhub_oci(args[1], args[2], args[3], args[4], args[5], args[6] == "digest")) {
+                        .Ok(image) => {
+                            std.sys.Stdio.write_out("registry=${image.registry_digest}\nmanifest=${image.manifest_digest}\nlayout=${image.layout}\nlayer_cache_hits=${image.layer_cache_hits}\n") catch { _ => return 1 }
+                            0
+                        },
+                        .Err(message) => {
+                            std.sys.Stdio.eprintln(message)
+                            1
+                        },
+                    }
+                }
             } else if (cmd == "run-oci") {
                 if (args.len() < 5) {
                     std.sys.Stdio.eprintln("usage: bloodainer run-oci <arm64-Image> <base-initramfs> <layout> <reference> [args...]")
@@ -554,8 +571,8 @@ pub fn main() -> u8 {
                         return 125
                     }
                 }
-                provide { ImageNative, std.mem.Arena } {
-                    match (prepare_guest_oci(args[3], args[4], args[5..args.len()], base.view_of())) {
+                provide { ImageNative, ImageRegistryNative, std.mem.Arena } {
+                    match (prepare_guest_oci(args[3], args[4], "", args[5..args.len()], base.view_of())) {
                         .Ok(initrd) => boot_guest_image(args[1], 256, initrd.view_of(), true, false),
                         .Err(message) => {
                             std.sys.Stdio.eprintln(message)
@@ -643,7 +660,7 @@ pub fn main() -> u8 {
                     0
                 }
             } else {
-                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-gic-test | vm-virtio-test | vm-balloon-reclaim-test | vm-blk-test | vm-vsock-test | vm-net-test | boot <Image> [ram_mb] [initramfs] | guest-run <Image> <workload-initramfs> | run-oci <Image> <base-initramfs> <layout> <reference> [args...] | build <context> <relative-recipe> <layout-out> <reference> | dtb [out.dtb] | sha256 <file> | oci-parse <ref> | oci-fetch <url> <out> <sha256:...> | disk-init <path> [mb] | disk-trim <path> <off> <len> | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
+                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-gic-test | vm-virtio-test | vm-balloon-reclaim-test | vm-blk-test | vm-vsock-test | vm-net-test | boot <Image> [ram_mb] [initramfs] | guest-run <Image> <workload-initramfs> | run-oci <Image> <base-initramfs> <layout> <reference> [args...] | build <context> <relative-recipe> <layout-out> <reference> | pull <repository> <selector> <output> <reference> <cache> directory|digest | dtb [out.dtb] | sha256 <file> | oci-parse <ref> | oci-fetch <url> <out> <sha256:...> | disk-init <path> [mb] | disk-trim <path> <off> <len> | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
                 2
             }
         }

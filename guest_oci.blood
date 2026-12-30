@@ -5,18 +5,23 @@ const GUEST_OCI_CONFIG: str = "application/vnd.oci.image.config.v1+json"
 const GUEST_OCI_LAYER: str = "application/vnd.oci.image.layer.v1.tar"
 
 priv fn guest_oci_read(fd: i32, path: str, cap: u64) -> Result<std.bytes.Bytes, str>
-    needs { ImageNative, std.mem.Arena } {
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
     let cpath = std.ffi.CStr.from_str(path) catch { _ => return .Err("invalid OCI path") }
     let data = std.bytes.Bytes.zeroed(cap)
     let executable: u64 = 0
-    let n = ImageNative.read(fd, cpath, mut data.slice_mut(0, cap), mut executable)
+    let n = if (path.starts_with("blobs/sha256/")) {
+        // Dedicated digest verification follows. Pulled layers can be hardlinked to the cache.
+        ImageRegistryNative.cache_read(fd, cpath, mut data.slice_mut(0, cap))
+    } else {
+        ImageNative.read(fd, cpath, mut data.slice_mut(0, cap), mut executable)
+    }
     if (n < 0) { return .Err("cannot read OCI file $path ($n)") }
     data.truncate(n.to_u64())
     .Ok(move data)
 }
 
 priv fn guest_oci_blob(fd: i32, descriptor: std.json.Cursor, media: str, cap: u64) -> Result<std.bytes.Bytes, str>
-    needs { ImageNative, std.mem.Arena } {
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
     let kind = descriptor.field("mediaType").as_str() catch { _ => return .Err("missing OCI media type") }
     let size = descriptor.field("size").as_u64() catch { _ => return .Err("missing OCI blob size") }
     let digest = descriptor.field("digest").as_str() catch { _ => return .Err("missing OCI blob digest") }
@@ -233,13 +238,18 @@ priv fn guest_oci_manifest(index: std.json.Cursor, reference: str) -> Option<std
     selected
 }
 
-priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
-    needs { ImageNative, std.mem.Arena } {
+priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, expected_manifest: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
     let index = std.json.Cursor.new(index_bytes)
     let version = index.field("schemaVersion").as_u64() catch { _ => 0 }
     if (version != 2) { return .Err("expected an OCI image index") }
     let .Some(desc) = guest_oci_manifest(index, reference) else { return .Err("expected one matching OCI linux/arm64 reference") }
-    let .Ok(manifest_bytes) = guest_oci_blob(fd, std.json.Cursor.new(desc.view_of()), GUEST_OCI_MANIFEST, 65536) else {
+    let descriptor = std.json.Cursor.new(desc.view_of())
+    let digest = descriptor.field("digest").as_str() catch { _ => "" }
+    if (expected_manifest.len() != 0 && digest != expected_manifest) {
+        return .Err("OCI manifest does not match stored image identity")
+    }
+    let .Ok(manifest_bytes) = guest_oci_blob(fd, descriptor, GUEST_OCI_MANIFEST, 65536) else {
         return .Err("OCI manifest verification failed")
     }
     let manifest = std.json.Cursor.new(manifest_bytes.view_of())
@@ -313,8 +323,8 @@ priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, override: [st
     .Ok(move archive)
 }
 
-pub fn prepare_guest_oci(layout: str, reference: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
-    needs { ImageNative, std.mem.Arena } {
+pub fn prepare_guest_oci(layout: str, reference: str, expected_manifest: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
     if (reference.len() == 0 || base.len() == 0) { return .Err("missing OCI reference or trusted base initramfs") }
     let cpath = std.ffi.CStr.from_str(layout) catch { _ => return .Err("invalid OCI layout path") }
     let fd = ImageNative.context(cpath)
@@ -328,7 +338,7 @@ pub fn prepare_guest_oci(layout: str, reference: str, override: [str], base: [u8
             } else {
                 match (guest_oci_read(fd, "index.json", 65536)) {
                     .Err(message) => .Err(message),
-                    .Ok(index) => guest_oci_pack(fd, index.view_of(), reference, override, base),
+                    .Ok(index) => guest_oci_pack(fd, index.view_of(), reference, expected_manifest, override, base),
                 }
             }
         },
