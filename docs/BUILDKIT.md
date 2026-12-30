@@ -11,9 +11,23 @@ file sync and secret retrieval.
 [Buildx Docker driver](https://github.com/docker/buildx/blob/334b63fe2bb0f0e89a8fd067704a0d113f57ec25/driver/docker/driver.go#L58-L69)
 [BuildKit session manager](https://github.com/moby/buildkit/blob/master/session/manager.go#L42-L87)
 
-Bloodainer validates the upgrade envelope before socket handoff. Valid
-`/grpc` and `/session` requests currently receive HTTP 501 because this branch
-has no guest BuildKit worker. The stock client then attempts its
+Bloodainer validates the upgrade envelope before socket handoff and provides a
+host-side concurrent duplex relay (`native/ba_buildkit_relay.c`) for valid
+`/grpc` and `/session` h2c upgrades. When `BLOODAINER_BUILDKIT_GUEST_SOCK` is
+explicitly configured to an absolute Unix domain socket path owned by the same
+UID as the daemon, Bloodainer responds with `101 Switching Protocols` and
+spawns a detached relay thread that forwards the raw HTTP request head followed
+by opaque bidirectional bytes using bounded 64 KiB ring buffers per direction,
+flow control, half-close propagation (`shutdown(SHUT_WR)`), idle/duration
+timeouts, and cancellation on daemon shutdown while keeping ordinary API
+requests responsive.
+
+Without `BLOODAINER_BUILDKIT_GUEST_SOCK` set, valid `/grpc` and `/session`
+requests fail truthfully with HTTP 501 because no guest BuildKit worker is
+configured. Unreachable or invalid backend paths return HTTP 503, and peer UID
+mismatches return HTTP 403. The optional
+`BLOODAINER_BUILDKIT_IDLE_TIMEOUT_MS` overrides the default 30 s idle timeout
+(clamped to 100 ms – 300 s). The stock client then attempts its
 `docker-container` driver. In the private checkpoint reproduction, both
 commands exited with the bootstrap pull error `OCI layer exceeds declared pull
 limits` before a builder container could start. The classic scratch builder

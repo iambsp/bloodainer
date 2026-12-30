@@ -861,7 +861,7 @@ pub fn serve_docker_api(
     mem_total_bytes: u64,
     ncpu: u32,
     owner_uid: u32,
-) -> u8 needs { BuildApiNative, ImageNative, ImageRegistryNative, BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+) -> u8 needs { BuildApiNative, BuildKitRelayNative, ImageNative, ImageRegistryNative, BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let socket_lock = -1
     let state_lock = -1
     provide { std.mem.Arena } {
@@ -941,6 +941,7 @@ pub fn serve_docker_api(
         }
         std.sys.Net.close_quiet(move conn)
     }
+    BuildKitRelayNative.stop_all()
     std.sys.Net.close_quiet(move listener)
     let _ = ImageNative.close(socket_lock)
     if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
@@ -1265,7 +1266,7 @@ priv fn api_pull(mut st: EngineState, state_path: str, raw_path: str, libpod: bo
 }
 
 priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_path: str, mut header: Vec<u8>) -> str
-    needs { BaNative, BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    needs { BaNative, BuildApiNative, BuildKitRelayNative, ImageNative, ImageRegistryNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let n = BuildApiNative.head(fd, mut header.items.slice_mut(0, 16384))
     if (n == 0) { return "" }
     if (n < 0) { return json_err("400 Bad Request", "invalid or incomplete HTTP header") }
@@ -1301,7 +1302,26 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         if (error != "") {
             return json_err("400 Bad Request", error)
         }
-        return json_err("501 Not Implemented", "BuildKit guest worker is unavailable")
+        let rc = BuildKitRelayNative.start(fd, header.items.slice(0, n.to_u64()))
+        if (rc == 0) {
+            return ""
+        }
+        if (rc == -1) {
+            return json_err("501 Not Implemented", "BuildKit guest worker is unavailable")
+        }
+        if (rc == -2) {
+            return json_err("503 Service Unavailable", "BuildKit guest transport path is invalid")
+        }
+        if (rc == -3) {
+            return json_err("503 Service Unavailable", "BuildKit guest transport is unreachable")
+        }
+        if (rc == -4) {
+            return json_err("403 Forbidden", "BuildKit guest transport peer UID mismatch")
+        }
+        if (rc == -5) {
+            return json_err("503 Service Unavailable", "BuildKit concurrent relay limit reached")
+        }
+        return json_err("500 Internal Server Error", "BuildKit relay failed to start")
     }
 
     let .Some(length) = parse_content_length_strict(headers) else {

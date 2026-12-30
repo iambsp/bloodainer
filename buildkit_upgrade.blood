@@ -1,5 +1,11 @@
 namespace bloodainer
 
+extern service BuildKitRelayNative {
+    fn start(client_fd: i32, head: [u8]) -> i32 = "ba_buildkit_relay_start"
+    fn stop_all() = "ba_buildkit_relay_stop_all"
+    fn active() -> i32 = "ba_buildkit_relay_active"
+}
+
 /// Validate the HTTP envelope before a BuildKit connection can take ownership
 /// of the socket. The caller must leave the post-header bytes in the socket.
 pub fn buildkit_upgrade_error(method: str, version: str, headers: str) -> str {
