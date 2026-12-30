@@ -1,0 +1,78 @@
+namespace bloodainer
+
+/// Rootless container seccomp default policy model (Docker/Podman/Kiri hardening baseline).
+/// Blocks kernel escape, keyring, io_uring, debug, and module-loading syscalls by default.
+pub fn is_syscall_blocked_default(name: str) -> bool {
+    name == "io_uring_setup" ||
+    name == "io_uring_enter" ||
+    name == "io_uring_register" ||
+    name == "kexec_load" ||
+    name == "kexec_file_load" ||
+    name == "init_module" ||
+    name == "finit_module" ||
+    name == "delete_module" ||
+    name == "keyctl" ||
+    name == "add_key" ||
+    name == "request_key" ||
+    name == "bpf" ||
+    name == "perf_event_open" ||
+    name == "userfaultfd" ||
+    name == "ptrace" ||
+    name == "process_vm_readv" ||
+    name == "process_vm_writev" ||
+    name == "mount" ||
+    name == "umount2" ||
+    name == "pivot_root" ||
+    name == "reboot" ||
+    name == "swapon" ||
+    name == "swapoff" ||
+    name == "open_by_handle_at"
+}
+
+/// Returns the default blocked syscall list for embedding in OCI runtime `config.json`.
+pub fn default_blocked_syscalls() -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push("io_uring_setup")
+    out.push("io_uring_enter")
+    out.push("io_uring_register")
+    out.push("kexec_load")
+    out.push("kexec_file_load")
+    out.push("init_module")
+    out.push("finit_module")
+    out.push("delete_module")
+    out.push("keyctl")
+    out.push("add_key")
+    out.push("request_key")
+    out.push("bpf")
+    out.push("perf_event_open")
+    out.push("userfaultfd")
+    out.push("ptrace")
+    out.push("process_vm_readv")
+    out.push("process_vm_writev")
+    out.push("mount")
+    out.push("umount2")
+    out.push("pivot_root")
+    out.push("reboot")
+    out.push("swapon")
+    out.push("swapoff")
+    out.push("open_by_handle_at")
+    out
+}
+
+/// Checks if a Linux capability is safe to retain in a default unprivileged rootless container.
+pub fn is_safe_default_cap(cap: str) -> bool {
+    cap == "CAP_CHOWN" ||
+    cap == "CAP_DAC_OVERRIDE" ||
+    cap == "CAP_FSETID" ||
+    cap == "CAP_FOWNER" ||
+    cap == "CAP_MKNOD" ||
+    cap == "CAP_NET_RAW" ||
+    cap == "CAP_SETGID" ||
+    cap == "CAP_SETUID" ||
+    cap == "CAP_SETFCAP" ||
+    cap == "CAP_SETPCAP" ||
+    cap == "CAP_NET_BIND_SERVICE" ||
+    cap == "CAP_SYS_CHROOT" ||
+    cap == "CAP_KILL" ||
+    cap == "CAP_AUDIT_WRITE"
+}

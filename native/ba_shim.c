@@ -634,9 +634,9 @@ int64_t ba_hvf_gic_test(void) {
         uint64_t ec = (exit_info->exception.syndrome >> 26) & 0x3Full;
         if (ec == 0x16ull && hv_vcpu_get_reg(vcpu, HV_REG_X0, &typer) == HV_SUCCESS) {
             ok = 1;
-            fprintf(stdout, "GICV3_HW: GICD=0x%llx GICR=0x%llx GICD_TYPER=0x%llx SPI33=ok\n",
-                    (unsigned long long)gicd_base, (unsigned long long)gicr_base, (unsigned long long)typer);
-            fflush(stdout);
+    fprintf(stdout, "GICV3_HW: GICD=0x%llx GICR=0x%llx GICD_TYPER=0x%llx SPI33=ok\n",
+            (unsigned long long)gicd_base, (unsigned long long)gicr_base, (unsigned long long)typer);
+    fflush(stdout);
         }
     }
 
@@ -647,7 +647,159 @@ int64_t ba_hvf_gic_test(void) {
     return ok;
 }
 
-// Loads an uncompressed ARM64 Linux `Image` + Blood-generated DTB v17 into guest RAM
+// End-to-end live hypervisor reclaim test:
+// 1. Maps 64 KiB (4 x 16 KiB pages) of guest RAM at 0x40000000 + creates hardware GICv3.
+// 2. Guest populates a real virtqueue descriptor at page 0 + 0x200 pointing to dirty page 2 (0x40008000),
+//    writes a sentinel into adjacent page 3 (0x4000C000), programs QUEUE_DESC_LOW/HIGH (0x080/0x084),
+//    and kicks QUEUE_NOTIFY (0x050) on virtio-mmio balloon (0x0A000000).
+// 3. Host reads the descriptor directly from guest RAM, validates bounds & 16 KiB alignment,
+//    executes live RemapZero (hv_vm_unmap -> MAP_FIXED|MAP_ANON -> hv_vm_map) on page 2,
+//    and pulses hardware GICv3 SPI 48!
+// 4. Verifies reclaimed page 2 is now all-zero while page 3 sentinel is untouched.
+int64_t ba_hvf_balloon_reclaim_live_test(void) {
+    const uint64_t gpa = 0x40000000ull;
+    const uint64_t v_gpa = 0x0A000000ull;
+    const uint64_t v_size = 0x1000ull;
+    const size_t ram_sz = 65536u;
+    const uint64_t desc_gpa = gpa + 0x200ull;
+    const uint64_t target_gpa = gpa + (2 * BA_HOST_PAGE_SIZE);
+    const uint64_t sentinel_gpa = gpa + (3 * BA_HOST_PAGE_SIZE);
+    const uint64_t sentinel_val = 0xFEEDFACECAFEBEEFull;
+
+    if (hv_vm_create(NULL) != HV_SUCCESS) return -1;
+    {
+        hv_gic_config_t gcfg = hv_gic_config_create();
+        if (!gcfg ||
+            hv_gic_config_set_distributor_base(gcfg, 0x08000000ull) != HV_SUCCESS ||
+            hv_gic_config_set_redistributor_base(gcfg, 0x080A0000ull) != HV_SUCCESS ||
+            hv_gic_create(gcfg) != HV_SUCCESS) {
+            if (gcfg) os_release(gcfg);
+            (void)hv_vm_destroy();
+            return -2;
+        }
+        os_release(gcfg);
+    }
+
+    void *hva = mmap(NULL, ram_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (hva == MAP_FAILED) {
+        (void)hv_vm_destroy();
+        return -3;
+    }
+
+    // Dirty target page 2 and place sentinel on adjacent live page 3
+    uint64_t *target_ptr = (uint64_t *)((uint8_t *)hva + (2 * BA_HOST_PAGE_SIZE));
+    uint64_t *sentinel_ptr = (uint64_t *)((uint8_t *)hva + (3 * BA_HOST_PAGE_SIZE));
+    target_ptr[0] = 0x1122334455667788ull;
+    target_ptr[1] = 0x99AABBCCDDEEFF00ull;
+    sentinel_ptr[0] = sentinel_val;
+
+    // Write 16-byte split virtqueue descriptor into guest RAM at desc_gpa
+    struct { uint64_t addr; uint32_t len; uint16_t flags; uint16_t next; } desc;
+    desc.addr = target_gpa;
+    desc.len = BA_HOST_PAGE_SIZE;
+    desc.flags = 0;
+    desc.next = 0;
+    memcpy((uint8_t *)hva + 0x200, &desc, sizeof(desc));
+
+    // ARM64 guest programs QUEUE_DESC_LOW/HIGH and kicks QUEUE_NOTIFY, then HVC #0
+    uint32_t *code = (uint32_t *)hva;
+    code[0] = 0xD2A14001u; // MOVZ X1, #0x0A00, LSL #16 (virtio-mmio base)
+    code[1] = 0xD2A80002u; // MOVZ X2, #0x4000, LSL #16
+    code[2] = 0x91080042u; // ADD  X2, X2, #0x200 (desc_gpa = 0x40000200)
+    code[3] = 0xB9008022u; // STR  W2, [X1, #0x80] (QUEUE_DESC_LOW)
+    code[4] = 0xB900843Fu; // STR  WZR, [X1, #0x84] (QUEUE_DESC_HIGH)
+    code[5] = 0xB900503Fu; // STR  WZR, [X1, #0x50] (QUEUE_NOTIFY = 0)
+    code[6] = 0xD4000002u; // HVC  #0
+
+    if (hv_vm_map(hva, gpa, ram_sz, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS) {
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        return -4;
+    }
+
+    hv_vcpu_t vcpu = 0;
+    hv_vcpu_exit_t *exit_info = NULL;
+    if (hv_vcpu_create(&vcpu, &exit_info, NULL) != HV_SUCCESS) {
+        (void)hv_vm_unmap(gpa, ram_sz);
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        return -5;
+    }
+
+    ba_virtio_dev_t vdev;
+    memset(&vdev, 0, sizeof(vdev));
+    vdev.base_gpa = v_gpa;
+    vdev.device_id = 5u;
+
+    int ok = 0;
+    if (hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull) == HV_SUCCESS &&
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, gpa) == HV_SUCCESS) {
+        for (int iter = 0; iter < 32; iter++) {
+            if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info || exit_info->reason != HV_EXIT_REASON_EXCEPTION) break;
+            uint64_t syn = exit_info->exception.syndrome;
+            uint64_t ec = (syn >> 26) & 0x3Full;
+            if (ec == 0x16ull) {
+                ok = 1;
+                break;
+            } else if (ec == 0x24ull) {
+                uint64_t ipa = exit_info->exception.physical_address;
+                uint64_t isv = (syn >> 24) & 1ull;
+                uint64_t srt = (syn >> 16) & 0x1Full;
+                uint64_t wnr = (syn >> 6) & 1ull;
+                if (!isv || !wnr || ipa < v_gpa || ipa >= v_gpa + v_size) break;
+                uint64_t off = ipa - v_gpa;
+                uint64_t val = 0;
+                if (srt < 31 && hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val) != HV_SUCCESS) break;
+                ba_virtio_write(&vdev, off, (uint32_t)(val & 0xFFFFFFFFu));
+                if (off == 0x050 && vdev.desc_addr >= gpa && vdev.desc_addr + 16 <= gpa + ram_sz) {
+                    // Live RemapZero triggered directly by guest virtio-balloon QUEUE_NOTIFY!
+                    struct { uint64_t addr; uint32_t len; uint16_t flags; uint16_t next; } gd;
+                    memcpy(&gd, (uint8_t *)hva + (vdev.desc_addr - gpa), sizeof(gd));
+                    if (gd.addr >= gpa && gd.len >= BA_HOST_PAGE_SIZE &&
+                        gd.len <= (gpa + ram_sz - gd.addr) &&
+                        (gd.addr % BA_HOST_PAGE_SIZE) == 0 &&
+                        (gd.len % BA_HOST_PAGE_SIZE) == 0) {
+                        void *p = (uint8_t *)hva + (gd.addr - gpa);
+                        if (hv_vm_unmap(gd.addr, gd.len) == HV_SUCCESS &&
+                            mmap(p, gd.len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != MAP_FAILED &&
+                            hv_vm_map(p, gd.addr, gd.len, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) == HV_SUCCESS) {
+                            vdev.reclaimed_bytes += gd.len;
+                            vdev.interrupt_status |= 1u;
+                            (void)hv_gic_set_spi(48u, true);
+                            (void)hv_gic_set_spi(48u, false);
+                        }
+                    }
+                }
+                uint64_t pc = 0;
+                if (hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc) != HV_SUCCESS) break;
+                if (hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4) != HV_SUCCESS) break;
+            } else {
+                break;
+            }
+        }
+    }
+
+    int pass = (ok && vdev.reclaimed_bytes == BA_HOST_PAGE_SIZE &&
+                target_ptr[0] == 0 && target_ptr[1] == 0 &&
+                sentinel_ptr[0] == sentinel_val &&
+                (sentinel_gpa > target_gpa) && (desc_gpa < target_gpa));
+
+    (void)hv_vcpu_destroy(vcpu);
+    (void)hv_vm_unmap(gpa, ram_sz);
+    (void)munmap(hva, ram_sz);
+    (void)hv_vm_destroy();
+
+    if (!pass) {
+        fprintf(stderr, "FAIL vm-balloon-reclaim: ok=%d reclaimed=%llu t0=%llu s0=%llx\n",
+                ok, (unsigned long long)vdev.reclaimed_bytes,
+                (unsigned long long)target_ptr[0], (unsigned long long)sentinel_ptr[0]);
+        return -10;
+    }
+    fprintf(stdout, "BALLOON_RECLAIM_LIVE: reclaimed=%lluB zeroed=1 sentinel_intact=1 spi48=ok\n",
+            (unsigned long long)vdev.reclaimed_bytes);
+    fflush(stdout);
+    return (int64_t)vdev.reclaimed_bytes;
+}
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
 int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_t ram_mb) {

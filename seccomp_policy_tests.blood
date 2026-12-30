@@ -1,0 +1,16 @@
+namespace bloodainer
+
+test "rootless seccomp policy blocks escape syscalls and allows normal I/O" {
+    let blocked = default_blocked_syscalls()
+    assert(blocked.len() == 24)
+    for sc in blocked {
+        assert(is_syscall_blocked_default(sc))
+    }
+    assert(!is_syscall_blocked_default("read"))
+    assert(!is_syscall_blocked_default("write"))
+    assert(!is_syscall_blocked_default("clone3"))
+    assert(!is_syscall_blocked_default("epoll_wait"))
+    assert(is_safe_default_cap("CAP_NET_BIND_SERVICE"))
+    assert(!is_safe_default_cap("CAP_SYS_ADMIN"))
+    assert(!is_safe_default_cap("CAP_SYS_MODULE"))
+}

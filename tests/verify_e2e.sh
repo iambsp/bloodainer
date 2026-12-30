@@ -34,6 +34,9 @@ echo "=== 2b1. vm-gic-test (Apple Silicon hardware GICv3) ==="
 echo "=== 2b2. vm-virtio-test (real ARM64 virtio-mmio v2 balloon negotiation) ==="
 "$BA" vm-virtio-test
 
+echo "=== 2b3. vm-balloon-reclaim-test (live virtqueue QUEUE_NOTIFY -> RemapZero + SPI 48) ==="
+"$BA" vm-balloon-reclaim-test
+
 echo "=== 2c. dtb (pure Blood ARM64 Linux DTB v17) ==="
 "$BA" dtb /tmp/bloodainer-e2e.dtb
 rm -f /tmp/bloodainer-e2e.dtb

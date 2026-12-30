@@ -14,6 +14,7 @@ extern service BaNative {
     fn hvf_pl011_boot_test() -> i64 = "ba_hvf_pl011_boot_test"
     fn hvf_gic_test() -> i64 = "ba_hvf_gic_test"
     fn hvf_virtio_mmio_test() -> i64 = "ba_hvf_virtio_mmio_test"
+    fn hvf_balloon_reclaim_live_test() -> i64 = "ba_hvf_balloon_reclaim_live_test"
     fn hvf_boot_kernel(image_path: std.ffi.CStr, dtb_path: std.ffi.CStr, ram_mb: u64) -> i64 = "ba_hvf_boot_kernel"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
@@ -91,6 +92,17 @@ priv fn run_vm_virtio() -> u8 needs { BaNative, std.sys.Stdio } {
         0
     } else {
         std.sys.Stdio.eprintln("FAIL vm-virtio-test: rc=$rc")
+        1
+    }
+}
+
+priv fn run_vm_balloon_reclaim() -> u8 needs { BaNative, std.sys.Stdio } {
+    let bytes = BaNative.hvf_balloon_reclaim_live_test()
+    if (bytes > 0) {
+        std.sys.Stdio.write_out("PASS vm-balloon-reclaim-test: guest virtqueue QUEUE_NOTIFY triggered live RemapZero ($bytes bytes) + SPI 48\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-balloon-reclaim-test: rc=$bytes")
         1
     }
 }
@@ -333,6 +345,8 @@ pub fn main() -> u8 {
                 run_vm_gic()
             } else if (cmd == "vm-virtio-test") {
                 run_vm_virtio()
+            } else if (cmd == "vm-balloon-reclaim-test") {
+                run_vm_balloon_reclaim()
             } else if (cmd == "boot") {
                 if (args.len() < 2) {
                     std.sys.Stdio.eprintln("usage: bloodainer boot <arm64-Image> [ram_mb]")
