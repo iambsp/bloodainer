@@ -40,6 +40,13 @@ pub struct VolumeRec {
     pub driver: str
 }
 
+pub struct VolumeMountRec {
+    pub container_id: str
+    pub volume_name: str
+    pub dest: str
+    pub read_only: bool
+}
+
 pub struct ImageRec {
     pub id: str
     pub repo_tag: str
@@ -148,6 +155,7 @@ pub struct EngineState {
     pub containers: Vec<ContainerRec>
     pub networks: Vec<NetworkRec>
     pub volumes: Vec<VolumeRec>
+    pub volume_mounts: Vec<VolumeMountRec>
     pub images: Vec<ImageRec>
     pub image_root: str
     pub events: Vec<EventRec>
@@ -176,6 +184,7 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         containers: Vec.new<ContainerRec>(),
         networks: nets,
         volumes: Vec.new<VolumeRec>(),
+        volume_mounts: Vec.new<VolumeMountRec>(),
         images: Vec.new<ImageRec>(),
         image_root: "",
         events: Vec.new<EventRec>(),
@@ -227,6 +236,10 @@ priv fn serialize_state_images(st: EngineState, images: Vec<ImageRec>) -> str {
     for v in st.volumes {
         out.push("V\t${tsv_clean(v.name)}\t${tsv_clean(v.driver)}\n")
     }
+    for m in st.volume_mounts {
+        let ro = if (m.read_only) { "1" } else { "0" }
+        out.push("M\t${tsv_clean(m.container_id)}\t${tsv_clean(m.volume_name)}\t${tsv_clean(m.dest)}\t$ro\n")
+    }
     for img in images {
         out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\t${img.config_id}\t${img.registry_digest}\n")
     }
@@ -269,6 +282,15 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
                 st.volumes.push(VolumeRec {
                     name: parts[1].clone(),
                     driver: parts[2].clone(),
+                })
+            }
+        } else if (parts.len() >= 5 && parts[0] == "M") {
+            if (is_safe_name(parts[2])) {
+                st.volume_mounts.push(VolumeMountRec {
+                    container_id: parts[1].clone(),
+                    volume_name: parts[2].clone(),
+                    dest: parts[3].clone(),
+                    read_only: parts[4] == "1",
                 })
             }
         } else if (parts.len() >= 4 && parts[0] == "I") {
@@ -371,6 +393,47 @@ priv fn networks_json(st: EngineState) -> str {
     }
     out.push("]")
     out
+}
+
+priv fn volume_in_use(st: EngineState, name: str) -> bool {
+    for m in st.volume_mounts {
+        if (m.volume_name == name) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn release_container_volumes(mut st: EngineState, cid: str) {
+    let kept = Vec.new<VolumeMountRec>()
+    for m in st.volume_mounts {
+        if (m.container_id != cid) {
+            kept.push(VolumeMountRec {
+                container_id: m.container_id.clone(),
+                volume_name: m.volume_name.clone(),
+                dest: m.dest.clone(),
+                read_only: m.read_only,
+            })
+        }
+    }
+    st.volume_mounts = kept
+}
+
+priv fn ensure_volume(mut st: EngineState, name: str) {
+    if (find_volume_idx(st, name).is_none() && st.volumes.len() < MAX_VOLUMES) {
+        st.volumes.push(VolumeRec { name: name.clone(), driver: "local" })
+        push_event(mut st, "volume", "create", name.clone(), name.clone())
+    }
+}
+
+priv fn is_valid_volume_dest(dest: str) -> bool {
+    if (dest.len() < 2 || !dest.starts_with("/")) {
+        return false
+    }
+    if (dest.contains("..") || dest.contains(":") || dest.contains(",") || dest.contains(" ") || dest.contains("\t")) {
+        return false
+    }
+    true
 }
 
 priv fn volumes_json(st: EngineState) -> str {
@@ -694,6 +757,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             } catch {
                 std.NotFound { .. } => ()
             }
+            release_container_volumes(mut st, cid.clone())
             push_event(mut st, "container", "destroy", cid, cname)
             return http_resp("204 No Content", "text/plain", "")
         }
@@ -790,17 +854,30 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
     }
 
-    // --- Volumes ---
-    if (path == "/volumes" && method == "GET") {
+    // --- Volumes (Docker + Libpod) ---
+    if ((path == "/volumes" || path == "/libpod/volumes/json") && method == "GET") {
+        if (path == "/libpod/volumes/json") {
+            let out = "["
+            let first = true
+            for v in st.volumes {
+                if (!first) { out.push(",") }
+                first = false
+                let ename = json_escape(v.name)
+                let edrv = json_escape(v.driver)
+                out.push("{\"Name\":\"$ename\",\"Driver\":\"$edrv\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
+            }
+            out.push("]")
+            return http_resp("200 OK", "application/json", out)
+        }
         return http_resp("200 OK", "application/json", volumes_json(st))
     }
 
-    if (path == "/volumes/create" && method == "POST") {
+    if ((path == "/volumes/create" || path == "/libpod/volumes/create") && method == "POST") {
         if (st.volumes.len() >= MAX_VOLUMES) {
             return json_err("507 Insufficient Storage", "volume limit reached")
         }
         let seq = st.next_seq
-        let name = extract_json_str(body, "Name", "ba-vol-$seq")
+        let name = extract_json_str(body, "Name", extract_json_str(body, "name", "ba-vol-$seq"))
         if (!is_safe_name(name)) {
             return json_err("400 Bad Request", "invalid volume name")
         }
@@ -810,22 +887,72 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             push_event(mut st, "volume", "create", name.clone(), name.clone())
         }
         let ename = json_escape(name)
-        return http_resp("201 Created", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
+        return http_resp("201 Created", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
     }
 
-    if (path == "/volumes/prune" && method == "POST") {
+    if ((path == "/volumes/prune" || path == "/libpod/volumes/prune") && method == "POST") {
         let deleted = "["
+        let kept = Vec.new<VolumeRec>()
         let first = true
         for v in st.volumes {
-            if (!first) {
-                deleted.push(",")
+            if (volume_in_use(st, v.name)) {
+                kept.push(VolumeRec { name: v.name.clone(), driver: v.driver.clone() })
+            } else {
+                if (!first) {
+                    deleted.push(",")
+                }
+                first = false
+                let ename = json_escape(v.name)
+                if (path == "/libpod/volumes/prune") {
+                    deleted.push("{\"Id\":\"$ename\",\"Size\":0}")
+                } else {
+                    deleted.push("\"$ename\"")
+                }
+                push_event(mut st, "volume", "destroy", v.name.clone(), v.name.clone())
             }
-            first = false
-            deleted.push("\"${json_escape(v.name)}\"")
         }
         deleted.push("]")
-        st.volumes.clear()
+        st.volumes = kept
+        if (path == "/libpod/volumes/prune") {
+            return http_resp("200 OK", "application/json", deleted)
+        }
         return http_resp("200 OK", "application/json", "{\"VolumesDeleted\":$deleted,\"SpaceReclaimed\":0}")
+    }
+
+    if (path.starts_with("/libpod/volumes/")) {
+        let rest = path[16..path.len()].clone()
+        if (rest.ends_with("/exists") && method == "GET") {
+            let target = rest[0..rest.len() - 7].clone()
+            if (find_volume_idx(st, target).is_some()) {
+                return http_resp("204 No Content", "text/plain", "")
+            }
+            return json_err("404 Not Found", "no such volume: $target")
+        }
+        if (rest.ends_with("/json") && method == "GET") {
+            let target = rest[0..rest.len() - 5].clone()
+            let .Some(i) = find_volume_idx(st, target) else {
+                return json_err("404 Not Found", "no such volume: $target")
+            }
+            let ename = json_escape(st.volumes[i].name)
+            let edrv = json_escape(st.volumes[i].driver)
+            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"$edrv\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
+        }
+        if (method == "DELETE") {
+            let .Some(i) = find_volume_idx(st, rest) else {
+                return json_err("404 Not Found", "no such volume: $rest")
+            }
+            if (volume_in_use(st, st.volumes[i].name)) {
+                return json_err("409 Conflict", "volume is in use: $rest")
+            }
+            let vname = st.volumes[i].name.clone()
+            try {
+                let _ = st.volumes.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            push_event(mut st, "volume", "destroy", vname.clone(), vname)
+            return http_resp("204 No Content", "text/plain", "")
+        }
     }
 
     if (path.starts_with("/volumes/")) {
@@ -835,14 +962,19 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         if (method == "GET") {
             let ename = json_escape(st.volumes[i].name)
-            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"${json_escape(st.volumes[i].driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
+            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"${json_escape(st.volumes[i].driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
         }
         if (method == "DELETE") {
+            if (volume_in_use(st, st.volumes[i].name)) {
+                return json_err("409 Conflict", "volume is in use: $target")
+            }
+            let vname = st.volumes[i].name.clone()
             try {
                 let _ = st.volumes.remove(i)?
             } catch {
                 std.NotFound { .. } => ()
             }
+            push_event(mut st, "volume", "destroy", vname.clone(), vname)
             return http_resp("204 No Content", "text/plain", "")
         }
     }

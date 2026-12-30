@@ -133,3 +133,11 @@ storage_volume() {
     fi
     printf '%s\n' "$directory"
 }
+
+storage_volume_remove() {
+    storage_id "$1" || return 1
+    local directory="/disk/volumes/$1"
+    [ -e "$directory" ] || return 0
+    [ ! -e "/disk/leases/vol-$1" ] || return 1
+    "$bb" rm -rf -- "$directory" && "$bb" sync
+}
