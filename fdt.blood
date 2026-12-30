@@ -3,7 +3,7 @@ namespace bloodainer
 /// Spec-compliant Flattened Device Tree (FDT / DTB v17) builder written in pure Blood.
 /// Generates a real ARM64 Linux boot DTB covering `/chosen`, `/memory@<ram_base>`,
 /// `/cpus`, `/psci`, `/intc` (GICv3), `/clk` (`fixed-clock`), `/pl011` (`arm,pl011` +
-/// `arm,primecell`), and `/timer` (`IRQ_TYPE_LEVEL_LOW`).
+/// `arm,primecell`), and `/timer` (`IRQ_TYPE_LEVEL_HIGH`).
 pub struct FdtBuilder {
     pub structs: std.bytes.Bytes
     pub strings: std.bytes.Bytes
@@ -246,15 +246,15 @@ pub fn build_arm64_linux_dtb_with_initrd(
     f.prop_str_list2("clock-names", "uartclk", "apb_pclk")
     f.end_node()
 
-    // /timer (ARM generic timer; PPIs use IRQ_TYPE_LEVEL_LOW = 8 per ARM64 GICv3 spec)
+    // /timer (ARM generic timer; PPIs use IRQ_TYPE_LEVEL_HIGH = 4 per ARM64 GICv3 spec)
     f.begin_node("timer")
     f.prop_str("compatible", "arm,armv8-timer")
     f.prop_empty("always-on")
     let t_irqs = std.bytes.Bytes.with_capacity(48)
-    t_irqs.push_u32_be(1); t_irqs.push_u32_be(13); t_irqs.push_u32_be(8)
-    t_irqs.push_u32_be(1); t_irqs.push_u32_be(14); t_irqs.push_u32_be(8)
-    t_irqs.push_u32_be(1); t_irqs.push_u32_be(11); t_irqs.push_u32_be(8)
-    t_irqs.push_u32_be(1); t_irqs.push_u32_be(10); t_irqs.push_u32_be(8)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(13); t_irqs.push_u32_be(4)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(14); t_irqs.push_u32_be(4)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(11); t_irqs.push_u32_be(4)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(10); t_irqs.push_u32_be(4)
     f.prop_bytes("interrupts", t_irqs.view_of())
     f.end_node()
 
