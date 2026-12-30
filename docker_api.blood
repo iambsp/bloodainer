@@ -5,6 +5,13 @@ priv const MAX_NETWORKS: u64 = 256
 priv const MAX_VOLUMES: u64 = 512
 priv const MAX_IMAGES: u64 = 512
 priv const MAX_EVENTS: u64 = 256
+extern service BuildApiNative {
+    fn head(fd: i32, mut out: [u8]) -> i32 = "ba_api_head"
+    fn stage(fd: i32, length: i64, root: std.ffi.CStr, mut out: [u8]) -> i32 = "ba_api_stage"
+    fn cleanup(path: std.ffi.CStr) -> i32 = "ba_api_cleanup"
+    fn commit_layout(source: std.ffi.CStr, destination: std.ffi.CStr) -> i32 = "ba_api_commit_layout"
+}
+
 priv const MAX_HTTP_BODY: u64 = 262144
 
 pub struct ContainerRec {
@@ -32,6 +39,8 @@ pub struct VolumeRec {
 pub struct ImageRec {
     pub id: str
     pub repo_tag: str
+    pub config_id: str
+    pub registry_digest: str
     pub size_bytes: u64
 }
 
@@ -68,7 +77,7 @@ pub fn resolve_stored_image(st: EngineState, target: str) -> Option<StoredImage>
     }
     let tag = stored_tag(target)
     for img in st.images {
-        if (stored_digest_valid(img.id) && (img.repo_tag == tag || img.id == target || img.id[7..71] == target)) {
+        if (stored_digest_valid(img.id) && (img.repo_tag == tag || img.id == target || img.id[7..71] == target || (stored_digest_valid(img.config_id) && (img.config_id == target || img.config_id[7..71] == target)) || (img.registry_digest != "" && img.registry_digest == target))) {
             let hex = img.id[7..71]
             return .Some(StoredImage { layout: "${st.image_root}/$hex", reference: "image", digest: img.id.clone() })
         }
@@ -145,6 +154,10 @@ priv fn push_event(mut st: EngineState, kind: str, action: str, actor_id: str, a
 
 /// Serializes persistent state (containers, custom networks, volumes, images) to TSV.
 pub fn serialize_state(st: EngineState) -> str {
+    serialize_state_images(st, st.images)
+}
+
+priv fn serialize_state_images(st: EngineState, images: Vec<ImageRec>) -> str {
     let out = "SEQ\t${st.next_seq}\n"
     for c in st.containers {
         let ro = if (c.readonly_rootfs) { "1" } else { "0" }
@@ -158,8 +171,8 @@ pub fn serialize_state(st: EngineState) -> str {
     for v in st.volumes {
         out.push("V\t${tsv_clean(v.name)}\t${tsv_clean(v.driver)}\n")
     }
-    for img in st.images {
-        out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\n")
+    for img in images {
+        out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\t${img.config_id}\t${img.registry_digest}\n")
     }
     out
 }
@@ -203,10 +216,12 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
                 })
             }
         } else if (parts.len() >= 4 && parts[0] == "I") {
-            if (st.images.len() < MAX_IMAGES) {
+            if (st.images.len() < MAX_IMAGES && stored_digest_valid(parts[1])) {
                 st.images.push(ImageRec {
                     id: parts[1].clone(),
                     repo_tag: parts[2].clone(),
+                    config_id: if (parts.len() > 4) { parts[4].clone() } else { parts[1].clone() },
+                    registry_digest: if (parts.len() > 5) { parts[5].clone() } else { "" },
                     size_bytes: std.num.parse_u64(parts[3]) catch { _ => 0 },
                 })
             }
@@ -232,7 +247,16 @@ pub fn strip_api_version(raw_path: str) -> str {
                 minor_digits += 1
                 i += 1
             }
-            if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 47) {
+            if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 46) {
+                i += 1
+                let start = i
+                while (i < qpos && raw_path.byte(i) >= 48 && raw_path.byte(i) <= 57) {
+                    i += 1
+                }
+                if (i > start && raw_path[i..qpos].starts_with("/libpod/")) {
+                    return raw_path[i..qpos].clone()
+                }
+            } else if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 47) {
                 return raw_path[i..qpos].clone()
             }
         }
@@ -242,7 +266,7 @@ pub fn strip_api_version(raw_path: str) -> str {
 
 priv fn http_resp(status: str, content_type: str, body: str) -> str {
     let blen = body.len()
-    "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nAPI-Version: 1.45\r\nDocker-Experimental: false\r\nOSType: linux\r\nServer: bloodainer/0.2.0 (Blood)\r\nX-Bloodainer-Rootless: true\r\nContent-Length: $blen\r\nConnection: close\r\n\r\n$body"
+    "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nAPI-Version: 1.45\r\nLibpod-API-Version: 6.2.1\r\nDocker-Experimental: false\r\nOSType: linux\r\nServer: bloodainer/0.2.0 (Blood)\r\nX-Bloodainer-Rootless: true\r\nContent-Length: $blen\r\nConnection: close\r\n\r\n$body"
 }
 
 priv fn json_err(status: str, msg: str) -> str {
@@ -308,15 +332,17 @@ priv fn volumes_json(st: EngineState) -> str {
     out
 }
 
-priv fn images_json(st: EngineState) -> str {
+priv fn images_json(st: EngineState, libpod: bool) -> str {
     let out = "["
-    let first = true
+    let seen = Vec.new<str>()
     for img in st.images {
-        if (!first) {
-            out.push(",")
-        }
-        first = false
-        out.push("{\"Id\":\"${json_escape(img.id)}\",\"RepoTags\":[\"${json_escape(img.repo_tag)}\"],\"Size\":${img.size_bytes},\"Created\":1767050000}")
+        if (seen.contains(img.id)) { continue }
+        if (seen.len() > 0) { out.push(",") }
+        seen.push(img.id.clone())
+        let id = if (libpod && stored_digest_valid(img.config_id)) { img.config_id[7..71].clone() } else { json_escape(img.config_id) }
+        let tags = api_image_tags(st, img.id)
+        let repo_digests = api_repo_digests(st, img.id)
+        out.push("{\"Id\":\"$id\",\"RepoTags\":$tags,\"RepoDigests\":$repo_digests,\"Size\":${img.size_bytes},\"Created\":0}")
     }
     out.push("]")
     out
@@ -384,7 +410,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     }
 
     // --- Health & Bloodainer telemetry endpoints ---
-    if (path == "/_ping") {
+    if ((path == "/_ping" || path == "/libpod/_ping") && (method == "HEAD" || method == "GET")) {
         if (method == "HEAD") {
             return http_resp("200 OK", "text/plain", "")
         }
@@ -427,18 +453,26 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         return http_resp("200 OK", "application/json", json)
     }
 
-    // --- Core Docker / Podman info endpoints ---
-    if (path == "/version" && method == "GET") {
-        let json = "{\"Platform\":{\"Name\":\"Bloodainer Engine (Blood 0.0.26 + HVF, rootless)\"},\"Version\":\"27.4.0-bloodainer\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"GitCommit\":\"bloodainer-0.2.0\",\"GoVersion\":\"blood0.0.26\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"KernelVersion\":\"6.18.0-bloodainer\"}"
+    // Native Libpod and Docker-compatible discovery have different response schemas.
+    if (method == "GET" && path == "/libpod/version") {
+        return http_resp("200 OK", "application/json", "{\"Version\":\"0.9.5\",\"APIVersion\":\"6.2.1\",\"Os\":\"linux\",\"OsArch\":\"linux/arm64\"}")
+    }
+    if (method == "GET" && path == "/version") {
+        let json = "{\"Platform\":{\"Name\":\"Bloodainer\"},\"Version\":\"0.9.5\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"0.9.5\",\"Details\":{\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Os\":\"linux\",\"Arch\":\"arm64\"}}],\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}"
         return http_resp("200 OK", "application/json", json)
     }
 
-    if (path == "/info" && method == "GET") {
+    if (method == "GET" && (path == "/info" || path == "/libpod/info")) {
         let total = st.containers.len()
         let (run, paused) = status_counts(st)
         let stopped = total - run - paused
         let imgs = st.images.len()
-        let json = "{\"ID\":\"bloodainer-local\",\"Containers\":$total,\"ContainersRunning\":$run,\"ContainersPaused\":$paused,\"ContainersStopped\":$stopped,\"Images\":$imgs,\"Driver\":\"overlay2\",\"CgroupDriver\":\"cgroupfs\",\"CgroupVersion\":\"2\",\"SecurityOptions\":[\"name=rootless\",\"name=seccomp,profile=default\"],\"MemTotal\":${st.mem_total_bytes},\"NCPU\":${st.ncpu},\"OperatingSystem\":\"Bloodainer Linux\",\"OSType\":\"linux\",\"Architecture\":\"aarch64\",\"Name\":\"bloodainer\",\"ServerVersion\":\"27.4.0-bloodainer\"}"
+        let root = json_escape(st.image_root)
+        if (path == "/libpod/info") {
+            let json = "{\"host\":{\"arch\":\"arm64\",\"os\":\"linux\",\"cpus\":${st.ncpu},\"memTotal\":${st.mem_total_bytes},\"memFree\":${st.mem_free_bytes},\"security\":{\"rootless\":true}},\"store\":{\"graphDriverName\":\"oci-layout\",\"graphRoot\":\"$root\",\"imageStore\":{\"number\":$imgs},\"containerStore\":{\"number\":$total,\"running\":$run,\"paused\":$paused,\"stopped\":$stopped}},\"version\":{\"APIVersion\":\"6.2.1\",\"Version\":\"0.9.5\",\"Os\":\"linux\",\"OsArch\":\"linux/arm64\"}}"
+            return http_resp("200 OK", "application/json", json)
+        }
+        let json = "{\"ID\":\"bloodainer-local\",\"Containers\":$total,\"ContainersRunning\":$run,\"ContainersPaused\":$paused,\"ContainersStopped\":$stopped,\"Images\":$imgs,\"Driver\":\"oci-layout\",\"DockerRootDir\":\"$root\",\"SecurityOptions\":[\"name=rootless\"],\"MemTotal\":${st.mem_total_bytes},\"NCPU\":${st.ncpu},\"OperatingSystem\":\"Bloodainer Linux guests\",\"OSType\":\"linux\",\"Architecture\":\"aarch64\",\"Name\":\"bloodainer\",\"ServerVersion\":\"0.9.5\"}"
         return http_resp("200 OK", "application/json", json)
     }
 
@@ -611,25 +645,12 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     }
 
     // --- Images ---
-    if (path == "/images/json" && method == "GET") {
-        return http_resp("200 OK", "application/json", images_json(st))
+    if ((path == "/images/json" || path == "/libpod/images/json") && method == "GET") {
+        return http_resp("200 OK", "application/json", images_json(st, path.starts_with("/libpod/")))
     }
 
     if (path == "/images/create" && method == "POST") {
-        if (st.images.len() >= MAX_IMAGES) {
-            return json_err("507 Insufficient Storage", "image limit reached")
-        }
-        let from_img = extract_query_param(raw_path, "fromImage", "")
-        let tag = extract_query_param(raw_path, "tag", "latest")
-        if (!is_safe_image_ref(from_img) || !is_safe_image_ref(tag)) {
-            return json_err("400 Bad Request", "invalid image reference")
-        }
-        let repo_tag = "$from_img:$tag"
-        let seq = st.next_seq
-        st.next_seq += 1
-        let id = "sha256:ba0000000000000000000000000000000000000000000000000000000$seq"
-        st.images.push(ImageRec { id: id, repo_tag: repo_tag.clone(), size_bytes: 0 })
-        return http_resp("200 OK", "application/json", "{\"status\":\"Registered control-plane image ref (OCI pull pending guest kernel)\",\"id\":\"${json_escape(repo_tag)}\"}\n")
+        return json_err("501 Not Implemented", "registry image pulls are unsupported")
     }
 
     if (path == "/images/prune" && method == "POST") {
@@ -788,7 +809,7 @@ pub fn serve_docker_api(
     mem_total_bytes: u64,
     ncpu: u32,
     owner_uid: u32,
-) -> u8 needs { BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+) -> u8 needs { BuildApiNative, ImageNative, BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     // Clean up any stale socket left after a crash before atomic 0600 bind.
     provide { std.mem.Arena } {
         let c_sock = std.ffi.CStr.from_str(sock_path) catch {
@@ -819,114 +840,334 @@ pub fn serve_docker_api(
         }
     }
     std.sys.Stdio.eprintln("DOCKER_API READY $sock_path (mode=0600, uid=$owner_uid)")
-    let buf = std.bytes.Bytes.with_capacity(65536)
+    let header = Vec.filled<u8>(16384, 0)
     loop {
         let conn = std.sys.Unix.accept(listener) catch {
             std.sys.IoError { .. } => break
         }
-        // Rootless security gate: reject any peer whose effective UID != daemon owner UID.
         let peer_ok = try {
             let peer = std.sys.Unix.peer(conn)?
             peer.uid() == owner_uid
         } catch {
             std.sys.IoError { .. } => false
         }
-        if (!peer_ok) {
-            let deny = json_err("403 Forbidden", "peer UID does not match rootless daemon owner")
-            std.sys.Net.send(conn, std.bytes.of_str(deny).view_of()) catch { std.sys.IoError { .. } => () }
-            std.sys.Net.close_quiet(move conn)
-            continue
+        let response = if (peer_ok) {
+            let fd = conn.borrow().raw_fd()
+            let _ = BaNative.set_sock_timeouts(fd, 15)
+            provide { std.mem.Arena } {
+                serve_api_request(mut st, conn, fd, state_path, mut header)
+            }
+        } else {
+            json_err("403 Forbidden", "peer UID does not match rootless daemon owner")
         }
-        buf.clear()
-        let hdr_end_found = false
-        let hdr_end_pos: u64 = 0
-        let total_needed: u64 = 0
-        let too_large = false
-        let bad_cl = false
-        let req_text = ""
-        loop {
-            if (buf.len() > MAX_HTTP_BODY + 16384) {
-                too_large = true
-                break
-            }
-            let n = std.sys.Net.recv_upto(conn, mut buf, 16384) catch {
-                std.sys.IoError { .. } => 0
-            }
-            if (n == 0) {
-                break
-            }
-            // Only decode UTF-8 and scan for header end until headers complete (avoids O(N^2) scans!).
-            if (!hdr_end_found) {
-                let cur = buf.to_str() catch { std.Malformed { .. } => "" }
-                let hpos = cur.find("\r\n\r\n") catch { NotFound => continue }
-                hdr_end_found = true
-                hdr_end_pos = hpos
-                let hdrs = cur[0..hpos].clone()
-                let .Some(clen) = parse_content_length_strict(hdrs) else {
-                    bad_cl = true
-                    break
-                }
-                if (clen > MAX_HTTP_BODY) {
-                    too_large = true
-                    break
-                }
-                total_needed = hpos + 4 + clen
-            }
-            if (hdr_end_found && buf.len() >= total_needed) {
-                req_text = buf.to_str() catch { std.Malformed { .. } => "" }
-                break
-            }
-            continue
-        }
-        if (bad_cl) {
-            let e = json_err("400 Bad Request", "invalid or conflicting Content-Length header")
-            std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
-            std.sys.Net.close_quiet(move conn)
-            continue
-        }
-        if (too_large) {
-            let e = json_err("413 Payload Too Large", "request body exceeds 256 KiB limit")
-            std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
-            std.sys.Net.close_quiet(move conn)
-            continue
-        }
-        if (req_text.len() > 0 && hdr_end_found) {
-            let line_end = req_text.find("\r\n") catch { NotFound => req_text.len() }
-            let first_line = req_text[0..line_end].clone()
-            let sp1 = first_line.find(" ") catch { NotFound => 0 }
-            let sp2 = first_line.find_from(" ", sp1 + 1) catch { NotFound => first_line.len() }
-            if (sp1 > 0 && sp2 > sp1 + 1) {
-                let method = first_line[0..sp1].clone()
-                let raw_path = first_line[(sp1 + 1)..sp2].clone()
-                let body = if (hdr_end_pos + 4 <= req_text.len()) { req_text[(hdr_end_pos + 4)..req_text.len()].clone() } else { "" }
-                // Refresh Mach VM stats only on telemetry/info endpoints (avoids 2 Mach traps per API call).
-                if (raw_path.starts_with("/_bloodainer/") || raw_path.contains("/info")) {
-                    st.mem_free_bytes = BaNative.host_free_bytes()
-                    st.mem_compressor_bytes = BaNative.host_compressor_bytes()
-                }
-                st.pressure_level = BaNative.pressure_poll()
-                let resp = handle_docker_http(mut st, method, raw_path, body)
-                std.sys.Net.send(conn, std.bytes.of_str(resp).view_of()) catch {
-                    std.sys.IoError { .. } => ()
-                }
-                // Persist TSV state ONLY on successful mutations (201/204 or prune 200).
-                let is_mutation = (method == "POST" || method == "DELETE") &&
-                    (resp.contains(" 201 Created\r\n") || resp.contains(" 204 No Content\r\n") ||
-                     (raw_path.contains("/prune") && resp.contains(" 200 OK\r\n")))
-                if (state_path.len() > 0 && is_mutation) {
-                    let tsv = serialize_state(st)
-                    std.sys.Fs.write_atomic(state_path, std.bytes.of_str(tsv).view_of()) catch {
-                        std.sys.IoError { .. } => ()
-                    }
-                }
-            } else {
-                let e = json_err("400 Bad Request", "malformed HTTP request line")
-                std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
+        if (response.len() > 0) {
+            std.sys.Net.send(conn, std.bytes.of_str(response).view_of()) catch {
+                std.sys.IoError { .. } => ()
             }
         }
         std.sys.Net.close_quiet(move conn)
-        continue
     }
     std.sys.Net.close_quiet(move listener)
     0
+}
+
+priv fn api_header(headers: str, key: str) -> str {
+    for line in headers.split("\r\n") {
+        let colon = line.find(":") catch { NotFound => continue }
+        if (eq_ascii_icase(line[0..colon], key)) {
+            return line[(colon + 1)..line.len()].trim()
+        }
+    }
+    ""
+}
+
+priv fn api_hex(b: u8) -> i32 {
+    if (b >= 48 && b <= 57) { b.to_i32() - 48 }
+    else if (b >= 65 && b <= 70) { b.to_i32() - 55 }
+    else if (b >= 97 && b <= 102) { b.to_i32() - 87 }
+    else { -1 }
+}
+
+priv fn api_url_value(raw: str) -> str {
+    let data = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < raw.len()) {
+        let b = raw.byte(i)
+        if (b == 37) {
+            if (i + 2 >= raw.len()) { return "" }
+            let high = api_hex(raw.byte(i + 1))
+            let low = api_hex(raw.byte(i + 2))
+            if (high < 0 || low < 0 || (high == 0 && low == 0)) { return "" }
+            data.push_byte((high * 16 + low).to_u8())
+            i += 3
+        } else {
+            data.push_byte(if (b == 43) { 32 } else { b })
+            i += 1
+        }
+    }
+    data.to_str() catch { _ => "" }
+}
+
+priv fn api_read_oci(path: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    std.sys.Fs.read_regular_bounded_nofollow(path, limit) catch { _ => std.bytes.Bytes.new() }
+}
+
+priv fn api_blob(image: StoredImage, digest: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs, ImageNative, std.mem.Arena } {
+    if (!stored_digest_valid(digest)) { return std.bytes.Bytes.new() }
+    let data = api_read_oci("${image.layout}/blobs/sha256/${digest[7..71]}", limit)
+    match (image_digest(data.view_of())) {
+        .Ok(actual) => if (actual == digest) { data } else { std.bytes.Bytes.new() }
+        .Err(_) => std.bytes.Bytes.new()
+    }
+}
+
+priv fn api_image_size(manifest: std.json.Cursor) -> u64 {
+    let config_size = try { manifest.field("config")?.u64_or("size", 0)? } catch { _ => 0 }
+    let layers = manifest.field("layers") catch { _ => return config_size }
+    let size = config_size
+    loop {
+        let .Some(layer) = layers.next_elem() catch { _ => return size } else { break }
+        size += layer.u64_or("size", 0) catch { _ => 0 }
+    }
+    size
+}
+
+priv fn api_image_tags(st: EngineState, digest: str) -> str {
+    let tags = "["
+    for rec in st.images {
+        if (rec.id == digest) {
+            if (tags.len() > 1) { tags.push(",") }
+            tags.push("\"${json_escape(rec.repo_tag)}\"")
+        }
+    }
+    tags.push("]")
+    tags
+}
+
+priv fn api_repo_digests(st: EngineState, digest: str) -> str {
+    let result = "["
+    let seen = Vec.new<str>()
+    for rec in st.images {
+        if (rec.id != digest || rec.registry_digest == "") { continue }
+        let at = rec.repo_tag.find("@") catch { NotFound => rec.repo_tag.len() }
+        let repo = rec.repo_tag[0..at]
+        let colon = repo.rfind(":") catch { NotFound => repo.len() }
+        let slash = repo.rfind("/") catch { NotFound => 0 }
+        let end = if (colon > slash && at == rec.repo_tag.len()) { colon } else { repo.len() }
+        let key = "${repo[0..end]}@${rec.registry_digest}"
+        if (seen.contains(key)) { continue }
+        if (seen.len() > 0) { result.push(",") }
+        seen.push(key.clone())
+        result.push("\"${json_escape(key)}\"")
+    }
+    result.push("]")
+    result
+}
+
+priv fn api_inspect(st: EngineState, target: str, libpod: bool) -> str
+    needs { std.sys.Fs, ImageNative, std.mem.Arena } {
+    let name = api_url_value(target)
+    let .Some(image) = resolve_stored_image(st, name) else {
+        return json_err("404 Not Found", "no such local image: $name")
+    }
+    let data = api_blob(image, image.digest, 8192)
+    let manifest = std.json.Cursor.new(data.view_of())
+    let cfg_digest = try { manifest.field("config")?.str_or("digest", "")? } catch { _ => "" }
+    let config = api_blob(image, cfg_digest, 262144)
+    let cfg = std.json.Cursor.new(config.view_of())
+    let process = try {
+        std.text.from_utf8_slice(cfg.field("config")?.raw()?)?
+    } catch { _ => return json_err("500 Internal Server Error", "invalid stored OCI config") }
+    let layers = try {
+        std.text.from_utf8_slice(cfg.field("rootfs")?.field("diff_ids")?.raw()?)?
+    } catch { _ => return json_err("500 Internal Server Error", "invalid stored OCI DiffIDs") }
+    let tags = api_image_tags(st, image.digest)
+    let repo_digests = api_repo_digests(st, image.digest)
+    let id = if (libpod) { cfg_digest[7..71].clone() } else { cfg_digest.clone() }
+    let size = api_image_size(manifest)
+    let json = "{\"Id\":\"$id\",\"Digest\":\"${image.digest}\",\"RepoTags\":$tags,\"RepoDigests\":$repo_digests,\"Os\":\"linux\",\"Architecture\":\"arm64\",\"Size\":$size,\"Config\":$process,\"RootFS\":{\"Type\":\"layers\",\"Layers\":$layers}}"
+    http_resp("200 OK", "application/json", json)
+}
+
+priv fn api_tag_layout(mut st: EngineState, state_path: str, layout: str, digest: str, tag: str, registry_digest: str) -> Result<str, str>
+    needs { ImageNative, std.mem.Arena, std.sys.Fs } {
+    let image = StoredImage { layout: layout.clone(), reference: "image", digest: digest.clone() }
+    let data = api_blob(image, digest, 8192)
+    if (data.len() == 0) {
+        return .Err("could not verify published OCI manifest")
+    }
+    let manifest = std.json.Cursor.new(data.view_of())
+    let size = api_image_size(manifest)
+    let config_id = try { manifest.field("config")?.str_or("digest", "")? } catch { _ => "" }
+    if (!stored_digest_valid(config_id)) { return .Err("invalid published OCI config digest") }
+    let kept = Vec.new<ImageRec>()
+    for rec in st.images {
+        if (rec.repo_tag != tag) {
+            kept.push(ImageRec { id: rec.id.clone(), repo_tag: rec.repo_tag.clone(), config_id: rec.config_id.clone(), registry_digest: rec.registry_digest.clone(), size_bytes: rec.size_bytes })
+        }
+    }
+    if (kept.len() >= MAX_IMAGES) { return .Err("image tag limit reached") }
+    kept.push(ImageRec { id: digest.clone(), repo_tag: tag.clone(), config_id: config_id.clone(), registry_digest: registry_digest.clone(), size_bytes: size })
+    let saved = try {
+        std.sys.Fs.write_atomic(state_path, std.bytes.of_str(serialize_state_images(st, kept)).view_of())?
+        true
+    } catch { _ => false }
+    if (!saved) {
+        return .Err("could not persist image tag")
+    }
+    st.images = kept
+    .Ok(config_id)
+}
+
+priv fn api_publish_build(mut st: EngineState, state_path: str, stage: str, recipe: str, tag: str, libpod: bool) -> str
+    needs { BuildApiNative, ImageNative, std.mem.Arena, std.sys.Fs } {
+    let output = "$stage/layout"
+    let digest = ""
+    match (build_scratch_oci("$stage/context", recipe, output, "image")) {
+        .Ok(value) => { digest = value }
+        .Err(message) => return json_err("400 Bad Request", message)
+    }
+    if (!stored_digest_valid(digest)) {
+        return json_err("500 Internal Server Error", "invalid builder digest")
+    }
+    let hex = digest[7..71]
+    let destination = "${st.image_root}/$hex"
+    let src = std.ffi.CStr.from_str(output) catch { _ => return json_err("500 Internal Server Error", "invalid staging path") }
+    let dst = std.ffi.CStr.from_str(destination) catch { _ => return json_err("500 Internal Server Error", "invalid image store path") }
+    if (BuildApiNative.commit_layout(src, dst) < 0) {
+        return json_err("500 Internal Server Error", "could not publish OCI layout")
+    }
+    let config_id = ""
+    match (api_tag_layout(mut st, state_path, destination, digest, tag, "")) {
+        .Ok(id) => { config_id = id }
+        .Err(message) => return json_err("500 Internal Server Error", message)
+    }
+    let short_id = config_id[7..71]
+    if (libpod) {
+        return http_resp("200 OK", "application/json", "{\"stream\":\"$short_id\\n\"}\n")
+    }
+    http_resp("200 OK", "application/json", "{\"stream\":\"Successfully tagged $tag\\n\"}\n{\"aux\":{\"ID\":\"$config_id\"}}\n")
+}
+
+priv fn api_build(mut st: EngineState, fd: i32, state_path: str, raw_path: str, length: i64, libpod: bool) -> str
+    needs { BuildApiNative, ImageNative, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
+    if (state_path.len() == 0) {
+        return json_err("409 Conflict", "builds require an explicit persistent daemon state path")
+    }
+    if (extract_query_param(raw_path, "remote", "") != "") {
+        return json_err("501 Not Implemented", "remote build contexts are unsupported")
+    }
+    let version = extract_query_param(raw_path, "version", "")
+    if (!libpod && version != "" && version != "1") {
+        return json_err("501 Not Implemented", "BuildKit build transport is unsupported")
+    }
+    let tag_raw = extract_query_param(raw_path, "t", "")
+    let tag = stored_tag(api_url_value(tag_raw))
+    if (tag_raw == "" || !is_safe_image_ref(tag)) {
+        return json_err("400 Bad Request", "one valid build tag is required")
+    }
+    let recipe_raw = api_url_value(extract_query_param(raw_path, "dockerfile", if (libpod) { "[\"Dockerfile\"]" } else { "Dockerfile" }))
+    let recipe = if (libpod) {
+        let names = std.json.decode<Vec<str>>(recipe_raw) catch { _ => Vec.new<str>() }
+        if (names.len() == 1) { names[0].clone() } else { "" }
+    } else { recipe_raw }
+    if (recipe.len() == 0) { return json_err("400 Bad Request", "invalid Dockerfile query") }
+    let root = std.ffi.CStr.from_str(st.image_root) catch { _ => return json_err("500 Internal Server Error", "invalid image store") }
+    let path = Vec.filled<u8>(4096, 0)
+    let status = BuildApiNative.stage(fd, length, root, mut path.items.slice_mut(0, 4096))
+    if (status == -2) { return json_err("413 Payload Too Large", "build context exceeds upload limit") }
+    if (status == -3) { return json_err("500 Internal Server Error", "could not stage private build context") }
+    if (status <= 0) { return json_err("400 Bad Request", "invalid or unsupported build context archive") }
+    let stage = std.text.from_utf8_slice(path.items.slice_mut(0, status.to_u64())) catch {
+        _ => return json_err("500 Internal Server Error", "invalid staging path encoding")
+    }
+    let response = api_publish_build(mut st, state_path, stage, recipe, tag, libpod)
+    let stage_c = std.ffi.CStr.from_str(stage) catch { _ => return response }
+    if (BuildApiNative.cleanup(stage_c) != 0) {
+        std.sys.Stdio.eprintln("image build staging cleanup failed")
+    }
+    response
+}
+
+priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_path: str, mut header: Vec<u8>) -> str
+    needs { BaNative, BuildApiNative, ImageNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let n = BuildApiNative.head(fd, mut header.items.slice_mut(0, 16384))
+    if (n == 0) { return "" }
+    if (n < 0) { return json_err("400 Bad Request", "invalid or incomplete HTTP header") }
+    let headers = std.text.from_utf8_slice(header.items.slice_mut(0, n.to_u64())) catch {
+        _ => return json_err("400 Bad Request", "invalid HTTP header encoding")
+    }
+    let line_end = headers.find("\r\n") catch { NotFound => 0 }
+    let line = headers[0..line_end].clone()
+    let parts = line.split(" ")
+    if (parts.len() != 3 || parts[0].len() == 0 || !parts[1].starts_with("/") ||
+        (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0")) {
+        return json_err("400 Bad Request", "malformed HTTP request line")
+    }
+    let method = parts[0]
+    let raw_path = parts[1]
+    let path = strip_api_version(raw_path)
+    std.sys.Stdio.eprintln("API $method $path")
+    if (path == "/grpc" || path == "/session") {
+        return json_err("501 Not Implemented", "BuildKit gRPC and session upgrades are unsupported")
+    }
+
+    let .Some(length) = parse_content_length_strict(headers) else {
+        return json_err("400 Bad Request", "invalid or conflicting Content-Length header")
+    }
+    let te = api_header(headers, "Transfer-Encoding")
+    let has_te = te.len() > 0
+    if (has_te && (!eq_ascii_icase(te, "chunked") || api_header(headers, "Content-Length").len() > 0)) {
+        return json_err("400 Bad Request", "unsupported or conflicting HTTP body framing")
+    }
+    let is_build = method == "POST" && (path == "/build" || path == "/libpod/build")
+    if (!is_build && (has_te || length > MAX_HTTP_BODY)) {
+        return json_err("413 Payload Too Large", "unsupported request framing or body exceeds 256 KiB")
+    }
+    if (length > 50331648) {
+        return json_err("413 Payload Too Large", "build context exceeds upload limit")
+    }
+    let expect = api_header(headers, "Expect")
+    if (expect.len() > 0 && !eq_ascii_icase(expect, "100-continue")) {
+        return json_err("417 Expectation Failed", "unsupported Expect header")
+    }
+    if (expect.len() > 0) {
+        std.sys.Net.send(conn, std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n").view_of()) catch {
+            _ => return ""
+        }
+    }
+    if (is_build) {
+        let framed = if (has_te) { -1 } else { length.to_i64() }
+        return api_build(mut st, fd, state_path, raw_path, framed, path == "/libpod/build")
+    }
+    let buf = std.bytes.Bytes.with_capacity(length)
+    while (buf.len() < length) {
+        let count = std.sys.Net.recv_upto(conn, mut buf, length - buf.len()) catch { _ => 0 }
+        if (count == 0) { return json_err("400 Bad Request", "incomplete HTTP request body") }
+    }
+    let body = buf.to_str() catch { _ => return json_err("400 Bad Request", "invalid HTTP body encoding") }
+    if (method == "GET" && path.ends_with("/json") && path != "/images/json" && path != "/libpod/images/json") {
+        if (path.starts_with("/images/")) {
+            return api_inspect(st, path[8..(path.len() - 5)], false)
+        }
+        if (path.starts_with("/libpod/images/")) {
+            return api_inspect(st, path[15..(path.len() - 5)], true)
+        }
+    }
+    if (path.starts_with("/_bloodainer/") || path == "/info" || path == "/libpod/info") {
+        st.mem_free_bytes = BaNative.host_free_bytes()
+        st.mem_compressor_bytes = BaNative.host_compressor_bytes()
+    }
+    st.pressure_level = BaNative.pressure_poll()
+    let response = handle_docker_http(mut st, method, raw_path, body)
+    let is_mutation = (method == "POST" || method == "DELETE") &&
+        (response.contains(" 201 Created\r\n") || response.contains(" 204 No Content\r\n") ||
+         (path.ends_with("/prune") && response.contains(" 200 OK\r\n")))
+    if (state_path.len() > 0 && is_mutation) {
+        let tsv = serialize_state(st)
+        std.sys.Fs.write_atomic(state_path, std.bytes.of_str(tsv).view_of()) catch {
+            _ => return json_err("500 Internal Server Error", "could not persist daemon state")
+        }
+    }
+    response
 }
