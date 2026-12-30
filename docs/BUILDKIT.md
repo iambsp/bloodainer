@@ -43,7 +43,27 @@ route.
   the namespaces required by a rootless OCI executor.
 - Provision a version-pinned Linux ARM64 BuildKit release and its executor
   dependencies from explicitly verified artifacts if using an upstream worker.
-  Constrain the worker's filesystem, network and resources in the guest.
+  `scripts/fetch-buildkit.sh <disposable-dir>` downloads and verifies
+  `buildkit-v0.35.2.linux-arm64.tar.gz`
+  (`sha256:57def7822b3159b49843bcce41adde80f5622d0f28352acd5779a082b6ab9eb1`)
+  without global installs or increasing image pull limits. Constrain the
+  worker's filesystem, network and resources in the guest.
+- **Upstream protocol note**: raw `buildkitd` speaks gRPC over HTTP/2 (`h2c`
+  prior knowledge) on its Unix socket and does **not** accept HTTP/1.1
+  `POST /grpc` or `POST /session` `Upgrade: h2c` headers directly. The host
+  relay sends `101 Switching Protocols` to the client and forwards the exact
+  raw HTTP/1.1 upgrade request head followed by opaque bytes to the private
+  guest backend (`BLOODAINER_BUILDKIT_GUEST_SOCK`). A guest-side adapter must
+  strip the HTTP/1.1 head before forwarding `/grpc` to `buildkitd` and must
+  parse `X-Docker-Expose-Session-*` headers on `/session` for BuildKit's
+  session manager dialer.
+- **Sibling branch status**: `guest-transport` (`bc136aa`) provides the bounded
+  BAV1 multi-stream vsock transport and persistent guest agent;
+  `guest-execution` (`77ee1b9`) provides the signed boot path; `guest-storage`
+  (`99419cc`) provides persistent Linux virtio-blk storage. Bridging the host
+  relay's `BLOODAINER_BUILDKIT_GUEST_SOCK` to a BAV1 vsock stream into the
+  persistent guest running the on-demand `buildkitd` worker and upgrade adapter
+  is the remaining integration step for real end-to-end `docker buildx build`.
 - Handle control and session connections concurrently. The current engine
   accepts and processes one socket at a time. A valid upgrade needs a bounded,
   cancellation-aware duplex bridge, concurrency with image inspection and
