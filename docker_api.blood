@@ -386,7 +386,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     // --- Core Docker / Podman info endpoints ---
     if (path == "/version" && method == "GET") {
-        let json = "{\"Platform\":{\"Name\":\"Bloodainer Engine (Blood 0.0.26 + HVF, rootless)\"},\"Version\":\"27.4.0-bloodainer\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"GitCommit\":\"bloodainer-0.2.0\",\"GoVersion\":\"blood0.0.26\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"KernelVersion\":\"6.12.0-bloodainer\"}"
+        let json = "{\"Platform\":{\"Name\":\"Bloodainer Engine (Blood 0.0.26 + HVF, rootless)\"},\"Version\":\"27.4.0-bloodainer\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"GitCommit\":\"bloodainer-0.2.0\",\"GoVersion\":\"blood0.0.26\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"KernelVersion\":\"6.18.0-bloodainer\"}"
         return http_resp("200 OK", "application/json", json)
     }
 
