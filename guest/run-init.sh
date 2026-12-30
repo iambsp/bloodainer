@@ -17,6 +17,19 @@ cg=/sys/fs/cgroup/workload
 printf '67108864\n' > "$cg/memory.max" || fail
 printf '16\n' > "$cg/pids.max" || fail
 
+isolation=-mpnf
+case " $("$bb" cat /proc/cmdline) " in
+    *" bloodainer.net=udp "*)
+        for module in virtio_mmio failover net_failover virtio_net; do
+            "$bb" insmod "/net-modules/$module.ko" || fail
+        done
+        "$bb" ip link set eth0 up || fail
+        "$bb" ip addr add 10.0.2.15/24 dev eth0 || fail
+        # The point-to-point link belongs to this disposable VM.
+        isolation=-mpf
+        ;;
+esac
+
 # argv is generated as literal quoted shell words by the initramfs packer.
 . /argv
 (
@@ -24,7 +37,7 @@ printf '16\n' > "$cg/pids.max" || fail
     ulimit -f 16 || exit 125
     cd /rootfs || exit 125
     exec "$bb" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/ \
-        "$bb" setpriv --nnp "$bb" unshare -mpnf "$bb" chroot . "$@"
+        "$bb" setpriv --nnp "$bb" unshare "$isolation" "$bb" chroot . "$@"
 ) </dev/null >/out 2>/err &
 child=$!
 wait "$child"

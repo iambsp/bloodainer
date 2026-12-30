@@ -1,0 +1,46 @@
+namespace bloodainer
+
+priv fn net_word(frame: [u8], at: u64) -> u64 {
+    (frame[at].to_u64() << 8) | frame[at + 1].to_u64()
+}
+
+priv fn net_guest_address(frame: [u8], at: u64) -> bool {
+    net_word(frame, at) == 0x0a00 && net_word(frame, at + 2) == 0x020f
+}
+
+priv fn net_gateway_address(frame: [u8], at: u64) -> bool {
+    net_word(frame, at) == 0x0a00 && net_word(frame, at + 2) == 0x0202
+}
+
+/// Classifies Ethernet frames on the dedicated point-to-point fixture link.
+/// Zero is a drop, one is an ARP request, and two is a guest UDP datagram.
+@export("ba_guest_net_classify")
+pub fn guest_net_classify(frame: [u8], allowed_port: u64) -> u64 {
+    if (frame.len() < 14 || net_word(frame, 6) != 0x0242 ||
+        net_word(frame, 8) != 0xba00 || net_word(frame, 10) != 2) {
+        return 0
+    }
+    let protocol = net_word(frame, 12)
+    if (protocol == 0x0806 && frame.len() >= 42 &&
+        net_word(frame, 14) == 1 && net_word(frame, 16) == 0x0800 &&
+        net_word(frame, 18) == 0x0604 && net_word(frame, 20) == 1 &&
+        net_word(frame, 22) == 0x0242 && net_word(frame, 24) == 0xba00 &&
+        net_word(frame, 26) == 2 && net_guest_address(frame, 28) &&
+        net_gateway_address(frame, 38)) {
+        return 1
+    }
+    if (protocol != 0x0800 || frame.len() < 42 || frame[14] != 0x45 ||
+        frame[23] != 17 || (net_word(frame, 20) & 0xbfff) != 0 ||
+        net_word(frame, 0) != 0x0242 || net_word(frame, 2) != 0xba00 ||
+        net_word(frame, 4) != 1 ||
+        !net_guest_address(frame, 26) || !net_gateway_address(frame, 30)) {
+        return 0
+    }
+    let ip_len = net_word(frame, 16)
+    if (ip_len < 28 || ip_len + 14 > frame.len() ||
+        net_word(frame, 38) != ip_len - 20 ||
+        net_word(frame, 34) == 0 || net_word(frame, 36) != allowed_port) {
+        return 0
+    }
+    2
+}

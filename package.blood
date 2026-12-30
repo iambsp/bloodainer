@@ -5,6 +5,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "ba_report_psi_allowance",
+            "ba_guest_net_classify",
             "ba_geteuid",
             "ba_unlink_path",
             "ba_set_sock_timeouts",

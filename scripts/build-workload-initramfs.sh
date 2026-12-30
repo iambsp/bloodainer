@@ -24,6 +24,12 @@ chmod 0755 "$stage/bin/busybox"
 cp -RP "$rootfs/." "$stage/rootfs/"
 cp "$tool_dir/../guest/run-init.sh" "$stage/init"
 chmod 0755 "$stage/init"
+if [[ -n "${BLOODAINER_NET_MODULES:-}" ]]; then
+  mkdir "$stage/net-modules"
+  for module in virtio_mmio failover net_failover virtio_net; do
+    gzip -dc "$BLOODAINER_NET_MODULES/$module.ko.gz" > "$stage/net-modules/$module.ko"
+  done
+fi
 python3 - "$stage/argv" "$@" <<'PY'
 import pathlib
 import shlex

@@ -21,7 +21,7 @@ extern service BaNative {
     fn hvf_net_live_test() -> i64 = "ba_hvf_net_live_test"
     fn hvf_net_io_test() -> i64 = "ba_hvf_net_io_test"
     fn fs_open_allowlisted(allow_root: std.ffi.CStr, rel_path: std.ffi.CStr) -> i32 = "ba_fs_open_allowlisted"
-    fn hvf_boot(image: std.ffi.CStr, initrd: std.ffi.CStr, ram_mb: u64, dtb: [u8], mut serial: [u8]) -> i64 = "ba_hvf_boot"
+    fn hvf_boot(image: std.ffi.CStr, initrd: std.ffi.CStr, ram_mb: u64, dtb: [u8], mut serial: [u8], udp_port: u64) -> i64 = "ba_hvf_boot"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
     fn host_compressor_bytes() -> u64 = "ba_host_compressor_bytes"
@@ -160,7 +160,7 @@ priv fn run_vm_vsock_mux_test() -> u8 needs { BaNative, std.sys.Stdio } {
 priv fn run_vm_net_io_test() -> u8 needs { BaNative, std.sys.Stdio } {
     let rc = BaNative.hvf_net_io_test()
     if (rc == 1) {
-        std.sys.Stdio.write_out("PASS vm-net-io-test: rootless ARP + port-forward table + macOS DNS resolver verified\n") catch { _ => () }
+        std.sys.Stdio.write_out("PASS vm-net-io-test: ARP framing, forward-table fixture and resolver configuration parser exercised\n") catch { _ => () }
         0
     } else {
         std.sys.Stdio.eprintln("FAIL vm-net-io-test: rc=$rc")
@@ -168,7 +168,7 @@ priv fn run_vm_net_io_test() -> u8 needs { BaNative, std.sys.Stdio } {
     }
 }
 
-priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload: bool, report_psi: bool) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
+priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload: bool, report_psi: bool, udp_port: u64) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
     if (ram_mb < 128 || ram_mb > 4096) {
         std.sys.Stdio.eprintln("RAM must be between 128 and 4096 MiB")
         return 125
@@ -193,7 +193,8 @@ priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload
     } else {
         "console=ttyAMA0 earlycon=pl011,0x09000000 root=/dev/vda rw"
     }
-    let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, ram_bytes, 1, cmdline, initrd_start, initrd_end)
+    let boot_args = if (udp_port > 0) { "$cmdline bloodainer.net=udp" } else { cmdline }
+    let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, ram_bytes, 1, boot_args, initrd_start, initrd_end)
     provide { std.mem.Arena } {
         let c_img = std.ffi.CStr.from_str(image_path) catch {
             std.Malformed { .. } => {
@@ -209,7 +210,7 @@ priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload
         }
         let cap: u64 = if (workload) { 131072 } else { 0 }
         let serial = Vec.filled<u8>(cap, 0)
-        let exits = BaNative.hvf_boot(c_img, c_rd, ram_mb, dtb.view_of(), mut serial.items.slice_mut(0, cap))
+        let exits = BaNative.hvf_boot(c_img, c_rd, ram_mb, dtb.view_of(), mut serial.items.slice_mut(0, cap), udp_port)
         if (workload) {
             if (exits < 0) {
                 std.sys.Stdio.eprintln("guest boot failed rc=$exits")
@@ -502,13 +503,18 @@ pub fn main() -> u8 {
                 }
                 let rd = if (args.len() > 3) { args[3] } else { "" }
                 let psi = args.len() == 5 && args[4] == "report-psi"
-                run_boot_kernel(args[1], mb, rd, false, psi)
+                run_boot_kernel(args[1], mb, rd, false, psi, 0)
             } else if (cmd == "guest-run") {
-                if (args.len() != 3) {
-                    std.sys.Stdio.eprintln("usage: bloodainer guest-run <arm64-Image> <workload-initramfs>")
+                if (args.len() < 3 || args.len() > 4) {
+                    std.sys.Stdio.eprintln("usage: bloodainer guest-run <arm64-Image> <workload-initramfs> [loopback-udp-port]")
                     return 2
                 }
-                run_boot_kernel(args[1], 256, args[2], true, false)
+                let port = if (args.len() == 4) {
+                    let p = std.num.parse_u64(args[3]) catch { _ => return 2 }
+                    if (p == 0 || p > 65535) { return 2 }
+                    p
+                } else { 0 }
+                run_boot_kernel(args[1], 256, args[2], true, false, port)
             } else if (cmd == "dtb") {
                 let out = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.dtb" }
                 run_dtb(out)
