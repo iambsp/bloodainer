@@ -98,11 +98,17 @@ echo "=== 3. reclaim-bench 256 ==="
 "$BA" reclaim-bench 256
 
 echo "=== 4. Start hardened docker-api (stale-socket recovery + 0600 + persistence) ==="
-touch "$SOCK"
+python3 - "$SOCK" <<'PYTEST'
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+    listener.bind(sys.argv[1])
+PYTEST
 "$BA" docker-api "$SOCK" "$STATE" >"$LOG" 2>&1 &
 DPID=$!
 for _ in $(seq 1 30); do
-  [[ -S "$SOCK" ]] && break
+  [[ -S "$SOCK" && "$(stat -f "%Lp" "$SOCK" 2>/dev/null)" == 600 ]] && break
   sleep 0.1
 done
 [[ -S "$SOCK" ]] || { echo "FAIL: socket not created"; cat "$LOG"; exit 1; }
@@ -159,7 +165,7 @@ rm -f "$SOCK"
 "$BA" docker-api "$SOCK" "$STATE" >"$LOG" 2>&1 &
 DPID=$!
 for _ in $(seq 1 30); do
-  [[ -S "$SOCK" ]] && break
+  [[ -S "$SOCK" && "$(stat -f "%Lp" "$SOCK" 2>/dev/null)" == 600 ]] && break
   sleep 0.1
 done
 PS_A=$("$DOCKER" -H "unix://$SOCK" ps -a)

@@ -739,7 +739,7 @@ pub fn main() -> u8 {
                     0
                 }
             } else {
-                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-gic-test | vm-virtio-test | vm-balloon-reclaim-test | vm-blk-test | vm-vsock-test | vm-net-test | boot <Image> [ram_mb] [initramfs] | guest-run <Image> <workload-initramfs> | run-oci <Image> <base-initramfs> <layout> <reference> [args...] | build <context> <relative-recipe> <layout-out> <reference> | pull <repository> <selector> <output> <reference> <cache> directory|digest | dtb [out.dtb] | sha256 <file> | oci-parse <ref> | oci-fetch <url> <out> <sha256:...> | disk-init <path> [mb] | disk-trim <path> <off> <len> | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
+                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-gic-test | vm-virtio-test | vm-balloon-reclaim-test | vm-blk-test | vm-vsock-test | vm-net-test | boot <Image> [ram_mb] [initramfs] [report-psi] | guest-run <Image> <workload-initramfs> | run-oci <Image> <base-initramfs> <layout> <reference> [args...] | run-stored <Image> <base-initramfs> <state.tsv> <image> [args...] | build <context> <relative-recipe> <layout-out> <reference> | pull <repository> <selector> <output> <reference> <cache> directory|digest | dtb [out.dtb] | sha256 <file> | oci-parse <ref> | oci-fetch <url> <out> <sha256:...> | disk-init <path> [mb] | disk-trim <path> <off> <len> | reclaim-bench [MiB] | simulate | docker-api <sock> <state.tsv> [<Image> <base-initramfs>] | serve <sock>")
                 2
             }
         }
