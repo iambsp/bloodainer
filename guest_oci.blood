@@ -321,11 +321,13 @@ priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, expected_mani
     guest_cpio_write(mut archive, "argv", 33152, inode, 0, 0, 1, bytes.view_of())
     let next_inode = inode + 1
     if (binds.len() > 0) {
-        let b = binds[0]
-        let mode = if (b.read_only) { "ro" } else { "rw" }
-        let bind_cfg = "BIND_TARGET='${b.target}'\nBIND_MODE='$mode'\n"
-        let bind_bytes = std.bytes.of_str(bind_cfg)
-        guest_cpio_write(mut archive, "bind", 33152, next_inode, 0, 0, 1, bind_bytes.view_of())
+        let bind_cfg = std.bytes.Bytes.with_capacity(256)
+        for i in 0..binds.len() {
+            let b = binds[i]
+            let mode = if (b.read_only) { "ro" } else { "rw" }
+            bind_cfg.push_str("${b.tag}|${b.target}|$mode\n")
+        }
+        guest_cpio_write(mut archive, "bind", 33152, next_inode, 0, 0, 1, bind_cfg.view_of())
         next_inode += 1
     }
     guest_cpio_write(mut archive, "TRAILER!!!", 0, next_inode, 0, 0, 1, empty.view_of())

@@ -34,6 +34,7 @@ Package {
             "ba_fs_open_allowlisted",
             "ba_hvf_boot",
             "ba_hvf_boot_fs",
+            "ba_hvf_boot_fs_multi",
             "ba_runtime_hold",
             "ba_runtime_send",
             "ba_runtime_close",

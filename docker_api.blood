@@ -670,7 +670,14 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             let is_run = if (rec.state == "running") { "true" } else { "false" }
             let is_paused = if (rec.state == "paused") { "true" } else { "false" }
             let ro = if (rec.readonly_rootfs) { "true" } else { "false" }
-            let json = "{\"Id\":\"${json_escape(rec.id)}\",\"Name\":\"/${json_escape(rec.name)}\",\"State\":{\"Status\":\"${json_escape(rec.state)}\",\"Running\":$is_run,\"Paused\":$is_paused,\"ExitCode\":0},\"HostConfig\":{\"ReadonlyRootfs\":$ro,\"Privileged\":false,\"Memory\":${rec.mem_limit_bytes}},\"Config\":{\"Image\":\"${json_escape(rec.image)}\"},\"NetworkSettings\":{\"Networks\":{}},\"Mounts\":[]}"
+            let mounts_json = "[]"
+            for r in st.runs.view_of() {
+                if (r.id == rec.id && r.binds.len() > 0) {
+                    mounts_json = format_mounts_json(r.binds.view_of())
+                    break
+                }
+            }
+            let json = "{\"Id\":\"${json_escape(rec.id)}\",\"Name\":\"/${json_escape(rec.name)}\",\"State\":{\"Status\":\"${json_escape(rec.state)}\",\"Running\":$is_run,\"Paused\":$is_paused,\"ExitCode\":0},\"HostConfig\":{\"ReadonlyRootfs\":$ro,\"Privileged\":false,\"Memory\":${rec.mem_limit_bytes}},\"Config\":{\"Image\":\"${json_escape(rec.image)}\"},\"NetworkSettings\":{\"Networks\":{}},\"Mounts\":$mounts_json}"
             return http_resp("200 OK", "application/json", json)
         }
         if (action == "/stats" && method == "GET") {
@@ -1524,7 +1531,28 @@ priv fn parse_one_shot_binds(cfg: std.json.Cursor, libpod: bool) -> Result<Vec<B
             }
         }
     }
-    .Ok(out)
+    // Validate uniqueness of destinations, max 4 mounts, and assign distinct virtio-fs tags.
+    let final_out = Vec.new<BindMountSpec>()
+    for i in 0..out.len() {
+        if (i >= 4) {
+            return .Err("at most 4 bind mounts are supported")
+        }
+        let b = out[i]
+        for j in 0..final_out.len() {
+            if (final_out[j].target == b.target) {
+                return .Err("duplicate bind mount destination")
+            }
+        }
+        final_out.push(BindMountSpec {
+            source: b.source.clone(),
+            target: b.target.clone(),
+            read_only: b.read_only,
+            tag: "project$i",
+            guest_uid: 65534,
+            guest_gid: 65534,
+        })
+    }
+    .Ok(final_out)
 }
 
 pub struct OneShotRun {

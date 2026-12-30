@@ -17,16 +17,17 @@ cg=/sys/fs/cgroup/workload
 printf '67108864\n' > "$cg/memory.max" || fail
 printf '16\n' > "$cg/pids.max" || fail
 
-# Optional validated virtio-fs bind mount packed by the host.
-BIND_TARGET=
+# Optional validated virtio-fs bind mounts packed by the host (tag|target|mode per line).
 if [ -f /bind ]; then
-    . /bind || fail
     "$bb" insmod /modules/virtio_mmio.ko || fail
     "$bb" insmod /modules/fuse.ko || fail
     "$bb" insmod /modules/virtiofs.ko || fail
     "$bb" sleep 0.2 || fail
-    "$bb" mkdir -p "/rootfs$BIND_TARGET" || fail
-    "$bb" mount -t virtiofs -o "$BIND_MODE" project "/rootfs$BIND_TARGET" || fail
+    while IFS='|' read -r tag target mode; do
+        [ -n "$tag" ] || continue
+        "$bb" mkdir -p "/rootfs$target" || fail
+        "$bb" mount -t virtiofs -o "$mode" "$tag" "/rootfs$target" || fail
+    done < /bind
 fi
 
 # argv is generated as literal quoted shell words by the initramfs packer.
@@ -57,8 +58,11 @@ esac
 child=$!
 wait "$child"
 status=$?
-if [ -n "$BIND_TARGET" ]; then
-    "$bb" umount "/rootfs$BIND_TARGET" || true
+if [ -f /bind ]; then
+    while IFS='|' read -r tag target mode; do
+        [ -n "$tag" ] || continue
+        "$bb" umount "/rootfs$target" || true
+    done < /bind
 fi
 printf '1\n' > "$cg/cgroup.kill" || fail
 "$bb" rmdir "$cg" || fail

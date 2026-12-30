@@ -156,6 +156,96 @@ with tempfile.TemporaryDirectory(prefix="ba-stock-", dir="/tmp") as directory:
                     assert run(client, "inspect", "--format", "{{.State.ExitCode}}", ro_name).stdout.strip() == b"1"
                     run(client, "rm", ro_name)
                     print(f"PASS {label} --mount: uid/gid 65534, no root group, read/write/rename, ro denial, inspect, rm")
+
+                # Multi-bind tests: two distinct private 0700 host dirs (one ro, one rw),
+                # normal and reversed order, duplicate destination rejection, >4 mount rejection,
+                # exact inspect output, cleanup, and no cross-container state.
+                import json
+                ro_dir = root / "ro_proj"
+                rw_dir = root / "rw_proj"
+                ro_dir.mkdir(mode=0o700)
+                rw_dir.mkdir(mode=0o700)
+                os.chmod(ro_dir, 0o700)
+                os.chmod(rw_dir, 0o700)
+                ro_marker = f"ro-only-{os.getpid()}\n"
+                rw_marker = f"rw-data-{os.getpid()}\n"
+                (ro_dir / "ro.txt").write_text(ro_marker)
+                (rw_dir / "rw.txt").write_text(rw_marker)
+                os.chmod(ro_dir / "ro.txt", 0o600)
+                os.chmod(rw_dir / "rw.txt", 0o600)
+
+                for label, client in (("docker", docker_cmd), ("podman", podman_cmd)):
+                    for order, mounts in (
+                        ("ro-rw", [
+                            f"type=bind,source={ro_dir},target=/ro,readonly",
+                            f"type=bind,source={rw_dir},target=/rw",
+                        ]),
+                        ("rw-ro", [
+                            f"type=bind,source={rw_dir},target=/rw",
+                            f"type=bind,source={ro_dir},target=/ro,readonly",
+                        ]),
+                    ):
+                        cname = f"multi-{label}-{order}"
+                        expected_out = f"{ro_marker}{rw_marker}ro-denied\n"
+                        multi_script = (
+                            "set -e; "
+                            'test "$(/bin/busybox id -u)" = 65534; '
+                            'test "$(/bin/busybox id -g)" = 65534; '
+                            'for g in $(/bin/busybox id -G); do test "$g" != 0; done; '
+                            "/bin/busybox cat /ro/ro.txt; "
+                            "/bin/busybox cat /rw/rw.txt; "
+                            f"printf 'w-{label}-{order}\\n' > /rw/tmp-{label}-{order}.txt; "
+                            f"/bin/busybox mv /rw/tmp-{label}-{order}.txt /rw/out-{label}-{order}.txt; "
+                            "if printf 'bad\\n' > /ro/denied.txt 2>/dev/null; then exit 2; fi; "
+                            "printf 'ro-denied\\n'"
+                        )
+                        args = ["run", "--name", cname, "--pull=never"]
+                        for m in mounts:
+                            args.extend(["--mount", m])
+                        args.extend([bb_ref, "sh", "-c", multi_script])
+                        res = run(client, *args)
+                        assert res.stdout.decode() == expected_out, res
+                        assert (rw_dir / f"out-{label}-{order}.txt").read_text() == f"w-{label}-{order}\n"
+                        assert not (rw_dir / f"tmp-{label}-{order}.txt").exists()
+                        assert not (ro_dir / "denied.txt").exists()
+                        assert (ro_dir.stat().st_mode & 0o777) == 0o700
+                        assert (rw_dir.stat().st_mode & 0o777) == 0o700
+                        assert ((ro_dir / "ro.txt").stat().st_mode & 0o777) == 0o600
+                        assert ((rw_dir / "rw.txt").stat().st_mode & 0o777) == 0o600
+                        insp = json.loads(run(client, "inspect", cname).stdout)
+                        assert insp[0]["State"]["ExitCode"] == 0, insp
+                        if label == "docker":
+                            got_mounts = insp[0].get("Mounts", [])
+                            assert len(got_mounts) == 2, got_mounts
+                            got_by_dst = {m["Destination"]: m for m in got_mounts}
+                            assert got_by_dst["/ro"]["Source"] == str(ro_dir) and got_by_dst["/ro"]["RW"] is False
+                            assert got_by_dst["/rw"]["Source"] == str(rw_dir) and got_by_dst["/rw"]["RW"] is True
+                        run(client, "rm", cname)
+
+                    # No cross-container state leak
+                    iso = run(
+                        client, "run", "--rm", "--pull=never",
+                        bb_ref, "sh", "-c", "test ! -e /ro/ro.txt && test ! -e /rw/rw.txt",
+                    )
+                    assert iso.returncode == 0, iso
+
+                    # Duplicate destination must be rejected
+                    dup = run(
+                        client, "run", "--rm", "--pull=never",
+                        "--mount", f"type=bind,source={ro_dir},target=/dup,readonly",
+                        "--mount", f"type=bind,source={rw_dir},target=/dup",
+                        bb_ref, "sh", "-c", "true",
+                        status=125,
+                    )
+                    assert b"invalid or disallowed" in dup.stderr or dup.returncode == 125, dup
+
+                    # >4 mounts must be rejected, not silently dropped
+                    too_many = ["run", "--rm", "--pull=never"]
+                    for k in range(5):
+                        too_many.extend(["--mount", f"type=bind,source={ro_dir},target=/m{k},readonly"])
+                    too_many.extend([bb_ref, "sh", "-c", "true"])
+                    run(client, *too_many, status=125)
+                    print(f"PASS {label} multi-bind: ro/rw & reversed, inspect, no leak, dup & >4 rejected")
         except Exception:
             print((root / "daemon.log").read_text(), file=sys.stderr)
             raise

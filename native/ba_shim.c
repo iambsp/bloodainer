@@ -1934,7 +1934,7 @@ static void *ba_boot_watch(void *opaque) {
 
 static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
                                 const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap,
-                                ba_fs_mmio_t *fs_mmio) {
+                                ba_fs_mmio_t *fs_mmios, size_t fs_count) {
     if (serial_cap == 0) serial = NULL;
     const char *fixture = getenv("BLOODAINER_REPORT_FIXTURE");
     const bool report_fixture = !serial && fixture && strcmp(fixture, "1") == 0 &&
@@ -2031,8 +2031,8 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
         return -11;
     }
 
-    // 5-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net, fs)
-    ba_virtio_dev_t vdevs[5];
+    // 8-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net, 4x fs)
+    ba_virtio_dev_t vdevs[8];
     memset(vdevs, 0, sizeof(vdevs));
     vdevs[0].base_gpa = 0x0A000000ull; vdevs[0].device_id = 5u;  // balloon
     ba_balloon_report balloon = {0};
@@ -2043,8 +2043,11 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     vdevs[2].device_features = (1ull << 32);                     // VERSION_1
     vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
     vdevs[3].device_features = (1ull << 32);                     // VERSION_1
-    vdevs[4].base_gpa = 0x0A004000ull; vdevs[4].device_id = fs_mmio ? 26u : 0u; // virtio-fs
-    vdevs[4].device_features = BA_FS_FEATURES;
+    for (size_t fi = 0; fi < 4; fi++) {
+        vdevs[4 + fi].base_gpa = 0x0A004000ull + (uint64_t)fi * 0x1000ull;
+        vdevs[4 + fi].device_id = (fs_mmios && fi < fs_count) ? 26u : 0u;
+        vdevs[4 + fi].device_features = BA_FS_FEATURES;
+    }
 
     // Assign CPU 0's affinity before running it. Without this, HVF cannot bind
     // the vCPU to its redistributor and Linux's local timer interrupt never wakes it.
@@ -2175,7 +2178,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                     }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
-            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x5000ull) {
+            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x8000ull) {
                 uint64_t slot = (ipa - virtio_gpa) / 0x1000ull;
                 uint64_t off = (ipa - virtio_gpa) % 0x1000ull;
                 if (wnr) {
@@ -2219,10 +2222,12 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                                 break;
                             }
                         }
-                    } else if (slot == 4 && fs_mmio) {
-                        ba_virtio_dev_t *fdev = &vdevs[4];
+                    } else if (slot >= 4 && slot < 8 && fs_mmios && (slot - 4) < fs_count) {
+                        size_t fi = (size_t)(slot - 4);
+                        ba_fs_mmio_t *fm = &fs_mmios[fi];
+                        ba_virtio_dev_t *fdev = &vdevs[slot];
                         if (off == 0x050) {
-                            int io = ba_fs_mmio_notify(fs_mmio, hva, ram_base, ram_sz, (uint32_t)val);
+                            int io = ba_fs_mmio_notify(fm, hva, ram_base, ram_sz, (uint32_t)val);
                             if (io < 0) {
                                 fprintf(stderr, "boot: invalid virtio-fs queue\n");
                                 result = -20;
@@ -2230,9 +2235,9 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                             }
                             if (io > 0) fdev->interrupt_status |= 1;
                         } else {
-                            ba_fs_mmio_write(fs_mmio, fdev, off, (uint32_t)val);
+                            ba_fs_mmio_write(fm, fdev, off, (uint32_t)val);
                         }
-                        if (hv_gic_set_spi(52, fdev->interrupt_status != 0) != HV_SUCCESS) {
+                        if (hv_gic_set_spi((uint32_t)(52 + fi), fdev->interrupt_status != 0) != HV_SUCCESS) {
                             result = -20;
                             break;
                         }
@@ -2240,7 +2245,8 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                         ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
                     }
                 } else if (srt < 31) {
-                    const uint32_t rval = (slot == 4 && fs_mmio) ? ba_fs_mmio_read(fs_mmio, &vdevs[slot], off, 1u << ((syn >> 22) & 3))
+                    const uint32_t rval = (slot >= 4 && slot < 8 && fs_mmios && (slot - 4) < fs_count)
+                                        ? ba_fs_mmio_read(&fs_mmios[slot - 4], &vdevs[slot], off, 1u << ((syn >> 22) & 3))
                                         : (slot == 0 && !serial) ? ba_balloon_read(&balloon, off)
                                                                  : ba_virtio_read(&vdevs[slot], off);
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
@@ -2300,7 +2306,7 @@ cleanup:
 
 int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
                     const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap) {
-    return ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, NULL);
+    return ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, NULL, 0);
 }
 
 int64_t ba_hvf_boot_fs(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
@@ -2312,8 +2318,54 @@ int64_t ba_hvf_boot_fs(const char *image_path, const uint8_t *initrd, uint64_t i
     if (ba_fs_mmio_open(&fs_mmio, mount_root, tag, read_only != 0, guest_uid, guest_gid) != 0) {
         return -21;
     }
-    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, &fs_mmio);
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, &fs_mmio, 1);
     ba_fs_mmio_close(&fs_mmio);
+    return result;
+}
+
+static int ba_split_line(const char **cursor, char *buf, size_t cap) {
+    const char *p = *cursor;
+    if (!p || !*p) return 0;
+    const char *nl = strchr(p, '\n');
+    size_t len = nl ? (size_t)(nl - p) : strlen(p);
+    if (len == 0 || len >= cap) return -1;
+    memcpy(buf, p, len);
+    buf[len] = '\0';
+    *cursor = nl ? nl + 1 : p + len;
+    return 1;
+}
+
+int64_t ba_hvf_boot_fs_multi(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
+                             uint64_t ram_mb, const uint8_t *dtb, uint64_t dlen,
+                             uint8_t *serial, uint64_t serial_cap,
+                             const char *sources, const char *tags, const char *modes,
+                             uint32_t count, uint32_t guest_uid, uint32_t guest_gid) {
+    if (count == 0 || count > 4 || !sources || !tags || !modes) return -21;
+    ba_fs_mmio_t fs_mmios[4];
+    memset(fs_mmios, 0, sizeof(fs_mmios));
+    size_t opened = 0;
+    const char *sp = sources, *tp = tags, *mp = modes;
+    for (uint32_t i = 0; i < count; i++) {
+        char src[PATH_MAX], tag[64], mode[16];
+        if (ba_split_line(&sp, src, sizeof(src)) != 1 ||
+            ba_split_line(&tp, tag, sizeof(tag)) != 1 ||
+            ba_split_line(&mp, mode, sizeof(mode)) != 1) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        bool ro = (strcmp(mode, "ro") == 0);
+        if (!ro && strcmp(mode, "rw") != 0) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        if (ba_fs_mmio_open(&fs_mmios[i], src, tag, ro, guest_uid, guest_gid) != 0) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        opened++;
+    }
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, fs_mmios, opened);
+    for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
     return result;
 }
 
