@@ -1,0 +1,33 @@
+namespace bloodainer
+
+test "parse_www_auth_bearer parses realm, service, scope and rejects http://" {
+    let hdr = "Bearer realm=\"https://auth.docker.io/token\",service=\"registry.docker.io\",scope=\"repository:library/alpine:pull\""
+    let .Ok(c) = parse_www_auth_bearer(hdr) else { assert(false); return }
+    assert(c.realm == "https://auth.docker.io/token")
+    assert(c.service == "registry.docker.io")
+    assert(c.scope == "repository:library/alpine:pull")
+
+    assert(parse_www_auth_bearer("Bearer realm=\"http://auth.evil.test/token\"").is_err())
+    assert(parse_www_auth_bearer("Basic realm=\"x\"").is_err())
+}
+
+test "select_arm64_manifest_digest picks linux/arm64 and rejects amd64-only" {
+    let arm_dig = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let amd_dig = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let idx = "{\"manifests\":[{\"digest\":\"$amd_dig\",\"platform\":{\"architecture\":\"amd64\",\"os\":\"linux\"}},{\"digest\":\"$arm_dig\",\"platform\":{\"architecture\":\"arm64\",\"os\":\"linux\"}}]}"
+    let .Ok(got) = select_arm64_manifest_digest(idx) else { assert(false); return }
+    assert(got == arm_dig)
+
+    let amd_only = "{\"manifests\":[{\"digest\":\"$amd_dig\",\"platform\":{\"architecture\":\"amd64\",\"os\":\"linux\"}}]}"
+    assert(select_arm64_manifest_digest(amd_only).is_err())
+}
+
+test "validate_tar_member_path rejects traversal, absolute paths, and escaping links" {
+    assert(validate_tar_member_path("bin/busybox", "").is_ok())
+    assert(validate_tar_member_path("bin/sh", "busybox").is_ok())
+    assert(validate_tar_member_path("../evil", "").is_err())
+    assert(validate_tar_member_path("/etc/passwd", "").is_err())
+    assert(validate_tar_member_path("bin/link", "/etc/shadow").is_err())
+    assert(validate_tar_member_path("bin/link", "../../secret").is_err())
+    assert(validate_tar_member_path("a/%2e%2e/b", "").is_err())
+}

@@ -118,9 +118,103 @@ pub fn oci_manifest_url(r: OciRef) -> str {
 /// Builds the HTTPS OCI Distribution v2 blob download URL for a validated sha256 digest.
 pub fn oci_blob_url(r: OciRef, digest: str) -> Result<str, str> {
     if (!is_valid_sha256_digest(digest)) {
-        return .Err("refusing blob URL for invalid sha256 digest")
+        return .Err("invalid sha256 digest")
     }
     .Ok("https://${r.registry}/v2/${r.repository}/blobs/$digest")
+}
+
+/// Parsed `WWW-Authenticate: Bearer ...` challenge fields for anonymous OCI token exchange.
+@derive(std.Eq)
+pub struct BearerChallenge {
+    pub realm: str
+    pub service: str
+    pub scope: str
+}
+
+priv fn extract_quoted_param(header: str, key: str) -> str {
+    let needle = "$key=\""
+    if (find_opt(header, needle, 0) is .Some(pos)) {
+        let start = pos + needle.len()
+        if (find_opt(header, "\"", start) is .Some(end_pos)) {
+            return header[start..end_pos].clone()
+        }
+    }
+    ""
+}
+
+/// Parses an HTTP `WWW-Authenticate: Bearer realm="...",service="...",scope="..."` header.
+/// Strictly requires `realm` to use `https://`.
+pub fn parse_www_auth_bearer(header: str) -> Result<BearerChallenge, str> {
+    let h = header.trim()
+    if (!h.starts_with("Bearer ") && !h.starts_with("bearer ")) {
+        return .Err("expected Bearer WWW-Authenticate challenge")
+    }
+    let realm = extract_quoted_param(h, "realm")
+    if (!realm.starts_with("https://")) {
+        return .Err("Bearer realm must use https://")
+    }
+    let service = extract_quoted_param(h, "service")
+    let scope = extract_quoted_param(h, "scope")
+    .Ok(BearerChallenge { realm: realm, service: service, scope: scope })
+}
+
+/// Selects the `linux/arm64` manifest digest from an OCI Image Index or Docker Manifest List JSON.
+/// Rejects manifests that do not contain a valid `sha256:...` entry for `linux/arm64`.
+pub fn select_arm64_manifest_digest(index_json: str) -> Result<str, str> {
+    let cursor: u64 = 0
+    while (find_opt(index_json, "\"digest\":\"sha256:", cursor) is .Some(dpos)) {
+        let dstart = dpos + 10
+        let dend = dstart + 71
+        if (dend > index_json.len()) {
+            return .Err("truncated sha256 digest in manifest index")
+        }
+        let dig = index_json[dstart..dend].clone()
+        if (!is_valid_sha256_digest(dig)) {
+            return .Err("invalid sha256 digest in manifest index")
+        }
+        // Scan only up to the end of this manifest entry object (`}}`) to avoid bleeding into the next entry.
+        let win_end = match (find_opt(index_json, "}}", dend)) {
+            .Some(ep) => ep + 2,
+            .None => std.num.min(index_json.len(), dend + 240),
+        }
+        let window = index_json[dend..win_end].clone()
+        if (window.contains("\"architecture\":\"arm64\"") && window.contains("\"os\":\"linux\"")) {
+            return .Ok(dig)
+        }
+        cursor = dend
+    }
+    .Err("no linux/arm64 manifest found in index")
+}
+
+/// Validates a tar/layer member path and optional symlink/hardlink target before extraction
+/// into an OCI `overlayfs` lowerdir. Rejects `..`, absolute paths, NUL/backslash, and encoded traversal.
+pub fn validate_tar_member_path(member: str, link_target: str) -> Result<bool, str> {
+    if (member.len() == 0) {
+        return .Err("empty tar member path")
+    }
+    if (member.starts_with("/") || member.starts_with("\\") || member.contains("\0") || member.contains("\\")) {
+        return .Err("forbidden absolute path, backslash, or NUL in tar member")
+    }
+    let mlow = member.lower()
+    if (mlow.contains("%2e%2e") || mlow.contains("%2f") || mlow.contains("%5c")) {
+        return .Err("encoded traversal in tar member")
+    }
+    for seg in member.split("/") {
+        if (seg == "..") {
+            return .Err("parent traversal (..) in tar member")
+        }
+    }
+    if (link_target.len() > 0) {
+        if (link_target.starts_with("/") || link_target.contains("\0") || link_target.contains("\\")) {
+            return .Err("symlink/hardlink target escapes layer rootfs")
+        }
+        for lseg in link_target.split("/") {
+            if (lseg == "..") {
+                return .Err("symlink/hardlink parent traversal (..) rejected")
+            }
+        }
+    }
+    .Ok(true)
 }
 
 /// Returns the content-addressable local path under `store_root` for a validated sha256 digest.
