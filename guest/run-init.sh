@@ -18,11 +18,28 @@ printf '67108864\n' > "$cg/memory.max" || fail
 printf '16\n' > "$cg/pids.max" || fail
 
 # argv is generated as literal quoted shell words by the initramfs packer.
-. /argv
+. /argv || fail
+guest_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+case "$1" in
+    /*) ;;
+    */*|'') fail ;;
+    *)
+        command="$1"
+        shift
+        executable=
+        for dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+            if [ -f "/rootfs$dir/$command" ] && [ -x "/rootfs$dir/$command" ]; then
+                executable="$dir/$command"
+                break
+            fi
+        done
+        set -- "${executable:-/bin/$command}" "$@"
+        ;;
+esac
 (
     printf '0\n' > "$cg/cgroup.procs" || exit 125
     ulimit -f 16 || exit 125
-    exec "$bb" env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/ \
+    exec "$bb" env -i PATH="$guest_path" HOME=/ \
         "$bb" unshare -mpnuf /bin/launch "$@"
 ) </dev/null >/out 2>/err &
 child=$!
