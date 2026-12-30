@@ -2740,3 +2740,28 @@ int32_t ba_kqueue_uds_serve(const char *sock_path, uint64_t *out_reqs) {
     (void)unlink(sock_path);
     return 0;
 }
+
+// Hold a peer-checked socket across the attach-before-start request.
+int32_t ba_runtime_hold(int32_t fd) {
+    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (copy < 0) return -1;
+    int yes = 1;
+    if (setsockopt(copy, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) != 0) {
+        close(copy);
+        return -1;
+    }
+    return copy;
+}
+
+int32_t ba_runtime_send(int32_t fd, const uint8_t *data, uint64_t size) {
+    while (size != 0) {
+        ssize_t n = send(fd, data, size, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        size -= (uint64_t)n;
+        data += n;
+    }
+    return 0;
+}
+
+int32_t ba_runtime_close(int32_t fd) { return close(fd); }

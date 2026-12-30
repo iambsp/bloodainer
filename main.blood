@@ -21,6 +21,9 @@ extern service BaNative {
     fn hvf_net_live_test() -> i64 = "ba_hvf_net_live_test"
     fn hvf_net_io_test() -> i64 = "ba_hvf_net_io_test"
     fn fs_open_allowlisted(allow_root: std.ffi.CStr, rel_path: std.ffi.CStr) -> i32 = "ba_fs_open_allowlisted"
+    fn runtime_hold(fd: i32) -> i32 = "ba_runtime_hold"
+    fn runtime_send(fd: i32, data: [u8]) -> i32 = "ba_runtime_send"
+    fn runtime_close(fd: i32) -> i32 = "ba_runtime_close"
     fn hvf_boot(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8]) -> i64 = "ba_hvf_boot"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
@@ -225,7 +228,7 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
 /// Synchronous, one-shot executor for a resolved OCI layout. The caller owns
 /// asynchronous lifecycle, persistence, and delivery to any client sessions.
 pub fn run_verified_oci_capture(image: str, base: [u8], layout: str, reference: str, digest: str, args: [str])
-    -> Result<GuestResult, str> needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
     let c_img = std.ffi.CStr.from_str(image) catch { _ => return .Err("invalid Linux kernel path") }
     match (prepare_guest_oci(layout, reference, digest, args, base)) {
         .Err(message) => .Err(message),
@@ -679,7 +682,13 @@ pub fn main() -> u8 {
                 let cpus = BaNative.hvf_max_vcpus()
                 let uid = BaNative.geteuid()
                 provide { BuildApiNative, ImageNative, ImageRegistryNative } {
-                    serve_docker_api(sock, state_path, mem, cpus, uid)
+                    if (args.len() != 3 && args.len() != 5) {
+                        std.sys.Stdio.eprintln("usage: bloodainer docker-api <socket> <state.tsv> [<Image> <base-initramfs>]")
+                        return 2
+                    }
+                    let kernel = if (args.len() == 5) { args[3] } else { "" }
+                    let base = if (args.len() == 5) { args[4] } else { "" }
+                    serve_docker_api(sock, state_path, mem, cpus, uid, kernel, base)
                 }
             } else if (cmd == "serve") {
                 let sock = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.sock" }

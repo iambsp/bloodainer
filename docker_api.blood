@@ -97,6 +97,9 @@ pub struct EventRec {
 
 /// Hardened control-plane state backing Docker Engine API v1.45+ & Podman-style security.
 pub struct EngineState {
+    pub runtime_kernel: str
+    pub runtime_base: std.bytes.Bytes
+    pub runs: Vec<OneShotRun>
     pub containers: Vec<ContainerRec>
     pub networks: Vec<NetworkRec>
     pub volumes: Vec<VolumeRec>
@@ -119,6 +122,9 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
     nets.push(NetworkRec { id: "ba-net-host", name: "host", driver: "host", builtin: true })
     nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true })
     EngineState {
+        runtime_kernel: "",
+        runtime_base: std.bytes.Bytes.new(),
+        runs: Vec.new<OneShotRun>(),
         containers: Vec.new<ContainerRec>(),
         networks: nets,
         volumes: Vec.new<VolumeRec>(),
@@ -811,6 +817,8 @@ pub fn serve_docker_api(
     mem_total_bytes: u64,
     ncpu: u32,
     owner_uid: u32,
+    kernel: str,
+    base: str,
 ) -> u8 needs { BuildApiNative, ImageNative, ImageRegistryNative, BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     // Clean up any stale socket left after a crash before atomic 0600 bind.
     provide { std.mem.Arena } {
@@ -829,6 +837,20 @@ pub fn serve_docker_api(
         }
     }
     let st = EngineState.new(mem_total_bytes, ncpu, owner_uid)
+    if (kernel.len() > 0) {
+        st.runtime_kernel = kernel.clone()
+        st.runtime_base = std.sys.Fs.read_regular_bounded_nofollow(base, 8388608) catch {
+            _ => {
+                std.sys.Stdio.eprintln("cannot read trusted base initramfs")
+                std.sys.Net.close_quiet(move listener)
+                return 125
+            }
+        }
+        if (st.runtime_base.is_empty()) {
+            std.sys.Net.close_quiet(move listener)
+            return 125
+        }
+    }
     if (state_path.len() > 0) {
         st.image_root = "$state_path.images"
         let saved = std.sys.Fs.read_regular_bounded_nofollow(state_path, 4194304) catch {
@@ -1248,6 +1270,10 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
             return api_inspect(st, path[15..(path.len() - 5)], true)
         }
     }
+    if (st.runtime_kernel.len() > 0) {
+        let route = try_one_shot_http(mut st, fd, method, path, raw_path, headers, body)
+        if (route is .Some(response)) { return response }
+    }
     if (path.starts_with("/_bloodainer/") || path == "/info" || path == "/libpod/info") {
         st.mem_free_bytes = BaNative.host_free_bytes()
         st.mem_compressor_bytes = BaNative.host_compressor_bytes()
@@ -1264,4 +1290,197 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
     }
     response
+}
+
+pub struct OneShotRun {
+    pub id: str
+    pub image: StoredImage
+    pub args: Vec<str>
+    pub attach_fd: i32
+    pub wait_fd: i32
+    pub wait_libpod: bool
+    pub status: i32
+    pub stdout: std.bytes.Bytes
+    pub stderr: std.bytes.Bytes
+}
+
+priv fn one_shot_wait(code: i32, libpod: bool) -> str {
+    let body = if (libpod) { "$code" } else { "{\"StatusCode\":$code}" }
+    http_resp("200 OK", "application/json", body)
+}
+
+priv fn one_shot_send_logs(fd: i32, run: OneShotRun) needs { BaNative } {
+    if (run.stdout.len() > 0) {
+        let frame = encode_docker_log_frame(1, run.stdout.view_of())
+        let _ = BaNative.runtime_send(fd, frame.items.slice_mut(0, frame.len()))
+    }
+    if (run.stderr.len() > 0) {
+        let frame = encode_docker_log_frame(2, run.stderr.view_of())
+        let _ = BaNative.runtime_send(fd, frame.items.slice_mut(0, frame.len()))
+    }
+}
+
+priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: bool) -> str {
+    if (st.runs.len() >= 128) { return json_err("507 Insufficient Storage", "one-shot container limit reached") }
+    let cfg = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+    let image_key = if (libpod) { "image" } else { "Image" }
+    let image = cfg.str_or(image_key, "") catch { _ => "" }
+    let .Some(stored) = resolve_stored_image(st, image) else {
+        return json_err("404 Not Found", "No such image: $image")
+    }
+    let tty = (cfg.bool_or("Tty", false) catch { _ => true }) || (cfg.bool_or("terminal", false) catch { _ => true })
+    let stdin = (cfg.bool_or("OpenStdin", false) catch { _ => true }) || (cfg.bool_or("stdin", false) catch { _ => true })
+    if (tty || stdin) { return json_err("501 Not Implemented", "one-shot workloads do not accept a TTY or stdin") }
+    let error_option = (cfg.str_or("User", "") catch { _ => "invalid" }) != "" ||
+        (cfg.str_or("WorkingDir", "") catch { _ => "invalid" }) != "" ||
+        (cfg.str_or("user", "") catch { _ => "invalid" }) != "" ||
+        (cfg.str_or("work_dir", "") catch { _ => "invalid" }) != ""
+    if (error_option) { return json_err("501 Not Implemented", "custom user or working directory is unsupported") }
+    let host = cfg.get_field("HostConfig") catch { _ => .None }
+    if (host is .Some(options)) {
+        if ((options.bool_or("Privileged", false) catch { _ => true }) ||
+            (options.bool_or("ReadonlyRootfs", false) catch { _ => true }) ||
+            (options.u64_or("Memory", 0) catch { _ => 1 }) != 0) {
+            return json_err("501 Not Implemented", "custom host privilege or resource settings are unsupported")
+        }
+        for field in ["Binds", "Mounts", "Devices", "PortBindings"] {
+            let option = options.opt_field(field) catch { _ => .None }
+            if (option.is_some()) { return json_err("501 Not Implemented", "host mounts, ports and devices are unsupported") }
+        }
+    }
+    let cmd_key = if (libpod) { "command" } else { "Cmd" }
+    let args = match (cfg.opt_field(cmd_key) catch { _ => .None }) {
+        .Some(command) => command.decode<Vec<str>>() catch { _ => return json_err("400 Bad Request", "invalid command") },
+        .None => Vec.new<str>(),
+    }
+    let name = if (libpod) { cfg.str_or("name", "") catch { _ => "" } } else { extract_query_param(raw_path, "name", "") }
+    let route = if (name.len() > 0) { "/containers/create?name=$name" } else { "/containers/create" }
+    let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\"}")
+    if (!response.starts_with("HTTP/1.1 201")) { return response }
+    let id = st.containers[st.containers.len() - 1].id.clone()
+    st.runs.push(OneShotRun {
+        id,
+        image: move stored,
+        args: move args,
+        attach_fd: -1,
+        wait_fd: -1,
+        wait_libpod: false,
+        status: -1,
+        stdout: std.bytes.Bytes.new(),
+        stderr: std.bytes.Bytes.new(),
+    })
+    response
+}
+
+priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, raw_path: str, headers: str, body: str)
+    -> Option<str> needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let libpod = path.starts_with("/libpod/")
+    let normalized = if (libpod) { path[7..path.len()].clone() } else { path.clone() }
+    if (normalized == "/containers/create" && method == "POST") {
+        return .Some(one_shot_create(mut st, raw_path, body, libpod))
+    }
+    if (normalized == "/containers/json" && libpod && method == "GET") {
+        return .Some(handle_docker_http(mut st, method, std.text.replace(raw_path, "/libpod/", "/"), body))
+    }
+    if (!normalized.starts_with("/containers/") || normalized == "/containers/json") { return .None }
+    if (normalized == "/containers/prune") { return .Some(json_err("501 Not Implemented", "prune is unsupported for live records")) }
+    let rest = normalized[12..normalized.len()]
+    let slash = rest.find("/") catch { _ => rest.len() }
+    let target = rest[0..slash]
+    let action = rest[slash..rest.len()]
+    let .Some(container) = find_container_idx(st, target) else { return .Some(json_err("404 Not Found", "No such container: $target")) }
+    let id = st.containers[container].id.clone()
+    let i: u64 = 0
+    while (i < st.runs.len() && st.runs[i].id != id) { i += 1 }
+    if (i == st.runs.len()) { return .Some(json_err("409 Conflict", "container has no one-shot runtime record")) }
+
+    if (action == "/attach" && method == "POST") {
+        if (st.runs[i].attach_fd >= 0) { return .Some(json_err("409 Conflict", "container already has an attached stream")) }
+        if (!eq_ascii_icase(api_header(headers, "Upgrade"), "tcp")) {
+            return .Some(json_err("501 Not Implemented", "attach requires the TCP HTTP upgrade"))
+        }
+        let hold = BaNative.runtime_hold(fd)
+        if (hold < 0) { return .Some(json_err("500 Internal Server Error", "could not retain attach socket")) }
+        let reply = std.bytes.of_str("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+        if (BaNative.runtime_send(hold, reply.view_of()) != 0) {
+            let _ = BaNative.runtime_close(hold)
+            return .Some("")
+        }
+        if (st.runs[i].status >= 0) {
+            one_shot_send_logs(hold, st.runs[i])
+            let _ = BaNative.runtime_close(hold)
+        } else {
+            st.runs[i].attach_fd = hold
+        }
+        return .Some("")
+    }
+    if (action == "/wait" && method == "POST") {
+        if (st.runs[i].status >= 0) { return .Some(one_shot_wait(st.runs[i].status, libpod)) }
+        if (st.runs[i].wait_fd >= 0) { return .Some(json_err("409 Conflict", "container already has a wait client")) }
+        let hold = BaNative.runtime_hold(fd)
+        if (hold < 0) { return .Some(json_err("500 Internal Server Error", "could not retain wait socket")) }
+        st.runs[i].wait_fd = hold
+        st.runs[i].wait_libpod = libpod
+        return .Some("")
+    }
+    if (action == "/start" && method == "POST") {
+        if (st.runs[i].status >= 0) { return .Some(json_err("409 Conflict", "one-shot container already executed")) }
+        let execution = {
+            let image = st.runs[i].image.clone()
+            let args = st.runs[i].args.clone()
+            let base = st.runtime_base.clone()
+            run_verified_oci_capture(st.runtime_kernel.clone(), base.view_of(), image.layout, image.reference,
+                image.digest, args.items.slice_mut(0, args.len()))
+        }
+        match (execution) {
+            .Ok(result) => {
+                st.runs[i].status = result.status.to_i32()
+                st.runs[i].stdout = result.stdout.clone()
+                st.runs[i].stderr = result.stderr.clone()
+            },
+            .Err(message) => {
+                st.runs[i].status = 125
+                let bytes = std.bytes.of_str("$message\n")
+                st.runs[i].stderr = std.bytes.Bytes.from_vec(move bytes)
+            },
+        }
+        st.containers[container].state = "exited"
+        if (st.runs[i].attach_fd >= 0) {
+            one_shot_send_logs(st.runs[i].attach_fd, st.runs[i])
+            let _ = BaNative.runtime_close(st.runs[i].attach_fd)
+            st.runs[i].attach_fd = -1
+        }
+        if (st.runs[i].wait_fd >= 0) {
+            let response = std.bytes.of_str(one_shot_wait(st.runs[i].status, st.runs[i].wait_libpod))
+            let _ = BaNative.runtime_send(st.runs[i].wait_fd, response.view_of())
+            let _ = BaNative.runtime_close(st.runs[i].wait_fd)
+            st.runs[i].wait_fd = -1
+        }
+        return .Some(http_resp("204 No Content", "text/plain", ""))
+    }
+    if (action == "/logs" && method == "GET") {
+        let reply = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: close\r\n\r\n")
+        let _ = BaNative.runtime_send(fd, reply.view_of())
+        one_shot_send_logs(fd, st.runs[i])
+        return .Some("")
+    }
+    if (action == "/json" && method == "GET") {
+        let canonical = "/containers/$id/json"
+        let response = handle_docker_http(mut st, "GET", canonical, "")
+        let split = response.find("\r\n\r\n") catch { _ => return .Some(response.clone()) }
+        let code = st.runs[i].status
+        let body = std.text.replace(response[split + 4..response.len()].clone(), "\"ExitCode\":0", "\"ExitCode\":$code")
+        return .Some(http_resp("200 OK", "application/json", body))
+    }
+    if (action == "" && method == "DELETE") {
+        if (st.runs[i].attach_fd >= 0) { let _ = BaNative.runtime_close(st.runs[i].attach_fd) }
+        if (st.runs[i].wait_fd >= 0) {
+            let reply = std.bytes.of_str(json_err("404 Not Found", "container removed"))
+            let _ = BaNative.runtime_send(st.runs[i].wait_fd, reply.view_of())
+            let _ = BaNative.runtime_close(st.runs[i].wait_fd)
+        }
+        let _ = st.runs.remove(i) catch { _ => return .Some(json_err("500 Internal Server Error", "could not remove runtime record")) }
+        return .Some(handle_docker_http(mut st, method, "/containers/$id", body))
+    }
+    .Some(json_err("501 Not Implemented", "operation is unsupported for one-shot guests"))
 }
