@@ -84,10 +84,17 @@ run_case "container-stop" 0 "$DOCKER" stop ba-conf-ctr
 run_case "container-rm" 0 "$DOCKER" rm ba-conf-ctr
 run_case "network-rm" 0 "$DOCKER" network rm ba-conf-net
 run_case "volume-rm" 0 "$DOCKER" volume rm ba-conf-vol
-# Expected failing on mock baseline (no guest VM / buildx / exec / libpod):
+# Disposable FROM scratch build context (no hardcoded FAIL; real client execution)
+BUILD_CTX="$TMP_ROOT/scratch-build"
+mkdir -p "$BUILD_CTX"
+echo "ba-marker-$$" > "$BUILD_CTX/marker.txt"
+cat > "$BUILD_CTX/Dockerfile" <<'DF'
+FROM scratch
+COPY marker.txt /marker.txt
+DF
+
 run_case "docker-run-exit-37" 37 "$DOCKER" run --rm --pull=never alpine:latest sh -c "exit 37"
-echo "FAIL [docker-build-scratch] reason=no /build endpoint or BuildKit driver in docker_api.blood (previous --help check was CLI-only)"
-FAIL=$((FAIL + 1))
+run_case "docker-build-scratch" 0 "$DOCKER" build --no-cache -t bloodainer-conf-scratch:test "$BUILD_CTX"
 
 PODMAN="${PODMAN_BIN:-}"
 if [[ -n "$PODMAN" && -x "$PODMAN" ]]; then
@@ -95,8 +102,7 @@ if [[ -n "$PODMAN" && -x "$PODMAN" ]]; then
   run_case "podman-info" 0 "$PODMAN" --url "unix://$SOCK" info
   run_case "podman-ps" 0 "$PODMAN" --url "unix://$SOCK" ps -a
   run_case "podman-run-exit-37" 37 "$PODMAN" --url "unix://$SOCK" run --rm --pull=never alpine:latest sh -c "exit 37"
-  echo "FAIL [podman-build-scratch] reason=no /libpod/build endpoint in docker_api.blood (previous --help check was CLI-only)"
-  FAIL=$((FAIL + 1))
+  run_case "podman-build-scratch" 0 "$PODMAN" --url "unix://$SOCK" build --no-cache -t bloodainer-conf-scratch:test "$BUILD_CTX"
 else
   echo "SKIP [podman-remote-live] reason=PODMAN_BIN not set"
   SKIP=$((SKIP + 1))

@@ -60,6 +60,13 @@ def compare(rows_dir):
         ok, _, _, _ = check_set(prod, cli_snap["products"][prod]["commands"], rows_dir)
         all_ok = all_ok and ok
 
+    flags_snap_path = UP / "cli_flags_snapshot.json"
+    if flags_snap_path.exists():
+        flags_snap = json.loads(flags_snap_path.read_text())
+        for prod, info in flags_snap["products"].items():
+            ok, _, _, _ = check_set(f"{prod}_flags", info["flags"], rows_dir)
+            all_ok = all_ok and ok
+
     # Separate 38-category summary check
     inv = json.loads(INV_PATH.read_text())
     counts = Counter(item["status"] for item in inv["items"])
