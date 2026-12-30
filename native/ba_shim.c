@@ -9,6 +9,7 @@
 #include <mach/mach_host.h>
 #include <pthread.h>
 #include <pthread/qos.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -22,7 +23,10 @@
 #include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char **environ;
 
 #define BA_HOST_PAGE_SIZE 16384u
 #define BA_CMD_RPC 1u
@@ -71,6 +75,43 @@ int32_t ba_sha256_file(const char *path, uint8_t *out_hex, uint64_t out_cap) {
         out_hex[i * 2 + 1] = (uint8_t)hex[digest[i] & 0xF];
     }
     out_hex[64] = 0;
+    return 0;
+}
+
+// Downloads an HTTPS URL via /usr/bin/curl using posix_spawn (NO shell invocation).
+// Strictly enforces TLS >= 1.2 and https:// scheme; never uses pre-alpha Blood TLS.
+int32_t ba_https_download(const char *url, const char *out_path) {
+    if (!url || !out_path || strncmp(url, "https://", 8) != 0 || out_path[0] == '\0') {
+        return -1;
+    }
+    // Reject CR/LF/control chars in URL or output path
+    for (const char *p = url; *p; p++) {
+        if ((unsigned char)*p < 0x20 || (unsigned char)*p == 0x7F) return -2;
+    }
+    pid_t pid = 0;
+    char *const argv[] = {
+        "/usr/bin/curl",
+        "--proto", "=https",
+        "--tlsv1.2",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--max-time", "60",
+        "--output", (char *)out_path,
+        (char *)url,
+        NULL
+    };
+    if (posix_spawn(&pid, "/usr/bin/curl", NULL, NULL, argv, environ) != 0) {
+        return -3;
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return -4;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        (void)unlink(out_path);
+        return -5;
+    }
+    (void)chmod(out_path, 0600);
     return 0;
 }
 

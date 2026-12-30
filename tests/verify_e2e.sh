@@ -44,8 +44,16 @@ SYS_SUM=$(shasum -a 256 "$DIR/LICENSE" | awk '{print $1}')
 [[ "$BA_SUM" == "$SYS_SUM" ]] || { echo "FAIL sha256 mismatch: $BA_SUM != $SYS_SUM"; exit 1; }
 echo "PASS sha256: $BA_SUM"
 
-echo "=== 2e. oci-parse + APFS sparse disk init & F_PUNCHHOLE trim ==="
+echo "=== 2e. oci-parse + oci-fetch fail-closed guards + APFS sparse disk ==="
 "$BA" oci-parse "alpine:3.20" | grep -q "https://registry-1.docker.io/v2/library/alpine/manifests/3.20"
+if "$BA" oci-fetch "http://example.com/layer.tar" "/tmp/ba-bad.tar" "sha256:0000000000000000000000000000000000000000000000000000000000000000" >/dev/null 2>&1; then
+  echo "FAIL: oci-fetch accepted insecure http:// URL"
+  exit 1
+fi
+if "$BA" oci-fetch "https://example.com/layer.tar" "/tmp/ba-bad.tar" "sha256:bad" >/dev/null 2>&1; then
+  echo "FAIL: oci-fetch accepted invalid digest"
+  exit 1
+fi
 DISK="/tmp/bloodainer-e2e.raw"
 rm -f "$DISK"
 "$BA" disk-init "$DISK" 64

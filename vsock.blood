@@ -1,0 +1,101 @@
+namespace bloodainer
+
+/// Standard virtio-vsock Context IDs (CIDs).
+pub const VSOCK_CID_HYPERVISOR: u64 = 0
+pub const VSOCK_CID_HOST: u64 = 2
+pub const VSOCK_CID_GUEST: u64 = 3
+
+/// Standard virtio-vsock packet header length (bytes).
+pub const VIRTIO_VSOCK_HDR_LEN: u64 = 44
+
+/// virtio-vsock socket types.
+pub const VIRTIO_VSOCK_TYPE_STREAM: u16 = 1
+
+/// virtio-vsock operations.
+pub const VIRTIO_VSOCK_OP_INVALID: u16 = 0
+pub const VIRTIO_VSOCK_OP_REQUEST: u16 = 1
+pub const VIRTIO_VSOCK_OP_RESPONSE: u16 = 2
+pub const VIRTIO_VSOCK_OP_RST: u16 = 3
+pub const VIRTIO_VSOCK_OP_SHUTDOWN: u16 = 4
+pub const VIRTIO_VSOCK_OP_RW: u16 = 5
+pub const VIRTIO_VSOCK_OP_CREDIT_UPDATE: u16 = 6
+pub const VIRTIO_VSOCK_OP_CREDIT_REQUEST: u16 = 7
+
+/// Hard cap on a single vsock payload (1 MiB) to prevent guest DoS allocations.
+pub const VIRTIO_VSOCK_MAX_PAYLOAD: u32 = 1048576
+
+/// Decoded 44-byte `struct virtio_vsock_hdr` (little-endian).
+@derive(Copy, std.Eq)
+pub struct VsockHdr {
+    pub src_cid: u64
+    pub dst_cid: u64
+    pub src_port: u32
+    pub dst_port: u32
+    pub len: u32
+    pub sock_type: u16
+    pub op: u16
+    pub flags: u32
+    pub buf_alloc: u32
+    pub fwd_cnt: u32
+}
+
+priv fn vsock_rd_u16_le(b: [u8], off: u64) -> u16 {
+    b[off].to_u16() | (b[off + 1].to_u16() << 8)
+}
+
+priv fn vsock_rd_u32_le(b: [u8], off: u64) -> u32 {
+    b[off].to_u32() |
+    (b[off + 1].to_u32() << 8) |
+    (b[off + 2].to_u32() << 16) |
+    (b[off + 3].to_u32() << 24)
+}
+
+priv fn vsock_rd_u64_le(b: [u8], off: u64) -> u64 {
+    b[off].to_u64() |
+    (b[off + 1].to_u64() << 8) |
+    (b[off + 2].to_u64() << 16) |
+    (b[off + 3].to_u64() << 24) |
+    (b[off + 4].to_u64() << 32) |
+    (b[off + 5].to_u64() << 40) |
+    (b[off + 6].to_u64() << 48) |
+    (b[off + 7].to_u64() << 56)
+}
+
+/// Encodes a `VsockHdr` into a 44-byte little-endian byte vector.
+pub fn encode_vsock_hdr(h: VsockHdr) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(VIRTIO_VSOCK_HDR_LEN)
+    b.push_u64_le(h.src_cid)
+    b.push_u64_le(h.dst_cid)
+    b.push_u32_le(h.src_port)
+    b.push_u32_le(h.dst_port)
+    b.push_u32_le(h.len)
+    b.push_u16_le(h.sock_type)
+    b.push_u16_le(h.op)
+    b.push_u32_le(h.flags)
+    b.push_u32_le(h.buf_alloc)
+    b.push_u32_le(h.fwd_cnt)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes and validates a 44-byte `VsockHdr` (rejects short buffers and oversized payloads).
+pub fn decode_vsock_hdr(bytes: [u8], off: u64) -> Result<VsockHdr, str> {
+    if (bytes.len() < off || bytes.len() - off < VIRTIO_VSOCK_HDR_LEN) {
+        return .Err("vsock header truncated (< 44 bytes)")
+    }
+    let len = vsock_rd_u32_le(bytes, off + 24)
+    if (len > VIRTIO_VSOCK_MAX_PAYLOAD) {
+        return .Err("vsock payload exceeds 1 MiB safety limit")
+    }
+    .Ok(VsockHdr {
+        src_cid: vsock_rd_u64_le(bytes, off + 0),
+        dst_cid: vsock_rd_u64_le(bytes, off + 8),
+        src_port: vsock_rd_u32_le(bytes, off + 16),
+        dst_port: vsock_rd_u32_le(bytes, off + 20),
+        len: len,
+        sock_type: vsock_rd_u16_le(bytes, off + 28),
+        op: vsock_rd_u16_le(bytes, off + 30),
+        flags: vsock_rd_u32_le(bytes, off + 32),
+        buf_alloc: vsock_rd_u32_le(bytes, off + 36),
+        fwd_cnt: vsock_rd_u32_le(bytes, off + 40),
+    })
+}

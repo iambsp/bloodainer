@@ -1,0 +1,42 @@
+namespace bloodainer
+
+test "vsock header round-trips 44-byte little-endian layout and enforces payload cap" {
+    let h = VsockHdr {
+        src_cid: VSOCK_CID_HOST,
+        dst_cid: VSOCK_CID_GUEST,
+        src_port: 50000,
+        dst_port: 1024,
+        len: 4096,
+        sock_type: VIRTIO_VSOCK_TYPE_STREAM,
+        op: VIRTIO_VSOCK_OP_RW,
+        flags: 0,
+        buf_alloc: 65536,
+        fwd_cnt: 4096,
+    }
+    let enc = encode_vsock_hdr(h)
+    assert(enc.len() == VIRTIO_VSOCK_HDR_LEN)
+    let .Ok(dec) = decode_vsock_hdr(enc.view_of(), 0) else {
+        assert(false)
+        return
+    }
+    assert(dec == h)
+
+    // Short buffer rejected
+    assert(decode_vsock_hdr(enc.view_of(), 8).is_err())
+
+    // Oversized payload (> 1 MiB) rejected
+    let bad = VsockHdr {
+        src_cid: VSOCK_CID_GUEST,
+        dst_cid: VSOCK_CID_HOST,
+        src_port: 1024,
+        dst_port: 50000,
+        len: VIRTIO_VSOCK_MAX_PAYLOAD + 1,
+        sock_type: VIRTIO_VSOCK_TYPE_STREAM,
+        op: VIRTIO_VSOCK_OP_RW,
+        flags: 0,
+        buf_alloc: 65536,
+        fwd_cnt: 0,
+    }
+    let enc_bad = encode_vsock_hdr(bad)
+    assert(decode_vsock_hdr(enc_bad.view_of(), 0).is_err())
+}
