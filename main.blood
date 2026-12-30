@@ -654,7 +654,7 @@ pub fn main() -> u8 {
                 let mem = BaNative.host_mem_bytes()
                 let cpus = BaNative.hvf_max_vcpus()
                 let uid = BaNative.geteuid()
-                provide { BuildApiNative, ImageNative } {
+                provide { BuildApiNative, ImageNative, ImageRegistryNative } {
                     serve_docker_api(sock, state_path, mem, cpus, uid)
                 }
             } else if (cmd == "serve") {
