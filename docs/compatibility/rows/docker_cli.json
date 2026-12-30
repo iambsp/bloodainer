@@ -1,1560 +1,1973 @@
 {
   "row_set": "docker_cli",
-  "count": 259,
+  "count": 281,
   "rows": [
     {
       "id": "docker",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 11,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker attach",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker bake",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 20,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 37,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder bake",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 20,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 37,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 13,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder dap",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder dap build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 37,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder dial-stdio",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder du",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history export",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history import",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history inspect attachment",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history logs",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history open",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder history trace",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder imagetools",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder imagetools create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 11,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder imagetools inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder policy",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder policy eval",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder policy test",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder prune",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 10,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder replay",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder replay build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 14,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder stop",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder use",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker builder version",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx bake",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 20,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 37,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 13,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx dap",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx dap build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 37,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx dial-stdio",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx du",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history export",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history import",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history inspect attachment",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history logs",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history open",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx history trace",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx imagetools",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx imagetools create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 11,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx imagetools inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx policy",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx policy eval",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx policy test",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx prune",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 10,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx replay",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx replay build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 14,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx stop",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx use",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker buildx version",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker checkpoint",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker checkpoint create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker checkpoint ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker checkpoint rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker commit",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 11,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose attach",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose bridge",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose bridge convert",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 14,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose commit",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose config",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 20,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose cp",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 10,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose down",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose events",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose exec",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 8,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose export",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose images",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose kill",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose logs",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 9,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose pause",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose port",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose ps",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 9,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose publish",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose pull",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose push",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose restart",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose run",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 26,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose scale",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose start",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose stats",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose stop",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose top",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose unpause",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose up",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 30,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose version",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose volumes",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose wait",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker compose watch",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker config",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker config create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker config inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker config ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker config rm",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container attach",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container commit",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container cp",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 100,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker container diff",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container exec",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 9,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container export",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container kill",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container logs",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 8,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker container pause",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker container port",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container prune",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker container rename",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container restart",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container run",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 103,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container start",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container stats",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container stop",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker container top",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker container unpause",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker container update",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 14,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker container wait",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker context",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker context create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker context export",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker context import",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker context inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker context ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker context rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker context show",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker context update",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker context use",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker cp",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 100,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker diff",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker events",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker exec",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 9,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker export",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker history",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 37,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image history",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image import",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image load",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image prune",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image pull",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image push",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker image save",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker image tag",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker images",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker import",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker info",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker init",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 11,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker init version",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker kill",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker load",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker login",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker logout",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker logs",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker manifest",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker manifest annotate",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker manifest create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker manifest inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker manifest push",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker manifest rm",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker network",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker network connect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker network create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 17,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker network disconnect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker network inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker network ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker network prune",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker network rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker node",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker node demote",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker node inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker node ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker node promote",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker node ps",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker node rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker node update",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker pause",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin disable",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin enable",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin install",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker plugin push",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker plugin set",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker plugin upgrade",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker port",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker ps",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 8,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker pull",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker push",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker rename",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker restart",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker rmi",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker run",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 103,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker save",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker search",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker secret",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker secret create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker secret inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker secret ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker secret rm",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 75,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service logs",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 9,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service ps",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker service rm",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service rollback",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service scale",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker service update",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 94,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stack",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stack config",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stack deploy",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stack ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stack ps",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stack rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stack services",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker start",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stats",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker stop",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker swarm",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker swarm ca",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker swarm init",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 10,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker swarm join",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker swarm join-token",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker swarm leave",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
+    },
+    {
+      "id": "docker swarm unlock",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker swarm unlock-key",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker swarm update",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker system",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker system df",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker system events",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker system info",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker system prune",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker tag",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker top",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker unpause",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker update",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 14,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker version",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker volume",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker volume create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 13,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker volume inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker volume ls",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker volume prune",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker volume rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker volume update",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     },
     {
       "id": "docker wait",
-      "kind": "cli_command",
+      "kind": "cli_command_no_options",
       "status": "unverified",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+      "option_count": 0,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 46 no-option nodes)"
     }
   ]
 }

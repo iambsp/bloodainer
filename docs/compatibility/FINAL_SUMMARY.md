@@ -13,13 +13,13 @@
 | `docker_engine_api` | **108** | — | — | `moby/moby` `docker-v29.10.2` `api/swagger.yaml` (`live_verified=2`, `mock_control_plane=27`, `stub=8`, `missing=71`) |
 | `podman_api_compat` | **62** | — | — | `libpod-master-releases/swagger-latest.yaml` (SHA-256 `7d75085e...`; `info.version=unknown`) |
 | `podman_api_libpod` | **131** | — | — | `libpod-master-releases/swagger-latest.yaml` (SHA-256 `7d75085e...`; `info.version=unknown`) |
-| `docker_cli` | **259** | — | — | Canonical union of depth-1 + cycle-guarded full-depth `docker --help` (`29.10.2`) |
+| `docker_cli` | **281** | — | — | Full visited command tree (`235` with options + `46` zero-option nodes, e.g. `docker config rm`) |
 | `docker_cli_flags` | **1,817** | `docker_cli` | `0` | Cycle-guarded full-depth `docker --help` (`max_depth=4`) |
-| `docker_compose` | **37** | — | — | `docker compose --help` (`v5.8.1`, `max_depth=2`) |
+| `docker_compose` | **37** | — | — | Full visited command tree (`37` with options + `0` zero-option nodes, `max_depth=2`) |
 | `docker_compose_flags` | **237** | `docker_compose` | `0` | `docker compose --help` (`v5.8.1`, `max_depth=2`) |
-| `docker_buildx` | **33** | — | — | `docker buildx --help` (`v0.39.1`, `max_depth=3`) |
+| `docker_buildx` | **33** | — | — | Full visited command tree (`33` with options + `0` zero-option nodes, `max_depth=3`) |
 | `docker_buildx_flags` | **233** | `docker_buildx` | `0` | `docker buildx --help` (`v0.39.1`, `max_depth=3`) |
-| `podman_remote_cli` | **163** | — | — | Verified `podman-remote` `v6.2.1` (`only_remote=36`, `only_linux=59` vs 186-path Linux set) |
+| `podman_remote_cli` | **163** | — | — | Verified `podman-remote` `v6.2.1` (`163` flagged + `41` zero-option/parent nodes = `204` visited; `36` remote-only vs 186-path Linux set) |
 | `podman_cli_flags` | **1,820** | `podman_remote_cli` | `0` | `podman-remote` `v6.2.1` recursive `--help` (204 commands traversed; 163 with flags) |
 | `podman_cli` | **186** | — | — | `containers/podman` `v6.2.1` `docs/source/markdown/` |
 | `podman_linux_cli_flags` | **1,594** | `podman_cli` | `0` | All 186 rendered `docs.podman.io/en/v6.2.1/markdown/*.1.html` (`0` errors; `155` ok, `31` no_opts; `1,190` both, `404` linux_only) |

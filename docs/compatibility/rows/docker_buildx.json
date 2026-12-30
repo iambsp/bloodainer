@@ -6,199 +6,232 @@
       "id": "docker buildx",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx bake",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 20,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx build",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 37,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx create",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 13,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx dap",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx dap build",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 37,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx dial-stdio",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx du",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history export",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 5,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history import",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history inspect",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history inspect attachment",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history logs",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history ls",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history open",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history rm",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 3,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx history trace",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx imagetools",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx imagetools create",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 11,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx imagetools inspect",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx inspect",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx ls",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx policy",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx policy eval",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 6,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx policy test",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx prune",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 10,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx replay",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx replay build",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 14,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx rm",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 7,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx stop",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 2,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx use",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 4,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     },
     {
       "id": "docker buildx version",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+      "option_count": 1,
+      "evidence": "visited command tree (cycle-guarded, max_depth_cap=5, retains 0 no-option nodes)"
     }
   ]
 }
