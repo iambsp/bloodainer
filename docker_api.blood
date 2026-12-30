@@ -436,6 +436,203 @@ priv fn is_valid_volume_dest(dest: str) -> bool {
     true
 }
 
+priv fn parse_named_volume_bind(spec: str) -> Result<Option<VolumeMountRec>, str> {
+    let parts = spec.split(":")
+    if (parts.len() < 2 || parts.len() > 3) {
+        return .Err("invalid volume bind spec")
+    }
+    let src = parts[0]
+    if (src.starts_with("/")) {
+        return .Ok(.None)
+    }
+    if (!is_safe_name(src)) {
+        return .Err("invalid named volume name")
+    }
+    let dst = parts[1]
+    if (!is_valid_volume_dest(dst)) {
+        return .Err("invalid volume destination")
+    }
+    let ro = false
+    if (parts.len() == 3) {
+        let mode = parts[2]
+        if (mode == "ro") {
+            ro = true
+        } else if (mode != "rw" && mode != "") {
+            return .Err("unsupported volume bind mode")
+        }
+    }
+    .Ok(.Some(VolumeMountRec {
+        container_id: "",
+        volume_name: src.clone(),
+        dest: dst.clone(),
+        read_only: ro,
+    }))
+}
+
+priv fn json_find_obj_end(s: str, start: u64) -> Option<u64> {
+    let bytes = std.bytes.of_str(s)
+    let depth: u64 = 0
+    let in_str = false
+    let esc = false
+    let i = start
+    while (i < bytes.len()) {
+        let b = bytes[i]
+        if (in_str) {
+            if (esc) { esc = false }
+            else if (b == 92) { esc = true }
+            else if (b == 34) { in_str = false }
+        } else {
+            if (b == 34) { in_str = true }
+            else if (b == 123) { depth += 1 }
+            else if (b == 125) {
+                if (depth == 0) { return .None }
+                depth -= 1
+                if (depth == 0) { return .Some(i) }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn json_array_objects(raw: str) -> Result<Vec<str>, str> {
+    let out = Vec.new<str>()
+    let trimmed = raw.trim()
+    if (trimmed.len() < 2 || !trimmed.starts_with("[") || !trimmed.ends_with("]")) {
+        return .Err("expected JSON array")
+    }
+    let pos: u64 = 1
+    let end = trimmed.len() - 1
+    while (pos < end) {
+        let rest = trimmed[pos..end].trim()
+        if (rest.len() == 0) { break }
+        if (rest.starts_with(",")) {
+            pos += (trimmed[pos..end].len() - rest.len()) + 1
+            continue
+        }
+        if (!rest.starts_with("{")) {
+            return .Err("expected JSON object in array")
+        }
+        let obj_start = pos + (trimmed[pos..end].len() - rest.len())
+        let .Some(obj_end) = json_find_obj_end(trimmed, obj_start) else {
+            return .Err("unterminated JSON object in array")
+        }
+        out.push(trimmed[obj_start..obj_end + 1].clone())
+        pos = obj_end + 1
+    }
+    .Ok(out)
+}
+
+priv fn parse_one_shot_volume_mounts(cfg: std.json.Cursor, host_opt: Option<std.json.Cursor>, libpod: bool)
+    -> Result<Vec<VolumeMountRec>, str> {
+    let out = Vec.new<VolumeMountRec>()
+    if (!libpod && host_opt is .Some(options)) {
+        // Docker HostConfig.Binds: ["vol:/dest[:ro|rw]", ...]
+        let binds_opt = options.opt_field("Binds") catch { _ => .None }
+        if (binds_opt is .Some(value)) {
+            let items = value.decode<Vec<str>>() catch { _ => Vec.new<str>() }
+            for item in items {
+                match (parse_named_volume_bind(item)) {
+                    .Ok(.Some(m)) => out.push(m),
+                    .Ok(.None) => (),
+                    .Err(msg) => return .Err(msg),
+                }
+            }
+        }
+        // Docker HostConfig.Mounts: [{"Type":"volume","Source":"vol","Target":"/dest","ReadOnly":bool}]
+        let mounts_opt = options.opt_field("Mounts") catch { _ => .None }
+        if (mounts_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return .Err("invalid Mounts") }) catch { _ => return .Err("invalid Mounts UTF-8") }
+            if (raw != "[]" && raw != "null") {
+                let objs = json_array_objects(raw)?
+                for obj in objs {
+                    let item = std.json.Cursor.new(std.bytes.of_str(obj).view_of())
+                    let mtype = item.str_or("Type", "") catch { _ => "" }
+                    if (mtype == "volume") {
+                        let src = item.str_or("Source", "") catch { _ => "" }
+                        let dst = item.str_or("Target", "") catch { _ => "" }
+                        let ro = item.bool_or("ReadOnly", false) catch { _ => false }
+                        if (!is_safe_name(src)) { return .Err("invalid named volume name") }
+                        if (!is_valid_volume_dest(dst)) { return .Err("invalid volume destination") }
+                        out.push(VolumeMountRec { container_id: "", volume_name: src, dest: dst, read_only: ro })
+                    }
+                }
+            }
+        }
+    }
+    if (libpod) {
+        // Libpod volumes: [{"Name":"vol","Dest":"/dest","Options":["ro"]}]
+        let vols_opt = cfg.opt_field("volumes") catch { _ => .None }
+        if (vols_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return .Err("invalid volumes") }) catch { _ => return .Err("invalid volumes UTF-8") }
+            if (raw != "[]" && raw != "null") {
+                let objs = json_array_objects(raw)?
+                for obj in objs {
+                    let item = std.json.Cursor.new(std.bytes.of_str(obj).view_of())
+                    let src = item.str_or("Name", item.str_or("name", "") catch { _ => "" }) catch { _ => "" }
+                    let dst = item.str_or("Dest", item.str_or("dest", "") catch { _ => "" }) catch { _ => "" }
+                    if (!is_safe_name(src)) { return .Err("invalid named volume name") }
+                    if (!is_valid_volume_dest(dst)) { return .Err("invalid volume destination") }
+                    let ro = false
+                    let opts_opt = item.opt_field("Options") catch { _ => .None }
+                    if (opts_opt is .Some(opts_val)) {
+                        let opts = opts_val.decode<Vec<str>>() catch { _ => Vec.new<str>() }
+                        for o in opts {
+                            if (o == "ro") { ro = true }
+                        }
+                    }
+                    out.push(VolumeMountRec { container_id: "", volume_name: src, dest: dst, read_only: ro })
+                }
+            }
+        }
+        // Libpod mounts: [{"type":"volume","source":"vol","destination":"/dest","options":["ro"]}]
+        let mounts_opt = cfg.opt_field("mounts") catch { _ => .None }
+        if (mounts_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return .Err("invalid mounts") }) catch { _ => return .Err("invalid mounts UTF-8") }
+            if (raw != "[]" && raw != "null") {
+                let objs = json_array_objects(raw)?
+                for obj in objs {
+                    let item = std.json.Cursor.new(std.bytes.of_str(obj).view_of())
+                    let mtype = item.str_or("type", "") catch { _ => "" }
+                    if (mtype == "volume") {
+                        let src = item.str_or("source", "") catch { _ => "" }
+                        let dst = item.str_or("destination", "") catch { _ => "" }
+                        if (!is_safe_name(src)) { return .Err("invalid named volume name") }
+                        if (!is_valid_volume_dest(dst)) { return .Err("invalid volume destination") }
+                        let ro = false
+                        let opts_opt = item.opt_field("options") catch { _ => .None }
+                        if (opts_opt is .Some(opts_val)) {
+                            let opts = opts_val.decode<Vec<str>>() catch { _ => Vec.new<str>() }
+                            for o in opts {
+                                if (o == "ro") { ro = true }
+                            }
+                        }
+                        out.push(VolumeMountRec { container_id: "", volume_name: src, dest: dst, read_only: ro })
+                    }
+                }
+            }
+        }
+    }
+    .Ok(out)
+}
+
+priv fn format_volume_mounts_json(mounts: Vec<VolumeMountRec>, cid: str) -> str {
+    let out = "["
+    let first = true
+    for m in mounts {
+        if (m.container_id != cid) { continue }
+        if (!first) { out.push(",") }
+        first = false
+        let ename = json_escape(m.volume_name)
+        let edst = json_escape(m.dest)
+        let rw = if (m.read_only) { "false" } else { "true" }
+        let mode = if (m.read_only) { "ro" } else { "rw" }
+        out.push("{\"Type\":\"volume\",\"Name\":\"$ename\",\"Source\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Destination\":\"$edst\",\"Driver\":\"local\",\"Mode\":\"$mode\",\"RW\":$rw}")
+    }
+    out.push("]")
+    out
+}
+
 priv fn volumes_json(st: EngineState) -> str {
     let out = "{\"Volumes\":["
     let first = true
@@ -731,7 +928,8 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             let is_run = if (rec.state == "running") { "true" } else { "false" }
             let is_paused = if (rec.state == "paused") { "true" } else { "false" }
             let ro = if (rec.readonly_rootfs) { "true" } else { "false" }
-            let json = "{\"Id\":\"${json_escape(rec.id)}\",\"Name\":\"/${json_escape(rec.name)}\",\"State\":{\"Status\":\"${json_escape(rec.state)}\",\"Running\":$is_run,\"Paused\":$is_paused,\"ExitCode\":0},\"HostConfig\":{\"ReadonlyRootfs\":$ro,\"Privileged\":false,\"Memory\":${rec.mem_limit_bytes}},\"Config\":{\"Image\":\"${json_escape(rec.image)}\"},\"NetworkSettings\":{\"Networks\":{}},\"Mounts\":[]}"
+            let mounts_json = format_volume_mounts_json(st.volume_mounts, rec.id)
+            let json = "{\"Id\":\"${json_escape(rec.id)}\",\"Name\":\"/${json_escape(rec.name)}\",\"State\":{\"Status\":\"${json_escape(rec.state)}\",\"Running\":$is_run,\"Paused\":$is_paused,\"ExitCode\":0},\"HostConfig\":{\"ReadonlyRootfs\":$ro,\"Privileged\":false,\"Memory\":${rec.mem_limit_bytes}},\"Config\":{\"Image\":\"${json_escape(rec.image)}\"},\"NetworkSettings\":{\"Networks\":{}},\"Mounts\":$mounts_json}"
             return http_resp("200 OK", "application/json", json)
         }
         if (action == "/stats" && method == "GET") {
@@ -1716,6 +1914,10 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
     let host = cfg.get_field("HostConfig") catch { _ => .None }
     let auto_remove = false
     let port_spec: Option<PortBindingSpec> = .None
+    let parsed_vols = match (parse_one_shot_volume_mounts(cfg, host, libpod)) {
+        .Ok(v) => v,
+        .Err(msg) => return json_err("400 Bad Request", msg),
+    }
     if (host is .Some(options)) {
         auto_remove = options.bool_or("AutoRemove", false) catch { _ => false }
         if ((options.bool_or("Privileged", false) catch { _ => true }) ||
@@ -1723,13 +1925,11 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
             (options.u64_or("Memory", 0) catch { _ => 1 }) != 0) {
             return json_err("501 Not Implemented", "custom host privilege or resource settings are unsupported")
         }
-        for field in ["Binds", "Mounts", "Devices"] {
-            let option = options.opt_field(field) catch { _ => .None }
-            if (option is .Some(value)) {
-                let raw = std.text.from_utf8_slice(value.raw() catch { _ => return json_err("400 Bad Request", "invalid host option") }) catch { _ => "" }
-                if (raw != "[]" && raw != "{}" && raw != "null") {
-                    return json_err("501 Not Implemented", "host mounts and devices are unsupported")
-                }
+        let dev_opt = options.opt_field("Devices") catch { _ => .None }
+        if (dev_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return json_err("400 Bad Request", "invalid host option") }) catch { _ => "" }
+            if (raw != "[]" && raw != "{}" && raw != "null") {
+                return json_err("501 Not Implemented", "host devices are unsupported")
             }
         }
         let pb_opt = options.opt_field("PortBindings") catch { _ => .None }
@@ -1765,6 +1965,15 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
     let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\"}")
     if (!response.starts_with("HTTP/1.1 201")) { return response }
     let id = st.containers[st.containers.len() - 1].id.clone()
+    for m in parsed_vols {
+        ensure_volume(mut st, m.volume_name.clone())
+        st.volume_mounts.push(VolumeMountRec {
+            container_id: id.clone(),
+            volume_name: m.volume_name.clone(),
+            dest: m.dest.clone(),
+            read_only: m.read_only,
+        })
+    }
     st.runs.push(OneShotRun {
         id,
         image: move stored,
