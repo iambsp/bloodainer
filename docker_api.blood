@@ -1925,6 +1925,15 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let c_adapter = std.ffi.CStr.from_str(st.runtime_adapter) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid adapter path")) }
             let arg_count = st.runs[i].args.len().to_u32()
             let args_encoded = encode_null_args(st.runs[i].args.clone())
+            let binds_buf = std.bytes.Bytes.with_capacity(256)
+            for bi in 0..st.runs[i].binds.len() {
+                let b = st.runs[i].binds[bi]
+                let mode = if (b.read_only) { "ro" } else { "rw" }
+                binds_buf.push_str("${b.tag}|${b.source}|${b.target}|$mode\n")
+            }
+            let binds_str = binds_buf.to_str() catch { _ => "" }
+            let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
+            let _ = PortChildNative.setenv_binds(c_binds)
             let pid: i32 = -1
             let out_fd: i32 = -1
             let err_fd: i32 = -1

@@ -729,8 +729,32 @@ pub fn main() -> u8 {
                         let guest_port = std.num.parse_u64(args[6]) catch { _ => return 2 }
                         let host_port = std.num.parse_u64(args[7]) catch { _ => return 2 }
                         if (guest_port == 0 || guest_port > 65535 || host_port > 65535) { return 2 }
-                        return write_guest_result(run_verified_oci_published(args[1], base.view_of(), image.layout,
-                            image.reference, image.digest, args[8..args.len()], args[5], guest_port.to_u16(), host_port.to_u16()))
+                        let binds = Vec.new<BindMountSpec>()
+                        let bbuf = Vec.filled<u8>(8192, 0)
+                        let blen = provide { PortChildNative } { PortChildNative.getenv_binds(mut bbuf.items.slice_mut(0, 8192)) }
+                        if (blen > 0) {
+                            let btext = std.text.from_utf8_slice(bbuf.items.slice(0, blen.to_u64())) catch { _ => return 125 }
+                            for line in btext.split("\n") {
+                                if (line.len() == 0) { continue }
+                                let parts = line.split("|")
+                                if (parts.len() != 4) { return 125 }
+                                let .Ok(src) = validate_bind_source_root(parts[1]) else { return 125 }
+                                let .Ok(dst) = validate_bind_target(parts[2]) else { return 125 }
+                                let ro = parts[3] == "ro"
+                                if (!ro && parts[3] != "rw") { return 125 }
+                                binds.push(BindMountSpec {
+                                    source: src,
+                                    target: dst,
+                                    read_only: ro,
+                                    tag: parts[0].clone(),
+                                    guest_uid: 65534,
+                                    guest_gid: 65534,
+                                })
+                            }
+                        }
+                        return write_guest_result(run_verified_oci_published_binds(args[1], base.view_of(), image.layout,
+                            image.reference, image.digest, args[8..args.len()], args[5], guest_port.to_u16(), host_port.to_u16(),
+                            binds.view_of()))
                     }
                     write_guest_result(run_verified_oci_capture(args[1], base.view_of(), image.layout,
                         image.reference, image.digest, args[5..args.len()]))
