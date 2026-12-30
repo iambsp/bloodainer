@@ -17,11 +17,24 @@ cg=/sys/fs/cgroup/workload
 printf '67108864\n' > "$cg/memory.max" || fail
 printf '16\n' > "$cg/pids.max" || fail
 
+isolation=-mpnuf
+case " $("$bb" cat /proc/cmdline) " in
+    *" bloodainer.net=udp "*|*" bloodainer.net=local "*)
+        for module in virtio_mmio failover net_failover virtio_net; do
+            "$bb" insmod "/net-modules/$module.ko" || fail
+        done
+        "$bb" ip link set eth0 up || fail
+        "$bb" ip addr add 10.0.2.15/24 dev eth0 || fail
+        # The point-to-point link belongs to this disposable VM.
+        isolation=-mpuf
+        ;;
+esac
+
 # Optional validated virtio-fs bind mounts packed by the host (tag|target|mode per line).
 if [ -f /bind ]; then
-    "$bb" insmod /modules/virtio_mmio.ko || fail
-    "$bb" insmod /modules/fuse.ko || fail
-    "$bb" insmod /modules/virtiofs.ko || fail
+    [ -d /sys/module/virtio_mmio ] || "$bb" insmod /modules/virtio_mmio.ko || fail
+    [ -d /sys/module/fuse ] || "$bb" insmod /modules/fuse.ko || fail
+    [ -d /sys/module/virtiofs ] || "$bb" insmod /modules/virtiofs.ko || fail
     "$bb" sleep 0.2 || fail
     while IFS='|' read -r tag target mode; do
         [ -n "$tag" ] || continue
@@ -53,7 +66,7 @@ esac
     printf '0\n' > "$cg/cgroup.procs" || exit 125
     ulimit -f 16 || exit 125
     exec "$bb" env -i PATH="$guest_path" HOME=/ \
-        "$bb" unshare -mpnuf /bin/launch "$@"
+        "$bb" unshare "$isolation" /bin/launch "$@"
 ) </dev/null >/out 2>/err &
 child=$!
 wait "$child"

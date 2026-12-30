@@ -5,6 +5,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "ba_report_psi_allowance",
+            "ba_guest_net_classify",
             "ba_api_head",
             "ba_api_lock",
             "ba_api_remove_stale_socket",
@@ -38,6 +39,15 @@ Package {
             "ba_runtime_hold",
             "ba_runtime_send",
             "ba_runtime_close",
+            "ba_port_child_self_exe",
+            "ba_port_child_getenv_adapter",
+            "ba_port_child_spawn",
+            "ba_port_child_read",
+            "ba_port_child_wait_nb",
+            "ba_port_child_kill",
+            "ba_port_child_wait_timeout",
+            "ba_port_child_poll_accept",
+            "ba_port_child_ms_sleep",
             "ba_image_context",
             "ba_image_close",
             "ba_image_read",
@@ -60,7 +70,7 @@ Package {
             "ba_set_pcore_qos",
         ]
         macos: Link {
-            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_image_pull.c", "native/ba_build_api.c"]
+            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_image_pull.c", "native/ba_build_api.c", "native/ba_port_child.c"]
             c_flags: ["-O3", "-Wall", "-Wextra"]
             libs: ["z"]
             frameworks: ["Hypervisor"]

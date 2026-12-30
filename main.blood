@@ -24,9 +24,9 @@ extern service BaNative {
     fn runtime_hold(fd: i32) -> i32 = "ba_runtime_hold"
     fn runtime_send(fd: i32, data: [u8]) -> i32 = "ba_runtime_send"
     fn runtime_close(fd: i32) -> i32 = "ba_runtime_close"
-    fn hvf_boot(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8]) -> i64 = "ba_hvf_boot"
+    fn hvf_boot(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8], udp_port: u64, backend: std.ffi.CStr, tcp_ports: u64) -> i64 = "ba_hvf_boot"
     fn hvf_boot_fs(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8], mount_root: std.ffi.CStr, tag: std.ffi.CStr, read_only: u32, guest_uid: u32, guest_gid: u32) -> i64 = "ba_hvf_boot_fs"
-    fn hvf_boot_fs_multi(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8], sources: std.ffi.CStr, tags: std.ffi.CStr, modes: std.ffi.CStr, count: u32, guest_uid: u32, guest_gid: u32) -> i64 = "ba_hvf_boot_fs_multi"
+    fn hvf_boot_fs_multi(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8], sources: std.ffi.CStr, tags: std.ffi.CStr, modes: std.ffi.CStr, count: u32, guest_uid: u32, guest_gid: u32, udp_port: u64, backend: std.ffi.CStr, tcp_ports: u64) -> i64 = "ba_hvf_boot_fs_multi"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
     fn host_compressor_bytes() -> u64 = "ba_host_compressor_bytes"
@@ -173,7 +173,7 @@ priv fn run_vm_net_io_test() -> u8 needs { BaNative, std.sys.Stdio } {
     }
 }
 
-priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload: bool, report_psi: bool) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
+priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload: bool, report_psi: bool, udp_port: u64, backend: str, tcp_ports: u64) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
     let initrd = if (initrd_path.len() > 0) {
         std.sys.Fs.read_regular_bounded_nofollow(initrd_path, 67108864) catch {
             _ => {
@@ -186,10 +186,10 @@ priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload
         std.sys.Stdio.eprintln("missing workload initramfs")
         return 125
     }
-    boot_guest_image(image_path, ram_mb, initrd.view_of(), workload, report_psi)
+    boot_guest_image(image_path, ram_mb, initrd.view_of(), workload, report_psi, udp_port, backend, tcp_ports)
 }
 
-priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: bool, report_psi: bool) -> u8 needs { BaNative, std.sys.Stdio } {
+priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: bool, report_psi: bool, udp_port: u64, backend: str, tcp_ports: u64) -> u8 needs { BaNative, std.sys.Stdio } {
     if (ram_mb < 128 || ram_mb > 4096) {
         std.sys.Stdio.eprintln("RAM must be between 128 and 4096 MiB")
         return 125
@@ -204,7 +204,8 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
     } else {
         "console=ttyAMA0 earlycon=pl011,0x09000000 root=/dev/vda rw"
     }
-    let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, ram_bytes, 1, cmdline, initrd_start, initrd_end)
+    let boot_args = guest_network_cmdline(cmdline, udp_port, tcp_ports)
+    let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, ram_bytes, 1, boot_args, initrd_start, initrd_end)
     provide { std.mem.Arena } {
         let c_img = std.ffi.CStr.from_str(image_path) catch {
             std.Malformed { .. } => {
@@ -213,10 +214,10 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
             }
         }
         if (workload) {
-            return write_guest_result(run_guest_capture(c_img, initrd, ram_mb, dtb.view_of()))
+            return write_guest_result(run_guest_capture_network(c_img, initrd, ram_mb, dtb.view_of(), udp_port, backend, tcp_ports))
         }
         let empty = std.bytes.Bytes.new()
-        let exits = BaNative.hvf_boot(c_img, initrd, ram_mb, dtb.view_of(), mut empty.slice_mut(0, 0))
+        let exits = BaNative.hvf_boot(c_img, initrd, ram_mb, dtb.view_of(), mut empty.slice_mut(0, 0), 0, std.ffi.CStr.from_str("") catch { _ => return 125 }, 0)
         if (exits >= 0) {
             std.sys.Stdio.write_out("boot exited cleanly after $exits VM exits\n") catch { _ => () }
             0
@@ -232,17 +233,41 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
 pub fn run_verified_oci_capture(image: str, base: [u8], layout: str, reference: str, digest: str, args: [str])
     -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
     let empty_binds = Vec.new<BindMountSpec>()
-    run_verified_oci_capture_binds(image, base, layout, reference, digest, args, empty_binds.view_of())
+    run_verified_oci_network_binds(image, base, layout, reference, digest, args, "", 0, empty_binds.view_of())
 }
 
 pub fn run_verified_oci_capture_binds(image: str, base: [u8], layout: str, reference: str, digest: str, args: [str], binds: [BindMountSpec])
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    run_verified_oci_network_binds(image, base, layout, reference, digest, args, "", 0, binds)
+}
+
+/// Publish one guest TCP service to host loopback. The adapter path comes
+/// from trusted runtime configuration and host port zero requests allocation.
+pub fn run_verified_oci_published(image: str, base: [u8], layout: str, reference: str, digest: str,
+    args: [str], adapter: str, guest_port: u16, host_port: u16)
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let empty_binds = Vec.new<BindMountSpec>()
+    run_verified_oci_published_binds(image, base, layout, reference, digest, args, adapter, guest_port, host_port, empty_binds.view_of())
+}
+
+pub fn run_verified_oci_published_binds(image: str, base: [u8], layout: str, reference: str, digest: str,
+    args: [str], adapter: str, guest_port: u16, host_port: u16, binds: [BindMountSpec])
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    if (guest_port == 0 || !adapter.starts_with("/")) { return .Err("invalid localhost TCP publication") }
+    let ports = (guest_port.to_u64() << 16) | (host_port.to_u64() << 32)
+    run_verified_oci_network_binds(image, base, layout, reference, digest, args, adapter, ports, binds)
+}
+
+priv fn run_verified_oci_network_binds(image: str, base: [u8], layout: str, reference: str, digest: str,
+    args: [str], adapter: str, ports: u64, binds: [BindMountSpec])
     -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
     let c_img = std.ffi.CStr.from_str(image) catch { _ => return .Err("invalid Linux kernel path") }
     match (prepare_guest_oci_binds(layout, reference, digest, args, base, binds)) {
         .Err(message) => .Err(message),
         .Ok(initrd) => {
+            let cmdline = guest_network_cmdline("console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init", 0, ports)
             let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, 268435456, 1,
-                "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init", 0x84000000, 0x84000000 + initrd.len())
+                cmdline, 0x84000000, 0x84000000 + initrd.len())
             if (binds.len() > 4) {
                 return .Err("at most 4 bind mounts are supported")
             }
@@ -262,9 +287,10 @@ pub fn run_verified_oci_capture_binds(image: str, base: [u8], layout: str, refer
                 let mode_s = modes.to_str() catch { _ => return .Err("invalid bind mode encoding") }
                 run_guest_capture_fs_multi(c_img, initrd.view_of(), 256, dtb.view_of(),
                                            src_s, tag_s, mode_s, binds.len().to_u32(),
-                                           binds[0].guest_uid, binds[0].guest_gid)
+                                           binds[0].guest_uid, binds[0].guest_gid,
+                                           0, adapter, ports)
             } else {
-                run_guest_capture(c_img, initrd.view_of(), 256, dtb.view_of())
+                run_guest_capture_network(c_img, initrd.view_of(), 256, dtb.view_of(), 0, adapter, ports)
             }
         },
     }
@@ -290,10 +316,22 @@ pub struct GuestResult {
     pub stderr: std.bytes.Bytes
 }
 
-pub fn run_guest_capture(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8]) -> Result<GuestResult, str> needs { BaNative } {
+pub fn run_guest_capture(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8]) -> Result<GuestResult, str> needs { BaNative, std.mem.Arena } {
+    run_guest_capture_network(image, initrd, ram_mb, dtb, 0, "", 0)
+}
+
+priv fn guest_network_cmdline(cmdline: str, udp_port: u64, tcp_ports: u64) -> str {
+    if (tcp_ports > 0) { "$cmdline bloodainer.net=local" }
+    else if (udp_port > 0) { "$cmdline bloodainer.net=udp" }
+    else { cmdline.clone() }
+}
+
+priv fn run_guest_capture_network(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8],
+    udp_port: u64, backend: str, tcp_ports: u64) -> Result<GuestResult, str> needs { BaNative, std.mem.Arena } {
+    let adapter = std.ffi.CStr.from_str(backend) catch { _ => return .Err("invalid network adapter path") }
     let cap: u64 = 131072
     let serial = std.bytes.Bytes.zeroed(cap)
-    let n = BaNative.hvf_boot(image, initrd, ram_mb, dtb, mut serial.slice_mut(0, cap))
+    let n = BaNative.hvf_boot(image, initrd, ram_mb, dtb, mut serial.slice_mut(0, cap), udp_port, adapter, tcp_ports)
     if (n < 0) { return .Err("guest boot failed rc=$n") }
     let log = serial.to_str_range(0, n.to_u64()) catch { _ => return .Err("invalid guest console encoding") }
     parse_guest_result(log)
@@ -301,14 +339,17 @@ pub fn run_guest_capture(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u
 
 pub fn run_guest_capture_fs_multi(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8],
                                   sources: str, tags: str, modes: str, count: u32,
-                                  guest_uid: u32, guest_gid: u32) -> Result<GuestResult, str> needs { BaNative, std.mem.Arena } {
+                                  guest_uid: u32, guest_gid: u32,
+                                  udp_port: u64, backend: str, tcp_ports: u64) -> Result<GuestResult, str> needs { BaNative, std.mem.Arena } {
     let c_srcs = std.ffi.CStr.from_str(sources) catch { _ => return .Err("invalid bind sources") }
     let c_tags = std.ffi.CStr.from_str(tags) catch { _ => return .Err("invalid bind tags") }
     let c_modes = std.ffi.CStr.from_str(modes) catch { _ => return .Err("invalid bind modes") }
+    let adapter = std.ffi.CStr.from_str(backend) catch { _ => return .Err("invalid network adapter path") }
     let cap: u64 = 131072
     let serial = std.bytes.Bytes.zeroed(cap)
     let n = BaNative.hvf_boot_fs_multi(image, initrd, ram_mb, dtb, mut serial.slice_mut(0, cap),
-                                       c_srcs, c_tags, c_modes, count, guest_uid, guest_gid)
+                                       c_srcs, c_tags, c_modes, count, guest_uid, guest_gid,
+                                       udp_port, adapter, tcp_ports)
     if (n < 0) { return .Err("guest fs boot failed rc=$n") }
     let log = serial.to_str_range(0, n.to_u64()) catch { _ => return .Err("invalid guest console encoding") }
     parse_guest_result(log)
@@ -586,13 +627,31 @@ pub fn main() -> u8 {
                 }
                 let rd = if (args.len() > 3) { args[3] } else { "" }
                 let psi = args.len() == 5 && args[4] == "report-psi"
-                run_boot_kernel(args[1], mb, rd, false, psi)
+                run_boot_kernel(args[1], mb, rd, false, psi, 0, "", 0)
             } else if (cmd == "guest-run") {
-                if (args.len() != 3) {
-                    std.sys.Stdio.eprintln("usage: bloodainer guest-run <arm64-Image> <workload-initramfs>")
+                if (args.len() < 3 || args.len() > 4) {
+                    std.sys.Stdio.eprintln("usage: bloodainer guest-run <arm64-Image> <workload-initramfs> [loopback-udp-port]")
                     return 2
                 }
-                run_boot_kernel(args[1], 256, args[2], true, false)
+                let port = if (args.len() == 4) {
+                    let p = std.num.parse_u64(args[3]) catch { _ => return 2 }
+                    if (p == 0 || p > 65535) { return 2 }
+                    p
+                } else { 0 }
+                run_boot_kernel(args[1], 256, args[2], true, false, port, "", 0)
+            } else if (cmd == "guest-run-net") {
+                if (args.len() != 8) {
+                    std.sys.Stdio.eprintln("usage: bloodainer guest-run-net <Image> <initramfs> <absolute-adapter-path> <outbound-tcp-port> <guest-service-port> <host-bind-port-or-0> <udp-port-or-0>")
+                    return 2
+                }
+                let outbound = std.num.parse_u64(args[4]) catch { _ => return 2 }
+                let guest_port = std.num.parse_u64(args[5]) catch { _ => return 2 }
+                let host_port = std.num.parse_u64(args[6]) catch { _ => return 2 }
+                let udp = std.num.parse_u64(args[7]) catch { _ => return 2 }
+                if (outbound == 0 || outbound > 65535 || guest_port == 0 ||
+                    guest_port > 65535 || host_port > 65535 || udp > 65535 || udp == 53) { return 2 }
+                let ports = outbound | (guest_port << 16) | (host_port << 32)
+                run_boot_kernel(args[1], 256, args[2], true, false, udp, args[3], ports)
             } else if (cmd == "build") {
                 if (args.len() != 5) {
                     std.sys.Stdio.eprintln("usage: bloodainer build <context> <relative-recipe> <layout-out> <reference>")
@@ -627,7 +686,11 @@ pub fn main() -> u8 {
                         },
                     }
                 }
-            } else if (cmd == "run-oci" || cmd == "run-stored") {
+            } else if (cmd == "run-oci" || cmd == "run-stored" || cmd == "run-stored-net") {
+                if (cmd == "run-stored-net" && args.len() < 8) {
+                    std.sys.Stdio.eprintln("usage: bloodainer run-stored-net <Image> <base-initramfs> <state-path> <reference> <absolute-adapter-path> <guest-port> <host-port-or-0> [args...]")
+                    return 2
+                }
                 if (args.len() < 5) {
                     std.sys.Stdio.eprintln("usage: bloodainer $cmd <arm64-Image> <base-initramfs> <layout-or-state-path> <reference> [args...]")
                     return 2
@@ -661,6 +724,13 @@ pub fn main() -> u8 {
                     let .Some(image) = resolve_stored_image(st, args[4]) else {
                         std.sys.Stdio.eprintln("no such local image")
                         return 125
+                    }
+                    if (cmd == "run-stored-net") {
+                        let guest_port = std.num.parse_u64(args[6]) catch { _ => return 2 }
+                        let host_port = std.num.parse_u64(args[7]) catch { _ => return 2 }
+                        if (guest_port == 0 || guest_port > 65535 || host_port > 65535) { return 2 }
+                        return write_guest_result(run_verified_oci_published(args[1], base.view_of(), image.layout,
+                            image.reference, image.digest, args[8..args.len()], args[5], guest_port.to_u16(), host_port.to_u16()))
                     }
                     write_guest_result(run_verified_oci_capture(args[1], base.view_of(), image.layout,
                         image.reference, image.digest, args[5..args.len()]))
@@ -726,7 +796,7 @@ pub fn main() -> u8 {
                 let mem = BaNative.host_mem_bytes()
                 let cpus = BaNative.hvf_max_vcpus()
                 let uid = BaNative.geteuid()
-                provide { BuildApiNative, ImageNative, ImageRegistryNative } {
+                provide { BuildApiNative, ImageNative, ImageRegistryNative, PortChildNative } {
                     if (args.len() != 3 && args.len() != 5) {
                         std.sys.Stdio.eprintln("usage: bloodainer docker-api <socket> <state.tsv> [<Image> <base-initramfs>]")
                         return 2

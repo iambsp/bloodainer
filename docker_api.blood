@@ -140,6 +140,9 @@ pub struct EventRec {
 /// Hardened control-plane state backing Docker Engine API v1.45+ & Podman-style security.
 pub struct EngineState {
     pub runtime_kernel: str
+    pub runtime_base_path: str
+    pub runtime_state_path: str
+    pub runtime_adapter: str
     pub runtime_base: std.bytes.Bytes
     pub runs: Vec<OneShotRun>
     pub containers: Vec<ContainerRec>
@@ -165,6 +168,9 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
     nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true })
     EngineState {
         runtime_kernel: "",
+        runtime_base_path: "",
+        runtime_state_path: "",
+        runtime_adapter: "",
         runtime_base: std.bytes.Bytes.new(),
         runs: Vec.new<OneShotRun>(),
         containers: Vec.new<ContainerRec>(),
@@ -876,7 +882,7 @@ pub fn serve_docker_api(
     owner_uid: u32,
     kernel: str,
     base: str,
-) -> u8 needs { BuildApiNative, ImageNative, ImageRegistryNative, BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+) -> u8 needs { BuildApiNative, ImageNative, ImageRegistryNative, BaNative, PortChildNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let socket_lock = -1
     let state_lock = -1
     provide { std.mem.Arena } {
@@ -916,8 +922,15 @@ pub fn serve_docker_api(
         }
     }
     let st = EngineState.new(mem_total_bytes, ncpu, owner_uid)
+    st.runtime_state_path = state_path.clone()
+    let adapter_buf = Vec.filled<u8>(4096, 0)
+    let adapter_len = PortChildNative.getenv_adapter(mut adapter_buf.items.slice_mut(0, 4096))
+    if (adapter_len > 0) {
+        st.runtime_adapter = std.text.from_utf8_slice(adapter_buf.items.slice(0, adapter_len.to_u64())) catch { _ => "" }
+    }
     if (kernel.len() > 0) {
         st.runtime_kernel = kernel.clone()
+        st.runtime_base_path = base.clone()
         st.runtime_base = std.sys.Fs.read_regular_bounded_nofollow(base, 8388608) catch {
             _ => {
                 std.sys.Stdio.eprintln("cannot read trusted base initramfs")
@@ -944,7 +957,14 @@ pub fn serve_docker_api(
     }
     std.sys.Stdio.eprintln("DOCKER_API READY $sock_path (mode=0600, uid=$owner_uid)")
     let header = Vec.filled<u8>(16384, 0)
+    let listen_fd = listener.borrow().raw_fd()
     loop {
+        if (has_active_children(st)) {
+            poll_active_runs(mut st)
+            if (PortChildNative.poll_accept(listen_fd, 50) == 0) {
+                continue
+            }
+        }
         let conn = std.sys.Unix.accept(listener) catch {
             std.sys.IoError { .. } => break
         }
@@ -1307,7 +1327,7 @@ priv fn api_pull(mut st: EngineState, state_path: str, raw_path: str, libpod: bo
 }
 
 priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_path: str, mut header: Vec<u8>) -> str
-    needs { BaNative, BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    needs { BaNative, BuildApiNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let n = BuildApiNative.head(fd, mut header.items.slice_mut(0, 16384))
     if (n == 0) { return "" }
     if (n < 0) { return json_err("400 Bad Request", "invalid or incomplete HTTP header") }
@@ -1567,6 +1587,128 @@ pub struct OneShotRun {
     pub status: i32
     pub stdout: std.bytes.Bytes
     pub stderr: std.bytes.Bytes
+    pub port_spec: Option<PortBindingSpec>
+    pub published_port: u16
+    pub child_pid: i32
+    pub child_stdout_fd: i32
+    pub child_stderr_fd: i32
+    pub child_stderr_text: str
+}
+
+priv fn has_active_children(st: EngineState) -> bool {
+    for run in st.runs {
+        if (run.child_pid > 0) { return true }
+    }
+    false
+}
+
+priv fn drain_child_pipe(fd: i32, mut out: std.bytes.Bytes) -> (bool, str) needs { PortChildNative } {
+    if (fd < 0) { return (true, "") }
+    let chunk = Vec.filled<u8>(4096, 0)
+    let appended = ""
+    loop {
+        let n = PortChildNative.read(fd, mut chunk.items.slice_mut(0, 4096))
+        if (n > 0) {
+            let count = n.to_u64()
+            let view = chunk.items.slice(0, count)
+            let merged = Vec.new<u8>()
+            for b in out.view_of() { merged.push(b) }
+            for b in view { merged.push(b) }
+            out = std.bytes.Bytes.from_vec(move merged)
+            let text = std.text.from_utf8_slice(view) catch { _ => "" }
+            if (text.len() > 0) { appended.push(text) }
+        } else if (n == 0) {
+            return (false, appended)
+        } else {
+            return (true, appended)
+        }
+    }
+}
+
+priv fn finish_published_run(mut st: EngineState, i: u64, exit_code: i32) needs { BaNative, PortChildNative } {
+    if (st.runs[i].child_stdout_fd >= 0) {
+        let (_, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+        let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+        st.runs[i].child_stdout_fd = -1
+    }
+    if (st.runs[i].child_stderr_fd >= 0) {
+        let (_, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+        if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+        let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+        st.runs[i].child_stderr_fd = -1
+    }
+    st.runs[i].child_pid = -1
+    st.runs[i].published_port = 0
+    st.runs[i].status = exit_code
+    let id = st.runs[i].id.clone()
+    if (find_container_idx(st, id) is .Some(cidx)) {
+        st.containers[cidx].state = "exited"
+    }
+    if (st.runs[i].attach_fd >= 0) {
+        one_shot_send_logs(st.runs[i].attach_fd, st.runs[i])
+        let _ = BaNative.runtime_close(st.runs[i].attach_fd)
+        st.runs[i].attach_fd = -1
+    }
+    if (st.runs[i].wait_fd >= 0) {
+        let response = std.bytes.of_str(if (st.runs[i].wait_libpod) { "$exit_code" } else { "{\"StatusCode\":$exit_code}" })
+        let _ = BaNative.runtime_send(st.runs[i].wait_fd, response.view_of())
+        let _ = BaNative.runtime_close(st.runs[i].wait_fd)
+        st.runs[i].wait_fd = -1
+    }
+}
+
+priv fn poll_active_runs(mut st: EngineState) needs { BaNative, PortChildNative } {
+    let i: u64 = 0
+    while (i < st.runs.len()) {
+        let pid = st.runs[i].child_pid
+        if (pid > 0) {
+            if (st.runs[i].child_stdout_fd >= 0) {
+                let (eof, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+                if (eof) {
+                    let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+                    st.runs[i].child_stdout_fd = -1
+                }
+            }
+            if (st.runs[i].child_stderr_fd >= 0) {
+                let (eof, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+                if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+                if (eof) {
+                    let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+                    st.runs[i].child_stderr_fd = -1
+                }
+            }
+            if (st.runs[i].published_port == 0) {
+                if (parse_guest_net_listen(st.runs[i].child_stderr_text) is .Some(port)) {
+                    st.runs[i].published_port = port
+                }
+            }
+            let code: i32 = 0
+            let res = PortChildNative.wait_nb(pid, mut code)
+            if (res == 1 || res < 0) {
+                let final_code = if (res == 1) { code } else { 125 }
+                let auto_rm = st.runs[i].auto_remove
+                let had_wait = st.runs[i].wait_fd >= 0
+                let id = st.runs[i].id.clone()
+                finish_published_run(mut st, i, final_code)
+                if (auto_rm && had_wait) {
+                    let _ = st.runs.remove(i) catch { _ => break }
+                    let _ = handle_docker_http(mut st, "DELETE", "/containers/$id", "")
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn stop_published_run(mut st: EngineState, i: u64, sig: i32) -> i32 needs { BaNative, PortChildNative } {
+    let pid = st.runs[i].child_pid
+    if (pid <= 0) { return st.runs[i].status }
+    let _ = PortChildNative.kill(pid, sig)
+    let code: i32 = 0
+    let _ = PortChildNative.wait_timeout(pid, 2000, mut code)
+    finish_published_run(mut st, i, code)
+    code
 }
 
 priv fn one_shot_wait(code: i32, libpod: bool) -> str {
@@ -1603,6 +1745,7 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
     if (error_option) { return json_err("501 Not Implemented", "custom user or working directory is unsupported") }
     let host = cfg.get_field("HostConfig") catch { _ => .None }
     let auto_remove = false
+    let port_spec: Option<PortBindingSpec> = .None
     if (host is .Some(options)) {
         auto_remove = options.bool_or("AutoRemove", false) catch { _ => false }
         if ((options.bool_or("Privileged", false) catch { _ => true }) ||
@@ -1610,14 +1753,36 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
             (options.u64_or("Memory", 0) catch { _ => 1 }) != 0) {
             return json_err("501 Not Implemented", "custom host privilege or resource settings are unsupported")
         }
-        for field in ["Devices", "PortBindings"] {
+        for field in ["Devices"] {
             let option = options.opt_field(field) catch { _ => .None }
             if (option is .Some(value)) {
                 let raw = std.text.from_utf8_slice(value.raw() catch { _ => return json_err("400 Bad Request", "invalid host option") }) catch { _ => "" }
                 if (raw != "[]" && raw != "{}" && raw != "null") {
-                    return json_err("501 Not Implemented", "host ports and devices are unsupported")
+                    return json_err("501 Not Implemented", "host devices are unsupported")
                 }
             }
+        }
+        let pb_opt = options.opt_field("PortBindings") catch { _ => .None }
+        if (pb_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return json_err("400 Bad Request", "invalid PortBindings") }) catch { _ => return json_err("400 Bad Request", "invalid PortBindings UTF-8") }
+            match (parse_docker_port_bindings(raw)) {
+                .Ok(spec) => { port_spec = spec },
+                .Err(msg) => return json_err("501 Not Implemented", msg),
+            }
+        }
+    }
+    let pm_opt = cfg.opt_field("portmappings") catch { _ => .None }
+    if (pm_opt is .Some(value)) {
+        let raw = std.text.from_utf8_slice(value.raw() catch { _ => return json_err("400 Bad Request", "invalid portmappings") }) catch { _ => return json_err("400 Bad Request", "invalid portmappings UTF-8") }
+        match (parse_libpod_port_mappings(raw)) {
+            .Ok(.Some(spec)) => {
+                if (port_spec.is_some()) {
+                    return json_err("400 Bad Request", "conflicting PortBindings and portmappings")
+                }
+                port_spec = .Some(spec)
+            },
+            .Ok(.None) => (),
+            .Err(msg) => return json_err("501 Not Implemented", msg),
         }
     }
     let .Ok(binds) = parse_one_shot_binds(cfg, libpod) else {
@@ -1645,27 +1810,38 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
         status: -1,
         stdout: std.bytes.Bytes.new(),
         stderr: std.bytes.Bytes.new(),
+        port_spec,
+        published_port: 0,
+        child_pid: -1,
+        child_stdout_fd: -1,
+        child_stderr_fd: -1,
+        child_stderr_text: "",
     })
     response
 }
 
 priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, raw_path: str, headers: str, body: str)
-    -> Option<str> needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    -> Option<str> needs { BaNative, PortChildNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
     let libpod = path.starts_with("/libpod/")
     let normalized = if (libpod) { path[7..path.len()].clone() } else { path.clone() }
     if (normalized == "/containers/create" && method == "POST") {
         return .Some(one_shot_create(mut st, raw_path, body, libpod))
     }
     if (normalized == "/containers/json" && libpod && method == "GET") {
+        poll_active_runs(mut st)
         let show_all = is_query_true(raw_path, "all")
         let listing = "["
         for run in st.runs {
-            if (!show_all) { continue }
+            if (!show_all && run.child_pid <= 0) { continue }
             let .Some(index) = find_container_idx(st, run.id) else { continue }
             let rec = st.containers[index]
             if (listing.len() > 1) { listing.push(",") }
             let exited = if (run.status >= 0) { "true" } else { "false" }
-            listing.push("{\"Id\":\"${run.id}\",\"Image\":\"${json_escape(rec.image)}\",\"Names\":[\"${json_escape(rec.name)}\"],\"State\":\"${rec.state}\",\"Status\":\"${rec.state}\",\"Exited\":$exited,\"ExitCode\":${run.status}}")
+            let ports_arr = match (run.port_spec) {
+                .Some(spec) => format_libpod_ports_json(spec, run.published_port),
+                .None => "[]",
+            }
+            listing.push("{\"Id\":\"${run.id}\",\"Image\":\"${json_escape(rec.image)}\",\"Names\":[\"${json_escape(rec.name)}\"],\"State\":\"${rec.state}\",\"Status\":\"${rec.state}\",\"Exited\":$exited,\"ExitCode\":${run.status},\"Ports\":$ports_arr}")
         }
         listing.push("]")
         return .Some(http_resp("200 OK", "application/json", listing))
@@ -1724,7 +1900,83 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         return .Some("")
     }
     if (action == "/start" && method == "POST") {
+        if (st.runs[i].child_pid > 0) { return .Some(json_err("409 Conflict", "container is already running")) }
         if (st.runs[i].status >= 0) { return .Some(json_err("409 Conflict", "one-shot container already executed")) }
+        if (st.runs[i].port_spec is .Some(spec)) {
+            if (st.runtime_adapter.len() == 0) {
+                return .Some(json_err("501 Not Implemented", "network adapter not configured; set BLOODAINER_NET_ADAPTER"))
+            }
+            if (st.runtime_kernel.len() == 0 || st.runtime_base_path.len() == 0) {
+                return .Some(json_err("501 Not Implemented", "guest kernel and base initramfs are required for published ports"))
+            }
+            let exe_buf = Vec.filled<u8>(4096, 0)
+            let exe_len = PortChildNative.self_exe(mut exe_buf.items.slice_mut(0, 4096))
+            if (exe_len <= 0) {
+                return .Some(json_err("500 Internal Server Error", "could not locate bloodainer executable"))
+            }
+            let exe_path = std.text.from_utf8_slice(exe_buf.items.slice(0, exe_len.to_u64())) catch {
+                _ => return .Some(json_err("500 Internal Server Error", "invalid executable path"))
+            }
+            let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid executable path")) }
+            let c_img = std.ffi.CStr.from_str(st.runtime_kernel) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid kernel path")) }
+            let c_base = std.ffi.CStr.from_str(st.runtime_base_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid base path")) }
+            let c_state = std.ffi.CStr.from_str(st.runtime_state_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid state path")) }
+            let c_ref = std.ffi.CStr.from_str(st.runs[i].image.digest) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid image digest")) }
+            let c_adapter = std.ffi.CStr.from_str(st.runtime_adapter) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid adapter path")) }
+            let arg_count = st.runs[i].args.len().to_u32()
+            let args_encoded = encode_null_args(st.runs[i].args.clone())
+            let pid: i32 = -1
+            let out_fd: i32 = -1
+            let err_fd: i32 = -1
+            let rc = PortChildNative.spawn(
+                c_exe, c_img, c_base, c_state, c_ref, c_adapter,
+                spec.guest_port.to_u32(), spec.host_port.to_u32(),
+                args_encoded.view_of(), arg_count,
+                mut pid, mut out_fd, mut err_fd,
+            )
+            if (rc != 0 || pid <= 0) {
+                return .Some(json_err("500 Internal Server Error", "failed to launch run-stored-net child"))
+            }
+            st.runs[i].child_pid = pid
+            st.runs[i].child_stdout_fd = out_fd
+            st.runs[i].child_stderr_fd = err_fd
+            st.runs[i].child_stderr_text = ""
+            st.runs[i].published_port = 0
+            st.containers[container].state = "running"
+
+            // Wait briefly for GUEST_NET_LISTEN or early bind failure without waiting for guest exit.
+            let attempts: u32 = 0
+            while (attempts < 200) {
+                let (eof_o, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+                if (eof_o && st.runs[i].child_stdout_fd >= 0) {
+                    let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+                    st.runs[i].child_stdout_fd = -1
+                }
+                let (eof_e, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+                if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+                if (eof_e && st.runs[i].child_stderr_fd >= 0) {
+                    let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+                    st.runs[i].child_stderr_fd = -1
+                }
+                if (parse_guest_net_listen(st.runs[i].child_stderr_text) is .Some(port)) {
+                    st.runs[i].published_port = port
+                    return .Some(http_resp("204 No Content", "text/plain", ""))
+                }
+                let code: i32 = 0
+                let w = PortChildNative.wait_nb(pid, mut code)
+                if (w == 1 || w < 0) {
+                    let final_code = if (w == 1) { code } else { 125 }
+                    let err_msg = st.runs[i].child_stderr_text.trim()
+                    finish_published_run(mut st, i, final_code)
+                    let msg = if (err_msg.len() > 0) { err_msg } else { "run-stored-net exited before listener readiness" }
+                    return .Some(json_err("500 Internal Server Error", msg))
+                }
+                PortChildNative.ms_sleep(50)
+                attempts += 1
+            }
+            let _ = stop_published_run(mut st, i, 15)
+            return .Some(json_err("500 Internal Server Error", "timed out waiting for GUEST_NET_LISTEN"))
+        }
         let execution = {
             let image = st.runs[i].image.clone()
             let args = st.runs[i].args.clone()
@@ -1764,21 +2016,46 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         }
         return .Some(http_resp("204 No Content", "text/plain", ""))
     }
+    if ((action == "/stop" || action == "/kill") && method == "POST") {
+        if (st.runs[i].child_pid > 0) {
+            let sig = if (action == "/kill") { 9 } else { 15 }
+            let _ = stop_published_run(mut st, i, sig)
+        } else {
+            st.containers[container].state = "exited"
+        }
+        return .Some(http_resp("204 No Content", "text/plain", ""))
+    }
     if (action == "/logs" && method == "GET") {
+        poll_active_runs(mut st)
         let reply = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: close\r\n\r\n")
         let _ = BaNative.runtime_send(fd, reply.view_of())
         one_shot_send_logs(fd, st.runs[i])
         return .Some("")
     }
     if (action == "/json" && method == "GET") {
+        poll_active_runs(mut st)
         let canonical = "/containers/$id/json"
         let response = handle_docker_http(mut st, "GET", canonical, "")
         let split = response.find("\r\n\r\n") catch { _ => return .Some(response.clone()) }
         let code = st.runs[i].status
-        let body = std.text.replace(response[split + 4..response.len()].clone(), "\"ExitCode\":0", "\"ExitCode\":$code")
+        let body = if (st.runs[i].port_spec is .Some(spec)) {
+            let running = st.runs[i].child_pid > 0
+            inject_inspect_ports(
+                response[split + 4..response.len()].clone(),
+                spec,
+                st.runs[i].published_port,
+                running,
+                code,
+            )
+        } else {
+            std.text.replace(response[split + 4..response.len()].clone(), "\"ExitCode\":0", "\"ExitCode\":$code")
+        }
         return .Some(http_resp("200 OK", "application/json", body))
     }
     if (action == "" && method == "DELETE") {
+        if (st.runs[i].child_pid > 0) {
+            let _ = stop_published_run(mut st, i, 15)
+        }
         if (st.runs[i].attach_fd >= 0) { let _ = BaNative.runtime_close(st.runs[i].attach_fd) }
         if (st.runs[i].wait_fd >= 0) {
             let reply = std.bytes.of_str(if (st.runs[i].wait_libpod) { "125" }
