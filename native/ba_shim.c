@@ -28,6 +28,7 @@
 #include <unistd.h>
 
 #include "ba_balloon_report.h"
+#include "ba_vsock_mmio.h"
 
 extern char **environ;
 extern uint64_t ba_report_psi_allowance(uint64_t now, uint64_t sample,
@@ -2037,6 +2038,8 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
     vdevs[1].device_features = (1ull << 13) | (1ull << 32);      // DISCARD | VERSION_1
     vdevs[2].base_gpa = 0x0A002000ull; vdevs[2].device_id = 19u; // vsock
     vdevs[2].device_features = (1ull << 32);                     // VERSION_1
+    ba_vsock_dev_t vsock_dev;
+    ba_vsock_init(&vsock_dev, getenv("BA_VSOCK_MARKER"));
     vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
     vdevs[3].device_features = (1ull << 32);                     // VERSION_1
 
@@ -2213,16 +2216,29 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                                 break;
                             }
                         }
+                    } else if (slot == 2 && !serial) {
+                        ba_vsock_mmio_write(&vsock_dev, off, (uint32_t)val);
+                        vdevs[2].status = vsock_dev.status;
+                        if (off == 0x050) {
+                            if (val == 1u) {
+                                ba_vsock_process_tx(&vsock_dev, hva, ram_base, ram_sz);
+                            } else if (val == 2u) {
+                                vsock_dev.event_notifies++;
+                            }
+                            ba_vsock_probe_tick(&vsock_dev, hva, ram_base, ram_sz);
+                            if (vsock_dev.irq_pending) {
+                                vsock_dev.irq_pending = false;
+                                vsock_dev.irqs++;
+                                (void)hv_gic_set_spi(50u, true);
+                                (void)hv_gic_set_spi(50u, false);
+                            }
+                        }
                     } else {
                         ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
-                        if (slot == 2 && off == 0x050) {
-                            vdevs[2].interrupt_status |= 1u;
-                            (void)hv_gic_set_spi(50u, true);
-                            (void)hv_gic_set_spi(50u, false);
-                        }
                     }
                 } else if (srt < 31) {
                     const uint32_t rval = slot == 0 && !serial ? ba_balloon_read(&balloon, off)
+                                        : slot == 2 && !serial ? ba_vsock_mmio_read(&vsock_dev, off)
                                                                : ba_virtio_read(&vdevs[slot], off);
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
@@ -2268,6 +2284,9 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
     atomic_store(&watchdog.done, true);
     (void)pthread_join(watchdog_thread, NULL);
 cleanup:
+    if (vsock_dev.probe_enabled || vsock_dev.notifies > 0) {
+        ba_vsock_dump_stats(&vsock_dev);
+    }
     if (hv_vcpu_destroy(vcpu) != HV_SUCCESS) result = -15;
     if (hv_vm_unmap(ram_base, ram_sz) != HV_SUCCESS) result = -15;
     if (hv_vm_destroy() != HV_SUCCESS) result = -15;

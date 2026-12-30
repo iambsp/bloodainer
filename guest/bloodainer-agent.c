@@ -222,6 +222,10 @@ static int handle_control_cmd(int conn_fd, const char *cmd, char *resp, size_t r
         snprintf(resp, resp_cap, "OK PONG\n");
         return 0;
     }
+    if (strncmp(cmd, "PING ", 5) == 0) {
+        snprintf(resp, resp_cap, "OK PONG %s\n", cmd + 5);
+        return 0;
+    }
     if (strcmp(cmd, "PSI_GET") == 0) {
         if (read_psi_memory(resp, resp_cap) < 0) {
             snprintf(resp, resp_cap, "ERR psi_unavailable\n");
