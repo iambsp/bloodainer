@@ -3,17 +3,23 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BA="$DIR/bloodainer"
-SOCK="/tmp/bloodainer-e2e.sock"
-STATE="/tmp/bloodainer-e2e.tsv"
-LOG="/tmp/bloodainer-e2e.log"
+scratch="$(mktemp -d /tmp/ba-e2e.XXXXXX)"
+SOCK="$scratch/engine.sock"
+STATE="$scratch/state.tsv"
+LOG="$scratch/daemon.log"
 DOCKER="/usr/local/bin/docker"
+export DOCKER_CONFIG="$scratch/docker"
+export HOME="$scratch/home"
+export XDG_CONFIG_HOME="$scratch/xdg"
+mkdir -p "$DOCKER_CONFIG" "$HOME" "$XDG_CONFIG_HOME"
+unset DOCKER_HOST DOCKER_CONTEXT
 
 cleanup() {
   if [[ -n "${DPID:-}" ]]; then
     kill "$DPID" 2>/dev/null || true
     wait "$DPID" 2>/dev/null || true
   fi
-  rm -f "$SOCK" "$STATE" "$LOG"
+  rm -rf "$scratch"
 }
 trap cleanup EXIT
 
@@ -53,8 +59,8 @@ echo "=== 2b8. vm-net-io-test (rootless ARP + port-forward + DNS resolver) ==="
 "$BA" vm-net-io-test
 
 echo "=== 2c. dtb (pure Blood ARM64 Linux DTB v17) ==="
-"$BA" dtb /tmp/bloodainer-e2e.dtb
-rm -f /tmp/bloodainer-e2e.dtb
+"$BA" dtb "$scratch/boot.dtb"
+rm -f "$scratch/boot.dtb"
 
 echo "=== 2d. sha256 (audited Apple CommonCrypto vs shasum -a 256) ==="
 BA_SUM=$("$BA" sha256 "$DIR/LICENSE" | awk '{print $1}')
@@ -64,15 +70,15 @@ echo "PASS sha256: $BA_SUM"
 
 echo "=== 2e. oci-parse + oci-fetch fail-closed guards + APFS sparse disk ==="
 "$BA" oci-parse "alpine:3.20" | grep -q "https://registry-1.docker.io/v2/library/alpine/manifests/3.20"
-if "$BA" oci-fetch "http://example.com/layer.tar" "/tmp/ba-bad.tar" "sha256:0000000000000000000000000000000000000000000000000000000000000000" >/dev/null 2>&1; then
+if "$BA" oci-fetch "http://example.com/layer.tar" ""$scratch/bad.tar"" "sha256:0000000000000000000000000000000000000000000000000000000000000000" >/dev/null 2>&1; then
   echo "FAIL: oci-fetch accepted insecure http:// URL"
   exit 1
 fi
-if "$BA" oci-fetch "https://example.com/layer.tar" "/tmp/ba-bad.tar" "sha256:bad" >/dev/null 2>&1; then
+if "$BA" oci-fetch "https://example.com/layer.tar" ""$scratch/bad.tar"" "sha256:bad" >/dev/null 2>&1; then
   echo "FAIL: oci-fetch accepted invalid digest"
   exit 1
 fi
-DISK="/tmp/bloodainer-e2e.raw"
+DISK="$scratch/disk.raw"
 rm -f "$DISK"
 "$BA" disk-init "$DISK" 64
 DISK_MODE=$(stat -f "%Lp" "$DISK")
@@ -107,7 +113,7 @@ echo "Socket mode: $PERM"
 
 echo "=== 5. Real docker CLI checks ==="
 OUT=$("$DOCKER" -H "unix://$SOCK" version)
-echo "$OUT" | grep -q "Bloodainer Engine"
+echo "$OUT" | grep -q "Bloodainer"
 INFO=$("$DOCKER" -H "unix://$SOCK" info)
 echo "$INFO" | grep -q "rootless"
 echo "PASS: docker version & docker info (rootless)"

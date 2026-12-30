@@ -1,0 +1,454 @@
+namespace bloodainer
+
+extern service ImageRegistryNative {
+    fn get(url: std.ffi.CStr, token: std.ffi.CStr, manifest: i32, mut out: [u8]) -> i64 = "ba_image_get"
+    fn gzip_digest(data: [u8], mut digest: [u8]) -> i64 = "ba_image_gzip_digest"
+    fn cache(path: std.ffi.CStr) -> i32 = "ba_image_cache"
+    fn cache_read(fd: i32, name: std.ffi.CStr, mut out: [u8]) -> i64 = "ba_image_cache_read"
+    fn cache_store(fd: i32, data: [u8]) -> i32 = "ba_image_cache_store"
+    fn publish(path: std.ffi.CStr, cache: i32, layers: [u8], config: [u8],
+        manifest: [u8], index: [u8]) -> i32 = "ba_image_publish_pull"
+}
+
+priv const PULL_INDEX: str = "application/vnd.oci.image.index.v1+json"
+priv const PULL_MANIFEST: str = "application/vnd.oci.image.manifest.v1+json"
+priv const PULL_CONFIG: str = "application/vnd.oci.image.config.v1+json"
+priv const PULL_TAR: str = "application/vnd.oci.image.layer.v1.tar"
+priv const PULL_GZIP: str = "application/vnd.oci.image.layer.v1.tar+gzip"
+
+pub struct OciPullResult {
+    pub registry_digest: str
+    pub manifest_digest: str
+    pub layout: str
+    pub layer_cache_hits: u64
+}
+
+priv struct PullDescriptor {
+    digest: str
+    size: u64
+    media_type: str
+}
+
+priv struct PullLayer {
+    descriptor: PullDescriptor
+    diff_id: str
+}
+
+priv struct PullBlob {
+    body: std.bytes.Bytes
+    digest: str
+}
+
+priv fn pull_hex_digest(value: str) -> bool {
+    if (value.len() != 71 || !value.starts_with("sha256:")) {
+        return false
+    }
+    for i in 7..71 {
+        let c = value.byte(i)
+        if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pull_repo_name(repository: str) -> bool {
+    if (repository.len() == 0 || repository.len() > 128 || !repository.contains("/")) {
+        return false
+    }
+    for part in repository.split("/") {
+        if (part.len() == 0) {
+            return false
+        }
+        let separator = true
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57)) {
+                separator = false
+            } else if (!separator && (c == 46 || c == 45 || c == 95)) {
+                separator = true
+            } else {
+                return false
+            }
+        }
+        if (separator) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pull_tag(tag: str) -> bool {
+    if (tag.len() == 0 || tag.len() > 128) {
+        return false
+    }
+    for i in 0..tag.len() {
+        let c = tag.byte(i)
+        if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+            c == 95 || (i > 0 && (c == 45 || c == 46)))) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn pull_get(url: str, token: str, is_manifest: i32, mut out: [u8]) -> i64
+    needs { ImageRegistryNative, std.mem.Arena } {
+    let c_url = std.ffi.CStr.from_str(url) catch { _ => return -1 }
+    let c_token = std.ffi.CStr.from_str(token) catch { _ => return -1 }
+    ImageRegistryNative.get(c_url, c_token, is_manifest, mut out)
+}
+
+// Refuse duplicate keys and escaped object names to avoid parser ambiguities across consumers.
+priv fn pull_json_unambiguous(cursor: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad } {
+    if (depth > 24) {
+        return false
+    }
+    let kind = cursor.kind()?
+    if (kind is .Object) {
+        let iter = cursor
+        let keys = std.Set.new<str>()
+        while (iter.next_field()? is .Some(field)) {
+            let key = std.text.from_utf8_slice(field.key_raw) catch { _ => return false }
+            if (key.contains("\\") || keys.contains(key) ||
+                !pull_json_unambiguous(field.value, depth + 1)?) {
+                return false
+            }
+            keys.insert(key.clone())
+        }
+    } else if (kind is .Array) {
+        let iter = cursor
+        while (iter.next_elem()? is .Some(value)) {
+            if (!pull_json_unambiguous(value, depth + 1)?) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn pull_json_document(bytes: [u8]) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let input = std.json.Cursor.new(bytes)
+    if (input.next_doc()? is .Some(root)) {
+        if (input.next_doc()? is .None && root.kind()? is .Object &&
+            pull_json_unambiguous(root, 0)?) {
+            return .Some(std.json.Cursor.new(bytes))
+        }
+    }
+    .None
+}
+
+priv fn pull_token(repository: str) -> Result<str, str>
+    needs { ImageRegistryNative, std.mem.Arena } {
+    let bytes = Vec.filled<u8>(16384, 0)
+    let url = "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$repository:pull"
+    let size = pull_get(url, "", 0, mut bytes.items.slice_mut(0, 16384))
+    if (size <= 0) {
+        return .Err("anonymous Docker Hub token request failed (errno $size)")
+    }
+    let root = pull_json_document(bytes.items.slice_mut(0, size.to_u64())) catch {
+        _ => return .Err("invalid anonymous Docker Hub token response")
+    }
+    if (root is .Some(doc)) {
+        let token = doc.str_or("token", "") catch { _ => "" }
+        if (token.len() == 0 || token.len() > 4096) {
+            return .Err("invalid anonymous Docker Hub token length")
+        }
+        for i in 0..token.len() {
+            let c = token.byte(i)
+            if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) ||
+                c == 45 || c == 46 || c == 95)) {
+                return .Err("invalid anonymous Docker Hub token characters")
+            }
+        }
+        return .Ok(token)
+    }
+    .Err("invalid anonymous Docker Hub token document")
+}
+
+priv fn pull_manifest(registry: str, selector: str, token: str) -> Result<PullBlob, str>
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let limit: u64 = 65536 + 71
+    let bytes = Vec.filled<u8>(limit, 0)
+    let size = pull_get("$registry/manifests/$selector", token, 1, mut bytes.items.slice_mut(0, limit))
+    if (size <= 71) {
+        return .Err("Docker Hub manifest request failed or lacks its digest header (errno $size)")
+    }
+    let end = size.to_u64()
+    let split = end - 71
+    let advertised = std.text.from_utf8_slice(bytes.items.slice_mut(split, end)) catch {
+        _ => return .Err("invalid registry manifest digest header")
+    }
+    let data = bytes.items.slice_mut(0, split)
+    let digest = match (image_digest(data)) {
+        .Ok(value) => value,
+        .Err(message) => return .Err(message),
+    }
+    if (digest != advertised || (pull_hex_digest(selector) && digest != selector)) {
+        return .Err("registry manifest digest mismatch")
+    }
+    let body = std.bytes.Bytes.with_capacity(split)
+    body.push_bytes(data)
+    .Ok(PullBlob { body: body, digest: digest })
+}
+
+priv fn pull_descriptor(node: std.json.Cursor) -> PullDescriptor fails { std.json.Bad } {
+    PullDescriptor {
+        digest: node.field("digest")?.as_str()?,
+        size: node.field("size")?.as_u64()?,
+        media_type: node.field("mediaType")?.as_str()?,
+    }
+}
+
+priv fn pull_platform(index: std.json.Cursor) -> Option<PullDescriptor> fails { std.json.Bad } {
+    let manifests = index.field("manifests")?
+    let selected: Option<PullDescriptor> = .None
+    while (manifests.next_elem()? is .Some(entry)) {
+        if (entry.opt_field("platform")? is .Some(platform)) {
+            let os = platform.str_or("os", "")?
+            let architecture = platform.str_or("architecture", "")?
+            let variant = platform.str_or("variant", "")?
+            if (os == "linux" && architecture == "arm64" && (variant == "" || variant == "v8")) {
+                if (selected is .Some(_)) {
+                    return .None
+                }
+                selected = .Some(pull_descriptor(entry)?)
+            }
+        }
+    }
+    selected
+}
+
+priv fn pull_read_config(registry: str, token: str, descriptor: PullDescriptor) -> Result<std.bytes.Bytes, str>
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
+    if (descriptor.media_type != PULL_CONFIG || !pull_hex_digest(descriptor.digest) ||
+        descriptor.size == 0 || descriptor.size > 65536) {
+        return .Err("invalid OCI config descriptor")
+    }
+    let size = descriptor.size
+    let config = std.bytes.Bytes.zeroed(size)
+    let received = pull_get("$registry/blobs/${descriptor.digest}", token, 0, mut config.slice_mut(0, size))
+    if (received != size.to_i64()) {
+        return .Err("OCI config size mismatch or transfer failure")
+    }
+    match (image_digest(config.view_of())) {
+        .Ok(digest) => {
+            if (digest != descriptor.digest) {
+                return .Err("OCI config digest mismatch")
+            }
+        }
+        .Err(message) => return .Err(message),
+    }
+    .Ok(config)
+}
+
+priv fn pull_layer_list(manifest: std.json.Cursor, config: std.json.Cursor) -> Result<Vec<PullLayer>, str>
+    fails { std.json.Bad } {
+    if (config.field("os")?.as_str()? != "linux" || config.field("architecture")?.as_str()? != "arm64") {
+        return .Err("OCI config is not linux/arm64")
+    }
+    let variant = config.str_or("variant", "")?
+    if (variant != "" && variant != "v8") {
+        return .Err("unsupported OCI arm64 variant")
+    }
+    let rootfs = config.field("rootfs")?
+    if (rootfs.field("type")?.as_str()? != "layers") {
+        return .Err("unsupported OCI rootfs type")
+    }
+    let diffs = rootfs.field("diff_ids")?
+    let descriptors = manifest.field("layers")?
+    let layers = Vec.new<PullLayer>()
+    let compressed: u64 = 0
+    while (descriptors.next_elem()? is .Some(node)) {
+        let descriptor = pull_descriptor(node)?
+        if (layers.len() == 32 || descriptor.size == 0 || descriptor.size > 8388608 ||
+            compressed + descriptor.size > 33554432) {
+            return .Err("OCI layer exceeds declared pull limits")
+        }
+        if (!pull_hex_digest(descriptor.digest) ||
+            (descriptor.media_type != PULL_TAR && descriptor.media_type != PULL_GZIP)) {
+            return .Err("unsupported OCI layer digest or media type")
+        }
+        if (diffs.next_elem()? is .Some(value)) {
+            let diff_id = value.as_str()?
+            if (!pull_hex_digest(diff_id)) {
+                return .Err("invalid OCI layer DiffID")
+            }
+            compressed = compressed + descriptor.size
+            layers.push(PullLayer { descriptor: descriptor, diff_id: diff_id })
+        } else {
+            return .Err("OCI config has too few layer DiffIDs")
+        }
+    }
+    if (diffs.next_elem()? is .Some(_)) {
+        return .Err("OCI config has too many layer DiffIDs")
+    }
+    .Ok(layers)
+}
+
+priv fn pull_layer_bytes(registry: str, token: str, cache: i32, layer: PullLayer,
+    mut data: [u8]) -> Result<(bool, u64), str> needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let descriptor = layer.descriptor
+    let hex = descriptor.digest[7..71]
+    let name = std.ffi.CStr.from_str(hex) catch { _ => return .Err("invalid cache key") }
+    let present = ImageRegistryNative.cache_read(cache, name, mut data)
+    let hit = present != -2
+    let received = if (hit) { present } else {
+        pull_get("$registry/blobs/${descriptor.digest}", token, 0, mut data)
+    }
+    if (received != descriptor.size.to_i64()) {
+        return .Err("OCI layer size mismatch or transfer failure")
+    }
+    let digest = match (image_digest(data)) {
+        .Ok(value) => value,
+        .Err(message) => return .Err(message),
+    }
+    if (digest != descriptor.digest) {
+        return .Err("OCI layer compressed digest mismatch")
+    }
+    let diff_id = digest
+    let inflated = descriptor.size
+    if (descriptor.media_type == PULL_GZIP) {
+        let hex = Vec.filled<u8>(65, 0)
+        let size = ImageRegistryNative.gzip_digest(data, mut hex.items.slice_mut(0, 65))
+        if (size <= 0) {
+            return .Err("invalid or oversized OCI gzip layer")
+        }
+        let uncompressed_hex = std.text.from_utf8_slice(hex.items.slice_mut(0, 64)) catch {
+            _ => return .Err("invalid OCI gzip digest")
+        }
+        diff_id = "sha256:$uncompressed_hex"
+        inflated = size.to_u64()
+    }
+    if (diff_id != layer.diff_id) {
+        return .Err("OCI layer uncompressed DiffID mismatch")
+    }
+    if (!hit && ImageRegistryNative.cache_store(cache, data) != 0) {
+        return .Err("verified OCI layer could not be published into cache")
+    }
+    .Ok((hit, inflated))
+}
+
+priv fn pull_layout(registry: str, selector: str, token: str, cache: i32, output: str,
+    reference: str, digest_directory: bool) -> Result<OciPullResult, str>
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let first = match (pull_manifest(registry, selector, token)) {
+        .Ok(value) => value,
+        .Err(message) => return .Err(message),
+    }
+    let top = pull_json_document(first.body.view_of()) catch { _ => return .Err("invalid registry index JSON") }
+    let root = if (top is .Some(node)) { node } else { return .Err("ambiguous registry index JSON") }
+    let schema = root.u64_or("schemaVersion", 0) catch { _ => 0 }
+    let media = root.str_or("mediaType", "") catch { _ => "" }
+    if (schema != 2) {
+        return .Err("unsupported registry schema version")
+    }
+    let fetched = if (media == PULL_INDEX) {
+        let platform = pull_platform(root) catch { _ => return .Err("invalid OCI index descriptors") }
+        if (platform is .Some(selected)) {
+            if (!pull_hex_digest(selected.digest) || selected.size > 8192 || selected.media_type != PULL_MANIFEST) {
+                return .Err("unsupported linux/arm64 OCI manifest descriptor")
+            }
+            match (pull_manifest(registry, selected.digest, token)) {
+                .Ok(blob) => {
+                    if (blob.body.len() != selected.size) {
+                        return .Err("selected OCI manifest size mismatch")
+                    }
+                    blob
+                }
+                .Err(message) => return .Err(message),
+            }
+        } else {
+            return .Err("OCI index has no unique linux/arm64 v8 image")
+        }
+    } else if (media == PULL_MANIFEST && first.body.len() <= 8192) {
+        let body = std.bytes.Bytes.with_capacity(first.body.len())
+        body.push_bytes(first.body.view_of())
+        PullBlob { body: body, digest: first.digest.clone() }
+    } else {
+        return .Err("unsupported registry manifest media type or size")
+    }
+    let document = pull_json_document(fetched.body.view_of()) catch { _ => return .Err("invalid OCI manifest JSON") }
+    let manifest = if (document is .Some(node)) { node } else { return .Err("ambiguous OCI manifest JSON") }
+    let manifest_schema = manifest.u64_or("schemaVersion", 0) catch { _ => 0 }
+    let manifest_type = manifest.str_or("mediaType", "") catch { _ => "" }
+    if (manifest_schema != 2 || manifest_type != PULL_MANIFEST) {
+        return .Err("selected object is not an OCI image manifest")
+    }
+
+    let config_node = manifest.field("config") catch { _ => return .Err("missing OCI config descriptor") }
+    let descriptor = pull_descriptor(config_node) catch { _ => return .Err("invalid OCI config descriptor") }
+    let config_blob = match (pull_read_config(registry, token, descriptor)) {
+        .Ok(value) => value,
+        .Err(message) => return .Err(message),
+    }
+    let config_doc = pull_json_document(config_blob.view_of()) catch { _ => return .Err("invalid OCI config JSON") }
+    let config = if (config_doc is .Some(node)) { node } else { return .Err("ambiguous OCI config JSON") }
+    let checked = pull_layer_list(manifest, config) catch { _ => return .Err("invalid OCI layer metadata") }
+    let layers = match (checked) {
+        .Ok(value) => value,
+        .Err(message) => return .Err(message),
+    }
+    let data = Vec.filled<u8>(8388608, 0)
+    let keys = std.bytes.Bytes.with_capacity(layers.len() * 64)
+    let hits: u64 = 0
+    let expanded: u64 = 0
+    for i in 0..layers.len() {
+        let layer = layers.items[i]
+        let size = layer.descriptor.size
+        match (pull_layer_bytes(registry, token, cache, layer, mut data.items.slice_mut(0, size))) {
+            .Ok((hit, inflated)) => {
+                if (hit) {
+                    hits = hits + 1
+                }
+                expanded = expanded + inflated
+                if (expanded > 134217728) {
+                    return .Err("OCI expanded layers exceed aggregate limit")
+                }
+            }
+            .Err(message) => return .Err(message),
+        }
+        keys.push_str(layer.descriptor.digest[7..71])
+    }
+
+    let digest = fetched.digest
+    let path = output.clone()
+    if (digest_directory) {
+        let hex = digest[7..71]
+        path = "$output/$hex"
+    }
+    let alias = json_escape(reference)
+    let size = fetched.body.len()
+    let index = std.bytes.of_str("{\"schemaVersion\":2,\"mediaType\":\"$PULL_INDEX\",\"manifests\":[{\"mediaType\":\"$PULL_MANIFEST\",\"digest\":\"$digest\",\"size\":$size,\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\"},\"annotations\":{\"org.opencontainers.image.ref.name\":\"$alias\"}}]}")
+    let dest = std.ffi.CStr.from_str(path) catch { _ => return .Err("invalid pull layout output path") }
+    let rc = ImageRegistryNative.publish(dest, cache, keys.view_of(), config_blob.view_of(),
+        fetched.body.view_of(), index.view_of())
+    if (rc != 0) {
+        return .Err("verified OCI layout publication failed (errno $rc)")
+    }
+    .Ok(OciPullResult { registry_digest: first.digest.clone(), manifest_digest: digest.clone(),
+        layout: path, layer_cache_hits: hits })
+}
+
+/// Anonymous Docker Hub OCI pull. Cache and output parent must be private, on the same filesystem.
+/// In digest-directory mode the final layout is output/<selected manifest digest hex>.
+pub fn pull_dockerhub_oci(repository: str, selector: str, output: str, reference: str,
+    cache_path: str, digest_directory: bool) -> Result<OciPullResult, str>
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
+    if (!pull_repo_name(repository) || (!pull_tag(selector) && !pull_hex_digest(selector)) ||
+        reference.len() == 0 || reference.len() > 128 || output.len() == 0) {
+        return .Err("invalid Docker Hub repository, selector, reference or output")
+    }
+    let path = std.ffi.CStr.from_str(cache_path) catch { _ => return .Err("invalid OCI cache path") }
+    let cache = ImageRegistryNative.cache(path)
+    if (cache < 0) {
+        return .Err("cannot open private OCI cache directory (errno $cache)")
+    }
+    let result: Result<OciPullResult, str> = match (pull_token(repository)) {
+        .Ok(token) => pull_layout("https://registry-1.docker.io/v2/$repository", selector, token, cache,
+            output, reference, digest_directory),
+        .Err(message) => .Err(message),
+    }
+    let _ = ImageNative.close(cache)
+    result
+}

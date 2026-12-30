@@ -1942,7 +1942,7 @@ static void *ba_boot_watch(void *opaque) {
 
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
-int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ram_mb,
+int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
                     const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap, uint64_t udp_port,
                     const char *backend_path, uint64_t tcp_ports) {
     if (serial_cap == 0) serial = NULL;
@@ -2007,30 +2007,14 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
     memcpy((uint8_t *)hva + dtb_off, dtb, dlen);
     fclose(kf);
 
-    if (initrd_path && initrd_path[0] != '\0') {
-        FILE *rf = fopen(initrd_path, "rb");
-        if (!rf) {
-            (void)munmap(hva, ram_sz);
-            (void)hv_vm_destroy();
-            return -81;
-        }
-        fseek(rf, 0, SEEK_END);
-        long rlen_l = ftell(rf);
-        fseek(rf, 0, SEEK_SET);
-        const size_t initrd_off = 0x04000000u; // 64 MiB offset inside guest RAM
-        if (rlen_l <= 0 || klen > initrd_off - kern_off || initrd_off >= dtb_off || (size_t)rlen_l > (dtb_off - initrd_off)) {
-            fclose(rf);
+    if (initrd_len != 0) {
+        const size_t initrd_off = 0x04000000u;
+        if (klen > initrd_off - kern_off || initrd_off >= dtb_off || initrd_len > dtb_off - initrd_off) {
             (void)munmap(hva, ram_sz);
             (void)hv_vm_destroy();
             return -82;
         }
-        if (fread((uint8_t *)hva + initrd_off, 1, (size_t)rlen_l, rf) != (size_t)rlen_l) {
-            fclose(rf);
-            (void)munmap(hva, ram_sz);
-            (void)hv_vm_destroy();
-            return -83;
-        }
-        fclose(rf);
+        memcpy((uint8_t *)hva + initrd_off, initrd, initrd_len);
     }
 
     // Verify ARM64 Image magic at offset 0x38
@@ -2347,10 +2331,10 @@ cleanup:
         if (net.fd >= 0) close(net.fd);
         fprintf(stderr, "GUEST_NET tx=%u rx=%u drops=%u\n", net.tx, net.rx, net.drops);
     }
-    (void)hv_vcpu_destroy(vcpu);
-    (void)hv_vm_unmap(ram_base, ram_sz);
-    (void)munmap(hva, ram_sz);
-    (void)hv_vm_destroy();
+    if (hv_vcpu_destroy(vcpu) != HV_SUCCESS) result = -15;
+    if (hv_vm_unmap(ram_base, ram_sz) != HV_SUCCESS) result = -15;
+    if (hv_vm_destroy() != HV_SUCCESS) result = -15;
+    if (munmap(hva, ram_sz) != 0) result = -15;
     if (report_fixture) {
         fprintf(stderr, "BALLOON_PHASE SHUTDOWN footprint=%llu\n",
                 (unsigned long long)ba_boot_report_footprint());
@@ -2824,3 +2808,28 @@ int32_t ba_kqueue_uds_serve(const char *sock_path, uint64_t *out_reqs) {
     (void)unlink(sock_path);
     return 0;
 }
+
+// Hold a peer-checked socket across the attach-before-start request.
+int32_t ba_runtime_hold(int32_t fd) {
+    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (copy < 0) return -1;
+    int yes = 1;
+    if (setsockopt(copy, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) != 0) {
+        close(copy);
+        return -1;
+    }
+    return copy;
+}
+
+int32_t ba_runtime_send(int32_t fd, const uint8_t *data, uint64_t size) {
+    while (size != 0) {
+        ssize_t n = send(fd, data, size, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        size -= (uint64_t)n;
+        data += n;
+    }
+    return 0;
+}
+
+int32_t ba_runtime_close(int32_t fd) { return close(fd); }
