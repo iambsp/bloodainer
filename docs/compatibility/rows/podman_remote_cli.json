@@ -1,984 +1,1434 @@
 {
   "row_set": "podman_remote_cli",
-  "count": 163,
+  "count": 204,
   "rows": [
     {
       "id": "podman",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 14,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman artifact",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman artifact add",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman artifact extract",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman artifact inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman artifact ls",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman artifact pull",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman artifact push",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman artifact rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman attach",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman build",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 112,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman commit",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 10,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman compose",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman container",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container attach",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container checkpoint",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 13,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container clone",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 19,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container commit",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 10,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container cp",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container create",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 140,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container diff",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container exec",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 11,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container exists",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container export",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container init",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container kill",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container list",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 14,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container logs",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 7,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container pause",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container port",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container prune",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container ps",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 14,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman container rename",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container restart",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container restore",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 15,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 8,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container run",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 143,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container start",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container stats",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container stop",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman container top",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container unpause",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container update",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 37,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman container wait",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman cp",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman create",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 140,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman diff",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman events",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman exec",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 11,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman export",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman farm",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman farm build",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 109,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman farm create",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman farm list",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman farm remove",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman farm update",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman generate",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman generate kube",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman generate spec",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman generate systemd",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 17,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman history",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman image",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image build",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 112,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image diff",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman image exists",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image history",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image import",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image list",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 9,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image load",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image prune",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image pull",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 13,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image push",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 13,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image save",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image scp",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image search",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 9,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman image tag",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman image tree",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman image untag",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman images",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 9,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman import",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman info",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman init",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman kill",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman kube",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman kube apply",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman kube down",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman kube generate",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman kube play",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 24,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman load",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman login",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 10,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman logout",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman logs",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 7,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman machine",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine cp",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine info",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine init",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 18,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine list",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman machine os",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine os apply",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine os upgrade",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine reset",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine restart",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine set",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 7,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine ssh",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman machine start",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman machine stop",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman manifest",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman manifest add",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 17,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman manifest annotate",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 9,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman manifest create",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman manifest exists",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman manifest inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman manifest push",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 15,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman manifest remove",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman manifest rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman network",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman network connect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman network create",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 14,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman network disconnect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman network exists",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman network inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman network ls",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman network prune",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman network rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman network update",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pause",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman pod",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod clone",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 37,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod create",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 55,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman pod exists",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod kill",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod logs",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 8,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod pause",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod prune",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod ps",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 10,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod restart",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod start",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod stats",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod stop",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman pod top",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pod unpause",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman port",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman ps",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 14,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman pull",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 13,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman push",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 13,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman quadlet",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman quadlet install",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman quadlet list",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman quadlet print",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman quadlet rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman rename",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman restart",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 8,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman rmi",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman run",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 143,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman save",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman search",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 9,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman secret",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman secret create",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman secret exists",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman secret inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman secret ls",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman secret rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman start",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 5,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman stats",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman stop",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman system",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman system check",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman system connection",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman system connection add",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 7,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman system connection default",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman system connection list",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman system connection remove",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman system connection rename",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman system df",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman system events",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman system info",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman system prune",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman tag",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman top",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman unpause",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman untag",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman update",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 37,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman version",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman volume",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman volume create",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 6,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman volume exists",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman volume export",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 1,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman volume import",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman volume inspect",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 2,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman volume ls",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman volume prune",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman volume reload",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
+    },
+    {
+      "id": "podman volume rename",
+      "kind": "cli_command_no_options",
+      "status": "unverified",
+      "option_count": 0,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman volume rm",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 3,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     },
     {
       "id": "podman wait",
       "kind": "cli_command_remote",
       "status": "unverified",
-      "evidence": "podman-remote v6.2.1 --help"
+      "option_count": 4,
+      "evidence": "podman-remote v6.2.1 full visited tree"
     }
   ]
 }
