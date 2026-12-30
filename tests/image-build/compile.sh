@@ -14,7 +14,7 @@ scratch=$(mktemp -d "${TMPDIR:-/tmp}/ba-image-compiler.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 mkdir "$scratch/native"
 cp "$root"/image_*.blood "$root/json_util.blood" "$scratch/"
-cp "$root/native/ba_image.c" "$scratch/native/"
+cp "$root"/native/ba_image*.c "$scratch/native/"
 cp "$root/tests/image-build/"*.blood "$scratch/"
 cd "$scratch"
 "$blood" check --all-errors
