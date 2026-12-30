@@ -10,6 +10,8 @@ Package {
             "ba_image_hash",
             "ba_image_publish",
             "ba_api_head",
+            "ba_api_lock",
+            "ba_api_remove_stale_socket",
             "ba_api_prepare",
             "ba_api_private_dir",
             "ba_image_get",
