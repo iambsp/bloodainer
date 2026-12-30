@@ -1,0 +1,52 @@
+namespace bloodainer
+
+priv fn image_tar_octal(mut header: [u8], start: u64, width: u64, value: u64) {
+    let digits = value
+    for i in 1..width {
+        header[start + width - i - 1] = 48 + (digits % 8).to_u8()
+        digits = digits / 8
+    }
+}
+
+priv fn image_tar_entry(mut tar: std.bytes.Bytes, name: str, data: [u8], mode: u64, kind: u8) {
+    let header = Vec.filled<u8>(512, 0)
+    for i in 0..name.len() {
+        header.items[i] = name.byte(i)
+    }
+    image_tar_octal(mut header.items.slice_mut(0, 512), 100, 8, mode)
+    image_tar_octal(mut header.items.slice_mut(0, 512), 108, 8, 0)
+    image_tar_octal(mut header.items.slice_mut(0, 512), 116, 8, 0)
+    image_tar_octal(mut header.items.slice_mut(0, 512), 124, 12, data.len())
+    image_tar_octal(mut header.items.slice_mut(0, 512), 136, 12, 0)
+    for i in 148..156 {
+        header.items[i] = 32
+    }
+    header.items[156] = kind
+    let magic = "ustar"
+    for i in 0..magic.len() {
+        header.items[257 + i] = magic.byte(i)
+    }
+    header.items[263] = 48
+    header.items[264] = 48
+    let checksum: u64 = 0
+    for i in 0..512 {
+        checksum = checksum + header.items[i].to_u64()
+    }
+    image_tar_octal(mut header.items.slice_mut(0, 512), 148, 7, checksum)
+    tar.push_bytes(header.items.slice_mut(0, 512))
+    tar.push_bytes(data)
+    let padding = (512 - data.len() % 512) % 512
+    for _ in 0..padding {
+        tar.push_byte(0)
+    }
+}
+
+test "image SHA-256 is a known CommonCrypto digest" {
+    provide { ImageNative, std.mem.Arena } {
+        let bytes = std.bytes.of_str("abc")
+        match (image_digest(bytes.view_of())) {
+            .Ok(digest) => assert(digest == "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            .Err(_) => assert(false),
+        }
+    }
+}
