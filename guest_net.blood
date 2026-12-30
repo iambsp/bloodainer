@@ -24,7 +24,7 @@ pub fn guest_net_classify(frame: [u8], allowed_port: u64, tcp_port: u64, publish
     if (protocol == 0x0806 && frame.len() >= 42 &&
         net_word(frame, 14) == 1 && net_word(frame, 16) == 0x0800 &&
         net_word(frame, 18) == 0x0604 &&
-        (net_word(frame, 20) == 1 || (tcp_port > 0 && net_word(frame, 20) == 2)) &&
+        (net_word(frame, 20) == 1 || (published_port > 0 && net_word(frame, 20) == 2)) &&
         net_word(frame, 22) == 0x0242 && net_word(frame, 24) == 0xba00 &&
         net_word(frame, 26) == 2 && net_guest_address(frame, 28) &&
         net_gateway_address(frame, 38)) {
@@ -39,15 +39,15 @@ pub fn guest_net_classify(frame: [u8], allowed_port: u64, tcp_port: u64, publish
         net_word(frame, 2) == 0xba00 && net_word(frame, 4) == 1
     let backend_mac = net_word(frame, 0) == 0x5255 &&
         net_word(frame, 2) == 0x0a00 && net_word(frame, 4) == 0x0202
-    if (!original_mac && (tcp_port == 0 || !backend_mac)) { return 0 }
+    if (!original_mac && (published_port == 0 || !backend_mac)) { return 0 }
     let ip_len = net_word(frame, 16)
     if (ip_len + 14 > frame.len() || net_word(frame, 34) == 0) { return 0 }
     let dest = net_word(frame, 36)
-    if (frame[23] == 6 && tcp_port > 0 && ip_len >= 40) {
+    if (frame[23] == 6 && published_port > 0 && ip_len >= 40) {
         let offset = (frame[46].to_u64() >> 4) * 4
         if (offset < 20 || offset + 20 > ip_len) { return 0 }
         let initial_syn = (frame[47] & 0x12) == 2
-        if (dest == tcp_port || (!initial_syn && net_word(frame, 34) == published_port)) {
+        if ((tcp_port > 0 && dest == tcp_port) || (!initial_syn && net_word(frame, 34) == published_port)) {
             return 3
         }
     }

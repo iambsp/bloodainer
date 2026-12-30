@@ -40,6 +40,9 @@ def main():
         bb.chmod(0o755)
         (root / "dev").mkdir()
         (root / "dev/null").touch()
+        for name in ("a", "b", "dns", "udp"):
+            (root / name).touch()
+            (root / name).chmod(0o666)
         service = root / "bin/service"
         service.write_text(
             "#!/bin/busybox sh\n"

@@ -2110,6 +2110,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
         backend = open_backend(net.published_port, &host_port, &net.backend_fd);
         if (!backend) goto cleanup;
         fprintf(stderr, "GUEST_NET_LISTEN address=127.0.0.1 port=%u\n", host_port);
+        fflush(stderr);
         result = -12;
     }
     bool network_enabled = net.fd >= 0 || net.backend_fd >= 0;
