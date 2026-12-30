@@ -32,7 +32,7 @@ python3 "$tool_dir/build-arm64-elf.py" "$tool_dir/../guest/launch.S" "$stage/bin
 cp "$tool_dir/../guest/run-init.sh" "$stage/init"
 chmod 0755 "$stage/init"
 if [[ "$base_only" == 0 ]]; then
-  cp -RP "$rootfs/." "$stage/rootfs/"
+  cp -pRP "$rootfs/." "$stage/rootfs/"
   chmod 0755 "$stage/rootfs"
   python3 - "$stage/argv" "$@" <<'PY'
 import pathlib
