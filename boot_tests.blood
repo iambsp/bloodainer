@@ -1,0 +1,46 @@
+namespace bloodainer
+
+test "parse_arm64_image_header accepts valid Image and rejects bad magic or big-endian" {
+    let img = std.bytes.Bytes.with_capacity(64)
+    for _ in 0..64 {
+        img.push_byte(0)
+    }
+    // Offset 0x38 = ARM64 magic 0x644D5241 ("ARM\x64")
+    let iv = img.slice_mut(0x38, 0x3C)
+    iv[0] = 0x41; iv[1] = 0x52; iv[2] = 0x4D; iv[3] = 0x64
+    // Offset 0x10 = image_size = 16 MiB (0x01000000)
+    let sv = img.slice_mut(0x10, 0x14)
+    sv[0] = 0x00; sv[1] = 0x00; sv[2] = 0x00; sv[3] = 0x01
+
+    let parsed = parse_arm64_image_header(img.view_of(), 0x80000000, 0x40000000)
+    let .Ok(hdr) = parsed else {
+        assert(false)
+        return
+    }
+    assert(hdr.magic == ARM64_IMAGE_MAGIC)
+    assert(hdr.image_size == 0x01000000)
+    assert(hdr.load_gpa == 0x80200000)
+    assert(!hdr.is_big_endian)
+
+    // Corrupt magic must fail
+    let bad = img.slice_mut(0x38, 0x39)
+    bad[0] = 0x00
+    assert(parse_arm64_image_header(img.view_of(), 0x80000000, 0x40000000).is_err())
+}
+
+test "coalesce_reclaim_runs aligns inward to 16 KiB and merges contiguous runs" {
+    let exts = Vec.new<ReclaimRun>()
+    // Unaligned leading 4 KiB page should be trimmed inward (never touching live neighbor)
+    exts.push(ReclaimRun { gpa: 0x80001000, len: 0x7000 }) // trims to 0x80004000..0x80008000
+    // Adjacent run should merge into a single RemapZero call!
+    exts.push(ReclaimRun { gpa: 0x80008000, len: 0x8000 }) // 0x80008000..0x80010000
+    // Too-small sub-page run must be skipped completely
+    exts.push(ReclaimRun { gpa: 0x80021000, len: 0x1000 })
+
+    let merged = coalesce_reclaim_runs(exts.view_of(), 16384)
+    assert(merged.len() == 1)
+    assert(merged[0].gpa == 0x80004000)
+    assert(merged[0].len == 0xC000)
+    assert(balloon_reporting_enabled(bloodainer_balloon_features()))
+    assert(!balloon_reporting_enabled(VIRTIO_BALLOON_F_MUST_TELL_HOST))
+}

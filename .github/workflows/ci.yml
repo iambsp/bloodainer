@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.26
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Check, test, build, and ad-hoc sign
+        run: |
+          blood check --all-errors
+          blood test
+          blood build -o bloodainer
+          codesign --sign - --entitlements entitlements.plist --force bloodainer
+
+      - name: Verify DTB v17 & reclaim-bench
+        run: |
+          ./bloodainer dtb /tmp/bloodainer-ci.dtb
+          test -s /tmp/bloodainer-ci.dtb
+          ./bloodainer reclaim-bench 64
+          ./bloodainer simulate

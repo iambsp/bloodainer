@@ -1,0 +1,90 @@
+namespace bloodainer
+
+/// Virtio v1.2 MMIO v2 register offsets (bytes from device base GPA).
+pub const VIRTIO_MMIO_MAGIC: u32 = 0x74726976 // "virt"
+pub const VIRTIO_MMIO_VERSION: u32 = 2
+
+pub const VIRTIO_REG_MAGIC: u64 = 0x000
+pub const VIRTIO_REG_VERSION: u64 = 0x004
+pub const VIRTIO_REG_DEVICE_ID: u64 = 0x008
+pub const VIRTIO_REG_VENDOR_ID: u64 = 0x00C
+pub const VIRTIO_REG_DEVICE_FEATURES: u64 = 0x010
+pub const VIRTIO_REG_DEVICE_FEATURES_SEL: u64 = 0x014
+pub const VIRTIO_REG_DRIVER_FEATURES: u64 = 0x020
+pub const VIRTIO_REG_DRIVER_FEATURES_SEL: u64 = 0x024
+pub const VIRTIO_REG_QUEUE_SEL: u64 = 0x030
+pub const VIRTIO_REG_QUEUE_NUM_MAX: u64 = 0x034
+pub const VIRTIO_REG_QUEUE_NUM: u64 = 0x038
+pub const VIRTIO_REG_QUEUE_READY: u64 = 0x044
+pub const VIRTIO_REG_QUEUE_NOTIFY: u64 = 0x050
+pub const VIRTIO_REG_INTERRUPT_STATUS: u64 = 0x060
+pub const VIRTIO_REG_INTERRUPT_ACK: u64 = 0x064
+pub const VIRTIO_REG_STATUS: u64 = 0x070
+
+/// Standard Virtio device IDs.
+pub const VIRTIO_DEV_NET: u32 = 1
+pub const VIRTIO_DEV_BLK: u32 = 2
+pub const VIRTIO_DEV_CONSOLE: u32 = 3
+pub const VIRTIO_DEV_RNG: u32 = 4
+pub const VIRTIO_DEV_BALLOON: u32 = 5
+pub const VIRTIO_DEV_VSOCK: u32 = 19
+
+/// Virtio balloon feature bits.
+pub const VIRTIO_BALLOON_F_MUST_TELL_HOST: u64 = 1
+pub const VIRTIO_BALLOON_F_STATS_VQ: u64 = 2
+pub const VIRTIO_BALLOON_F_DEFLATE_ON_OOM: u64 = 4
+pub const VIRTIO_BALLOON_F_FREE_PAGE_HINT: u64 = 8
+/// Bit 5 — free-page reporting (what Apple `Virtualization.framework` lacks!).
+pub const VIRTIO_BALLOON_F_REPORTING: u64 = 32
+/// Standard Virtio v1.2 `VIRTIO_F_VERSION_1` (bit 32).
+pub const VIRTIO_F_VERSION_1: u64 = 0x100000000
+
+/// Coalesced host-page-aligned reclaim range ready for a single `RemapZero` syscall.
+@derive(Copy, std.Eq)
+pub struct ReclaimRun {
+    pub gpa: u64
+    pub len: u64
+}
+
+/// Coalesces an already-sorted list of guest free-page `(gpa, len)` extents inward to
+/// 16 KiB Apple Silicon host-page boundaries and merges adjacent runs so `RemapZero`
+/// issues the minimum possible number of `hv_vm_unmap`/`mmap`/`hv_vm_map` calls.
+pub fn coalesce_reclaim_runs(extents: [ReclaimRun], host_page_size: u64) -> Vec<ReclaimRun> {
+    let out = Vec.new<ReclaimRun>()
+    if (host_page_size == 0) {
+        return out
+    }
+    for ext in extents {
+        let start = ((ext.gpa + host_page_size - 1) / host_page_size) * host_page_size
+        let end_raw = ext.gpa + ext.len
+        let end = (end_raw / host_page_size) * host_page_size
+        if (end <= start) {
+            continue
+        }
+        let len = end - start
+        if (out.len() > 0) {
+            let last_idx = out.len() - 1
+            let prev = out[last_idx]
+            if (prev.gpa + prev.len == start) {
+                out[last_idx] = ReclaimRun { gpa: prev.gpa, len: prev.len + len }
+                continue
+            }
+        }
+        out.push(ReclaimRun { gpa: start, len: len })
+    }
+    out
+}
+
+/// Returns the advertised feature bitmap for Bloodainer's `virtio-balloon` device.
+pub fn bloodainer_balloon_features() -> u64 {
+    VIRTIO_BALLOON_F_STATS_VQ |
+    VIRTIO_BALLOON_F_DEFLATE_ON_OOM |
+    VIRTIO_BALLOON_F_FREE_PAGE_HINT |
+    VIRTIO_BALLOON_F_REPORTING |
+    VIRTIO_F_VERSION_1
+}
+
+/// Checks whether a negotiated driver feature bitmap includes `VIRTIO_BALLOON_F_REPORTING`.
+pub fn balloon_reporting_enabled(driver_features: u64) -> bool {
+    (driver_features & VIRTIO_BALLOON_F_REPORTING) != 0
+}
