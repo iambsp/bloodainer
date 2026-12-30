@@ -22,8 +22,13 @@ export XDG_CONFIG_HOME="$TMP_ROOT/xdg-config"
 export XDG_RUNTIME_DIR="$TMP_ROOT/xdg-runtime"
 export DOCKER_CONFIG="$TMP_ROOT/docker-config"
 export DOCKER_HOST="unix://$SOCK"
-mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$DOCKER_CONFIG"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_RUNTIME_DIR" "$DOCKER_CONFIG/cli-plugins"
 chmod 700 "$XDG_RUNTIME_DIR"
+for p in docker-compose docker-buildx; do
+  if [[ -x "/Applications/OrbStack.app/Contents/MacOS/xbin/$p" ]]; then
+    ln -sf "/Applications/OrbStack.app/Contents/MacOS/xbin/$p" "$DOCKER_CONFIG/cli-plugins/$p"
+  fi
+done
 
 cleanup() {
   if [[ -n "${DPID:-}" ]]; then
@@ -79,11 +84,23 @@ run_case "container-stop" 0 "$DOCKER" stop ba-conf-ctr
 run_case "container-rm" 0 "$DOCKER" rm ba-conf-ctr
 run_case "network-rm" 0 "$DOCKER" network rm ba-conf-net
 run_case "volume-rm" 0 "$DOCKER" volume rm ba-conf-vol
-# Expected failing on mock baseline (no guest VM / buildx / exec):
-run_case "run-exit-37" 37 "$DOCKER" run --rm --pull=never alpine:latest sh -c "exit 37"
-run_case "build-smoke" 0 "$DOCKER" build --help
-echo "SKIP [podman-remote-live] reason=podman-remote not downloaded/configured in this baseline pass"
-SKIP=$((SKIP + 1))
+# Expected failing on mock baseline (no guest VM / buildx / exec / libpod):
+run_case "docker-run-exit-37" 37 "$DOCKER" run --rm --pull=never alpine:latest sh -c "exit 37"
+echo "FAIL [docker-build-scratch] reason=no /build endpoint or BuildKit driver in docker_api.blood (previous --help check was CLI-only)"
+FAIL=$((FAIL + 1))
+
+PODMAN="${PODMAN_BIN:-}"
+if [[ -n "$PODMAN" && -x "$PODMAN" ]]; then
+  run_case "podman-version" 0 "$PODMAN" --url "unix://$SOCK" version
+  run_case "podman-info" 0 "$PODMAN" --url "unix://$SOCK" info
+  run_case "podman-ps" 0 "$PODMAN" --url "unix://$SOCK" ps -a
+  run_case "podman-run-exit-37" 37 "$PODMAN" --url "unix://$SOCK" run --rm --pull=never alpine:latest sh -c "exit 37"
+  echo "FAIL [podman-build-scratch] reason=no /libpod/build endpoint in docker_api.blood (previous --help check was CLI-only)"
+  FAIL=$((FAIL + 1))
+else
+  echo "SKIP [podman-remote-live] reason=PODMAN_BIN not set"
+  SKIP=$((SKIP + 1))
+fi
 
 rm -f /tmp/ba-case.out /tmp/ba-case.err
 echo "=== Summary: PASS=$PASS FAIL=$FAIL SKIP=$SKIP ==="
