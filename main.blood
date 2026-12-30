@@ -168,7 +168,7 @@ priv fn run_vm_net_io_test() -> u8 needs { BaNative, std.sys.Stdio } {
     }
 }
 
-priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload: bool) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
+priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload: bool, report_psi: bool) -> u8 needs { BaNative, std.sys.Fs, std.sys.Stdio } {
     let initrd = if (initrd_path.len() > 0) {
         std.sys.Fs.read_regular_bounded_nofollow(initrd_path, 67108864) catch {
             _ => {
@@ -181,10 +181,10 @@ priv fn run_boot_kernel(image_path: str, ram_mb: u64, initrd_path: str, workload
         std.sys.Stdio.eprintln("missing workload initramfs")
         return 125
     }
-    boot_guest_image(image_path, ram_mb, initrd.view_of(), workload)
+    boot_guest_image(image_path, ram_mb, initrd.view_of(), workload, report_psi)
 }
 
-priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: bool) -> u8 needs { BaNative, std.sys.Stdio } {
+priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: bool, report_psi: bool) -> u8 needs { BaNative, std.sys.Stdio } {
     if (ram_mb < 128 || ram_mb > 4096) {
         std.sys.Stdio.eprintln("RAM must be between 128 and 4096 MiB")
         return 125
@@ -192,7 +192,9 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
     let ram_bytes = ram_mb * 1024 * 1024
     let initrd_start: u64 = if (initrd.len() > 0) { 0x84000000 } else { 0 }
     let initrd_end = initrd_start + initrd.len()
-    let cmdline = if (initrd.len() > 0) {
+    let cmdline = if (report_psi && initrd.len() > 0) {
+        "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init psi=1"
+    } else if (initrd.len() > 0) {
         "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init"
     } else {
         "console=ttyAMA0 earlycon=pl011,0x09000000 root=/dev/vda rw"
@@ -507,7 +509,7 @@ pub fn main() -> u8 {
                 run_vm_net_io_test()
             } else if (cmd == "boot") {
                 if (args.len() < 2) {
-                    std.sys.Stdio.eprintln("usage: bloodainer boot <arm64-Image> [ram_mb] [initramfs]")
+                    std.sys.Stdio.eprintln("usage: bloodainer boot <arm64-Image> [ram_mb] [initramfs] [report-psi]")
                     return 2
                 }
                 let mb: u64 = if (args.len() > 2) {
@@ -516,13 +518,14 @@ pub fn main() -> u8 {
                     512
                 }
                 let rd = if (args.len() > 3) { args[3] } else { "" }
-                run_boot_kernel(args[1], mb, rd, false)
+                let psi = args.len() == 5 && args[4] == "report-psi"
+                run_boot_kernel(args[1], mb, rd, false, psi)
             } else if (cmd == "guest-run") {
                 if (args.len() != 3) {
                     std.sys.Stdio.eprintln("usage: bloodainer guest-run <arm64-Image> <workload-initramfs>")
                     return 2
                 }
-                run_boot_kernel(args[1], 256, args[2], true)
+                run_boot_kernel(args[1], 256, args[2], true, false)
             } else if (cmd == "build") {
                 if (args.len() != 5) {
                     std.sys.Stdio.eprintln("usage: bloodainer build <context> <relative-recipe> <layout-out> <reference>")
@@ -553,7 +556,7 @@ pub fn main() -> u8 {
                 }
                 provide { ImageNative, std.mem.Arena } {
                     match (prepare_guest_oci(args[3], args[4], args[5..args.len()], base.view_of())) {
-                        .Ok(initrd) => boot_guest_image(args[1], 256, initrd.view_of(), true),
+                        .Ok(initrd) => boot_guest_image(args[1], 256, initrd.view_of(), true, false),
                         .Err(message) => {
                             std.sys.Stdio.eprintln(message)
                             125

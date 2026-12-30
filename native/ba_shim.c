@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <libproc.h>
 #include <mach/host_info.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
@@ -26,7 +27,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "ba_balloon_report.h"
+
 extern char **environ;
+extern uint64_t ba_report_psi_allowance(uint64_t now, uint64_t sample,
+                                       uint32_t some, uint32_t full, uint64_t *retry);
+
+static uint64_t now_ns(void);
+
+int32_t ba_pressure_init(void);
 
 #define BA_HOST_PAGE_SIZE 16384u
 #define BA_CMD_RPC 1u
@@ -1839,6 +1848,65 @@ int64_t ba_hvf_net_live_test(void) {
     fflush(stdout);
     return 1;
 }
+typedef struct {
+    uint8_t *ram;
+    uint64_t base;
+    uint64_t sample_ns, retry_ns;
+    uint32_t some_bps, full_bps;
+    char line[64];
+    size_t line_len;
+    bool overflow;
+} ba_boot_report_context;
+
+static int ba_boot_report_remap(void *context, uint64_t gpa, size_t size) {
+    ba_boot_report_context *c = context;
+    uint8_t *p = c->ram + (gpa - c->base);
+    if (hv_vm_unmap(gpa, size) != HV_SUCCESS) return -1;
+    if (mmap(p, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != p) {
+        return -1;
+    }
+    return hv_vm_map(p, gpa, size, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) == HV_SUCCESS
+        ? 0 : -1;
+}
+
+static uint64_t ba_boot_report_footprint(void);
+
+// Opt-in disposable fixture input only. Workload VMs need a dedicated agent channel.
+static void ba_boot_report_console(ba_boot_report_context *c, uint8_t byte) {
+    if (byte == '\r') return;
+    if (byte == '\n') {
+        unsigned some, full;
+        char trailing;
+        c->line[c->line_len] = '\0';
+        if (!c->overflow && sscanf(c->line, "BA_REPORT_PSI %5u %5u %c", &some, &full, &trailing) == 2 &&
+            some <= 10000 && full <= some) {
+            c->sample_ns = now_ns();
+            c->some_bps = some;
+            c->full_bps = full;
+            (void)ba_report_psi_allowance(c->sample_ns, c->sample_ns, some, full, &c->retry_ns);
+        }
+        if (!c->overflow &&
+            (strcmp(c->line, "BA_REPORT_BASELINE") == 0 ||
+             strcmp(c->line, "BA_REPORT_ACTIVE") == 0 ||
+             strcmp(c->line, "BA_REPORT_RELEASED") == 0)) {
+            fprintf(stderr, "BALLOON_PHASE %s footprint=%llu\n", c->line + 10,
+                    (unsigned long long)ba_boot_report_footprint());
+        }
+        c->line_len = 0;
+        c->overflow = false;
+    } else if (byte && c->line_len + 1 < sizeof(c->line)) {
+        c->line[c->line_len++] = (char)byte;
+    } else {
+        c->overflow = true;
+    }
+}
+
+static uint64_t ba_boot_report_footprint(void) {
+    struct rusage_info_v2 usage = {0};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V2, (rusage_info_t *)&usage) != 0) return 0;
+    return usage.ri_phys_footprint;
+}
+
 struct ba_boot_watchdog {
     hv_vcpu_t vcpu;
     atomic_bool done;
@@ -1864,6 +1932,13 @@ static void *ba_boot_watch(void *opaque) {
 int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
                     const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap) {
     if (serial_cap == 0) serial = NULL;
+    const char *fixture = getenv("BLOODAINER_REPORT_FIXTURE");
+    const bool report_fixture = !serial && fixture && strcmp(fixture, "1") == 0 &&
+                                ba_pressure_init() == 0;
+    if (report_fixture) {
+        fprintf(stderr, "BALLOON_PHASE HOST_BASELINE footprint=%llu\n",
+                (unsigned long long)ba_boot_report_footprint());
+    }
     const uint64_t ram_base = 0x80000000ull;
     const uint64_t pl011_gpa = 0x09000000ull;
     const uint64_t virtio_gpa = 0x0A000000ull;
@@ -1956,7 +2031,8 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
     ba_virtio_dev_t vdevs[4];
     memset(vdevs, 0, sizeof(vdevs));
     vdevs[0].base_gpa = 0x0A000000ull; vdevs[0].device_id = 5u;  // balloon
-    vdevs[0].device_features = (1ull << 1) | (1ull << 2) | (1ull << 3) | (1ull << 5) | (1ull << 32);
+    ba_balloon_report balloon = {0};
+    ba_boot_report_context report = {.ram = hva, .base = ram_base};
     vdevs[1].base_gpa = 0x0A001000ull; vdevs[1].device_id = 2u;  // blk
     vdevs[1].device_features = (1ull << 13) | (1ull << 32);      // DISCARD | VERSION_1
     vdevs[2].base_gpa = 0x0A002000ull; vdevs[2].device_id = 19u; // vsock
@@ -1985,8 +2061,8 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
     }
 
     // No implicit host disk or network on a workload VM.
-    if (serial) {
-        for (size_t i = 0; i < 4; i++) vdevs[i].device_id = 0;
+    if (serial || report_fixture) {
+        for (size_t i = serial ? 0 : 1; i < 4; i++) vdevs[i].device_id = 0;
     }
     int64_t exits = 0;
     uint64_t serial_len = 0;
@@ -2066,6 +2142,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                         serial[serial_len++] = (uint8_t)val;
                     } else {
                         fputc((int)(val & 0xFFu), stdout);
+                        if (report_fixture) ba_boot_report_console(&report, (uint8_t)val);
                         fflush(stdout);
                     }
                 } else if (wnr && off == 0x038) {
@@ -2098,30 +2175,51 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                 if (wnr) {
                     uint64_t val = 0;
                     if (srt < 31) (void)hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val);
-                    ba_virtio_write(&vdevs[slot], off, (uint32_t)(val & 0xFFFFFFFFu));
-                    // Balloon slot 0 live RemapZero on QUEUE_NOTIFY
-                    if (slot == 0 && off == 0x050 &&
-                        vdevs[0].desc_addr >= ram_base &&
-                        vdevs[0].desc_addr + 16 <= ram_base + ram_sz) {
-                        struct { uint64_t addr; uint32_t len; uint16_t flags; uint16_t next; } gd;
-                        memcpy(&gd, (uint8_t *)hva + (vdevs[0].desc_addr - ram_base), sizeof(gd));
-                        if (gd.addr >= ram_base && gd.len >= BA_HOST_PAGE_SIZE &&
-                            gd.len <= (ram_base + ram_sz - gd.addr) &&
-                            (gd.addr % BA_HOST_PAGE_SIZE) == 0 &&
-                            (gd.len % BA_HOST_PAGE_SIZE) == 0) {
-                            void *p = (uint8_t *)hva + (gd.addr - ram_base);
-                            if (hv_vm_unmap(gd.addr, gd.len) == HV_SUCCESS &&
-                                mmap(p, gd.len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != MAP_FAILED &&
-                                hv_vm_map(p, gd.addr, gd.len, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) == HV_SUCCESS) {
-                                vdevs[0].reclaimed_bytes += gd.len;
-                                vdevs[0].interrupt_status |= 1u;
-                                (void)hv_gic_set_spi(48u, true);
-                                (void)hv_gic_set_spi(48u, false);
+                    if (slot == 0 && !serial) {
+                        ba_balloon_write(&balloon, off, (uint32_t)val);
+                        if (off == 0x050) {
+                            if (report_fixture && !balloon.reports && (val == 2 || val == 4)) {
+                                fprintf(stderr, "BALLOON_NEGOTIATED features=0x%llx queue=%u size=%u\n",
+                                        (unsigned long long)balloon.features, (unsigned)val,
+                                        balloon.queues[val].count);
+                            }
+                            // The sole vCPU is out of hv_vcpu_run. Decline reclaim if
+                            // any other device might own DMA buffers.
+                            const bool isolated = !vdevs[1].status &&
+                                                  !vdevs[2].status && !vdevs[3].status;
+                            const uint64_t now = now_ns();
+                            const uint64_t allowance = report_fixture && isolated &&
+                                atomic_load_explicit(&g_pressure_level, memory_order_acquire) != 2
+                                ? ba_report_psi_allowance(now, report.sample_ns, report.some_bps,
+                                                          report.full_bps, &report.retry_ns) : 0;
+                            const uint64_t before = allowance ? ba_boot_report_footprint() : 0;
+                            const uint64_t counted = balloon.bytes;
+                            if (ba_balloon_notify(&balloon, (uint32_t)val, hva, ram_base, ram_sz,
+                                                  now, allowance, ba_boot_report_remap, &report) < 0) {
+                                fprintf(stderr, "balloon reporting failed; terminating boot\n");
+                                result = -16;
+                                break;
+                            }
+                            if (balloon.bytes != counted) {
+                                const uint64_t after = ba_boot_report_footprint();
+                                fprintf(stderr, "BALLOON_REPORT remapped=%llu footprint_before=%llu footprint_after=%llu\n",
+                                        (unsigned long long)(balloon.bytes - counted),
+                                        (unsigned long long)before, (unsigned long long)after);
+                            }
+                            if (balloon.interrupt && (hv_gic_set_spi(48, true) != HV_SUCCESS ||
+                                                      hv_gic_set_spi(48, false) != HV_SUCCESS)) {
+                                fprintf(stderr, "balloon interrupt failed; terminating boot\n");
+                                result = -16;
+                                break;
                             }
                         }
+                    } else {
+                        ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
                     }
                 } else if (srt < 31) {
-                    (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), ba_virtio_read(&vdevs[slot], off));
+                    const uint32_t rval = slot == 0 && !serial ? ba_balloon_read(&balloon, off)
+                                                               : ba_virtio_read(&vdevs[slot], off);
+                    (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
             } else if (ipa >= 0x080A0000ull && ipa < 0x080A0000ull + 0x00F60000ull) {
                 // HVF hardware GICv3 leaves GICR_PIDR2 (0xFFE8) / unimplemented GICR slots to VMM
@@ -2158,6 +2256,10 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
         }
     }
 
+    if (report_fixture) {
+        fprintf(stderr, "BALLOON_TOTAL reports=%llu remapped=%llu\n",
+                (unsigned long long)balloon.reports, (unsigned long long)balloon.bytes);
+    }
     atomic_store(&watchdog.done, true);
     (void)pthread_join(watchdog_thread, NULL);
 cleanup:
@@ -2165,6 +2267,10 @@ cleanup:
     if (hv_vm_unmap(ram_base, ram_sz) != HV_SUCCESS) result = -15;
     if (hv_vm_destroy() != HV_SUCCESS) result = -15;
     if (munmap(hva, ram_sz) != 0) result = -15;
+    if (report_fixture) {
+        fprintf(stderr, "BALLOON_PHASE SHUTDOWN footprint=%llu\n",
+                (unsigned long long)ba_boot_report_footprint());
+    }
     return result;
 }
 
