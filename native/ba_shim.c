@@ -1611,23 +1611,63 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
     (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, ram_base + dtb_off);
 
     int64_t exits = 0;
-    for (int i = 0; i < 100000; i++) {
-        if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info) break;
+    for (int i = 0; i < 2000000; i++) {
+        if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info) {
+            fprintf(stderr, "ba_hvf_boot_kernel: hv_vcpu_run failed at exit %lld\n", (long long)exits);
+            break;
+        }
         exits++;
-        if (exit_info->reason != HV_EXIT_REASON_EXCEPTION) break;
+        if (exit_info->reason == HV_EXIT_REASON_VTIMER_ACTIVATED) {
+            (void)hv_vcpu_set_vtimer_mask(vcpu, true);
+            continue;
+        }
+        if (exit_info->reason == HV_EXIT_REASON_CANCELED) {
+            continue;
+        }
+        if (exit_info->reason != HV_EXIT_REASON_EXCEPTION) {
+            fprintf(stderr, "ba_hvf_boot_kernel: exit reason=%u at exit %lld\n",
+                    (unsigned)exit_info->reason, (long long)exits);
+            break;
+        }
         uint64_t syn = exit_info->exception.syndrome;
         uint64_t ec = (syn >> 26) & 0x3Full;
         if (ec == 0x16ull) {
             uint64_t fn = 0;
             (void)hv_vcpu_get_reg(vcpu, HV_REG_X0, &fn);
-            if (fn == 0x84000008ull || fn == 0x84000009ull || fn == 0) break; // PSCI SYSTEM_OFF/RESET or halt
-            (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, (uint64_t)-1);
+            if (fn == 0x84000000ull) { // PSCI_VERSION
+                (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, 0x00010000ull); // PSCI 1.0
+            } else if (fn == 0x80000000ull) { // SMCCC_VERSION
+                (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, 0x00010001ull); // SMCCC 1.1
+            } else if (fn == 0x8400000Aull) { // PSCI_FEATURES
+                uint64_t qfn = 0;
+                (void)hv_vcpu_get_reg(vcpu, HV_REG_X1, &qfn);
+                uint64_t ret = (qfn == 0x84000000ull || qfn == 0x84000008ull ||
+                                qfn == 0x84000009ull || qfn == 0x8400000Aull)
+                    ? 0ull : (uint64_t)-1;
+                (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, ret);
+            } else if (fn == 0x84000008ull) { // PSCI_SYSTEM_OFF
+                fprintf(stdout, "\n[bloodainer] PSCI SYSTEM_OFF after %lld VM exits\n", (long long)exits);
+                fflush(stdout);
+                break;
+            } else if (fn == 0x84000009ull) { // PSCI_SYSTEM_RESET
+                fprintf(stdout, "\n[bloodainer] PSCI SYSTEM_RESET after %lld VM exits\n", (long long)exits);
+                fflush(stdout);
+                break;
+            } else if (fn == 0) {
+                break;
+            } else {
+                (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, (uint64_t)-1);
+            }
         } else if (ec == 0x24ull) {
             uint64_t ipa = exit_info->exception.physical_address;
             uint64_t isv = (syn >> 24) & 1ull;
             uint64_t srt = (syn >> 16) & 0x1Full;
             uint64_t wnr = (syn >> 6) & 1ull;
-            if (!isv) break;
+            if (!isv) {
+                fprintf(stderr, "ba_hvf_boot_kernel: data abort isv=0 ipa=0x%llx syn=0x%llx at exit %lld\n",
+                        (unsigned long long)ipa, (unsigned long long)syn, (long long)exits);
+                break;
+            }
             if (ipa >= pl011_gpa && ipa < pl011_gpa + 0x1000ull) {
                 uint64_t off = ipa - pl011_gpa;
                 if (wnr && off == 0) {
@@ -1636,7 +1676,19 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
                     fputc((int)(val & 0xFFu), stdout);
                     fflush(stdout);
                 } else if (!wnr && srt < 31) {
-                    uint64_t rval = (off == 0x18) ? 0x80ull : 0ull;
+                    uint64_t rval = 0ull;
+                    switch (off) {
+                        case 0x018: rval = 0x90ull; break; // UARTFR: TXFE | RXFE
+                        case 0xFE0: rval = 0x11ull; break; // PeriphID0
+                        case 0xFE4: rval = 0x10ull; break; // PeriphID1
+                        case 0xFE8: rval = 0x34ull; break; // PeriphID2 (rev 3, ARM)
+                        case 0xFEC: rval = 0x00ull; break; // PeriphID3
+                        case 0xFF0: rval = 0x0Dull; break; // CellID0
+                        case 0xFF4: rval = 0xF0ull; break; // CellID1
+                        case 0xFF8: rval = 0x05ull; break; // CellID2
+                        case 0xFFC: rval = 0xB1ull; break; // CellID3
+                        default:    rval = 0ull;    break;
+                    }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
             } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x4000ull) {
@@ -1677,13 +1729,37 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
                 } else if (srt < 31) {
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), ba_virtio_read(&vdevs[slot], off));
                 }
+            } else if (ipa >= 0x080A0000ull && ipa < 0x080A0000ull + 0x00F60000ull) {
+                // HVF hardware GICv3 leaves GICR_PIDR2 (0xFFE8) / unimplemented GICR slots to VMM
+                uint64_t off = (ipa - 0x080A0000ull) & 0xFFFFull;
+                if (!wnr && srt < 31) {
+                    uint64_t rval = 0ull;
+                    if (off == 0xFFE8ull) rval = 0x30ull;      // GICR_PIDR2: GICv3 arch rev 3
+                    else if (off == 0x0008ull) rval = 0x10ull; // GICR_TYPER: LAST
+                    (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
+                }
             } else {
+                fprintf(stderr, "ba_hvf_boot_kernel: unmapped MMIO ipa=0x%llx wnr=%llu at exit %lld\n",
+                        (unsigned long long)ipa, (unsigned long long)wnr, (long long)exits);
                 break;
             }
             uint64_t pc = 0;
             if (hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc) != HV_SUCCESS) break;
             if (hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4) != HV_SUCCESS) break;
+        } else if (ec == 0x18ull) {
+            // Trapped MSR/MRS/System instruction (e.g. debug/PMU/ID probes during Linux boot).
+            // For MRS (read, bit 0 == 1), return 0 in Rt; for MSR (write), ignore cleanly.
+            uint64_t is_read = syn & 1ull;
+            uint64_t rt = (syn >> 5) & 0x1Full;
+            if (is_read && rt < 31) {
+                (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + rt), 0ull);
+            }
+            uint64_t pc = 0;
+            if (hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc) != HV_SUCCESS) break;
+            if (hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4) != HV_SUCCESS) break;
         } else {
+            fprintf(stderr, "ba_hvf_boot_kernel: exception ec=0x%llx syn=0x%llx at exit %lld\n",
+                    (unsigned long long)ec, (unsigned long long)syn, (long long)exits);
             break;
         }
     }
