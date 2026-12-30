@@ -421,8 +421,8 @@ static uint32_t ba_virtio_read(const ba_virtio_dev_t *d, uint64_t off) {
         case 0x044: return d->queue_ready;
         case 0x060: return d->interrupt_status;
         case 0x070: return d->status;
-        case 0x100: return (d->device_id == 1u) ? 0x00BA4202u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 0..3
-        case 0x104: return (d->device_id == 1u) ? 0x00000100u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 4..5
+        case 0x100: return (d->device_id == 1u) ? 0x00BA4202u : ((d->device_id == 19u) ? 3u : 0u); // virtio-net MAC / vsock guest CID=3
+        case 0x104: return (d->device_id == 1u) ? 0x00000100u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 4..5 / vsock CID hi=0
         default:    return 0u;
     }
 }
@@ -2215,6 +2215,11 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                         }
                     } else {
                         ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
+                        if (slot == 2 && off == 0x050) {
+                            vdevs[2].interrupt_status |= 1u;
+                            (void)hv_gic_set_spi(50u, true);
+                            (void)hv_gic_set_spi(50u, false);
+                        }
                     }
                 } else if (srt < 31) {
                     const uint32_t rval = slot == 0 && !serial ? ba_balloon_read(&balloon, off)
