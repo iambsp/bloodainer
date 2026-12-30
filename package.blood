@@ -33,6 +33,7 @@ Package {
             "ba_hvf_net_io_test",
             "ba_fs_open_allowlisted",
             "ba_hvf_boot",
+            "ba_hvf_boot_fs",
             "ba_runtime_hold",
             "ba_runtime_send",
             "ba_runtime_close",

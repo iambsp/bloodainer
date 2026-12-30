@@ -25,6 +25,7 @@ extern service BaNative {
     fn runtime_send(fd: i32, data: [u8]) -> i32 = "ba_runtime_send"
     fn runtime_close(fd: i32) -> i32 = "ba_runtime_close"
     fn hvf_boot(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8]) -> i64 = "ba_hvf_boot"
+    fn hvf_boot_fs(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8], mount_root: std.ffi.CStr, tag: std.ffi.CStr, read_only: u32, guest_uid: u32, guest_gid: u32) -> i64 = "ba_hvf_boot_fs"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
     fn host_compressor_bytes() -> u64 = "ba_host_compressor_bytes"
@@ -229,13 +230,24 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
 /// asynchronous lifecycle, persistence, and delivery to any client sessions.
 pub fn run_verified_oci_capture(image: str, base: [u8], layout: str, reference: str, digest: str, args: [str])
     -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let empty_binds = Vec.new<BindMountSpec>()
+    run_verified_oci_capture_binds(image, base, layout, reference, digest, args, empty_binds.view_of())
+}
+
+pub fn run_verified_oci_capture_binds(image: str, base: [u8], layout: str, reference: str, digest: str, args: [str], binds: [BindMountSpec])
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
     let c_img = std.ffi.CStr.from_str(image) catch { _ => return .Err("invalid Linux kernel path") }
-    match (prepare_guest_oci(layout, reference, digest, args, base)) {
+    match (prepare_guest_oci_binds(layout, reference, digest, args, base, binds)) {
         .Err(message) => .Err(message),
         .Ok(initrd) => {
             let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, 268435456, 1,
                 "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init", 0x84000000, 0x84000000 + initrd.len())
-            run_guest_capture(c_img, initrd.view_of(), 256, dtb.view_of())
+            if (binds.len() > 0) {
+                let b = binds[0]
+                run_guest_capture_fs(c_img, initrd.view_of(), 256, dtb.view_of(), b.source, b.tag, b.read_only, b.guest_uid, b.guest_gid)
+            } else {
+                run_guest_capture(c_img, initrd.view_of(), 256, dtb.view_of())
+            }
         },
     }
 }
@@ -265,6 +277,21 @@ pub fn run_guest_capture(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u
     let serial = std.bytes.Bytes.zeroed(cap)
     let n = BaNative.hvf_boot(image, initrd, ram_mb, dtb, mut serial.slice_mut(0, cap))
     if (n < 0) { return .Err("guest boot failed rc=$n") }
+    let log = serial.to_str_range(0, n.to_u64()) catch { _ => return .Err("invalid guest console encoding") }
+    parse_guest_result(log)
+}
+
+pub fn run_guest_capture_fs(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8],
+                            mount_root: str, tag: str, read_only: bool,
+                            guest_uid: u32, guest_gid: u32) -> Result<GuestResult, str> needs { BaNative, std.mem.Arena } {
+    let c_root = std.ffi.CStr.from_str(mount_root) catch { _ => return .Err("invalid bind mount root") }
+    let c_tag = std.ffi.CStr.from_str(tag) catch { _ => return .Err("invalid bind mount tag") }
+    let ro: u32 = if (read_only) { 1 } else { 0 }
+    let cap: u64 = 131072
+    let serial = std.bytes.Bytes.zeroed(cap)
+    let n = BaNative.hvf_boot_fs(image, initrd, ram_mb, dtb, mut serial.slice_mut(0, cap),
+                                 c_root, c_tag, ro, guest_uid, guest_gid)
+    if (n < 0) { return .Err("guest fs boot failed rc=$n") }
     let log = serial.to_str_range(0, n.to_u64()) catch { _ => return .Err("invalid guest console encoding") }
     parse_guest_result(log)
 }

@@ -1929,8 +1929,12 @@ static void *ba_boot_watch(void *opaque) {
 
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
-int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
-                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap) {
+#define BA_FS_WITH_VIRTIO 1
+#include "ba_guest_fs.h"
+
+static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
+                                const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap,
+                                ba_fs_mmio_t *fs_mmio) {
     if (serial_cap == 0) serial = NULL;
     const char *fixture = getenv("BLOODAINER_REPORT_FIXTURE");
     const bool report_fixture = !serial && fixture && strcmp(fixture, "1") == 0 &&
@@ -2027,8 +2031,8 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
         return -11;
     }
 
-    // 4-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net)
-    ba_virtio_dev_t vdevs[4];
+    // 5-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net, fs)
+    ba_virtio_dev_t vdevs[5];
     memset(vdevs, 0, sizeof(vdevs));
     vdevs[0].base_gpa = 0x0A000000ull; vdevs[0].device_id = 5u;  // balloon
     ba_balloon_report balloon = {0};
@@ -2039,6 +2043,8 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
     vdevs[2].device_features = (1ull << 32);                     // VERSION_1
     vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
     vdevs[3].device_features = (1ull << 32);                     // VERSION_1
+    vdevs[4].base_gpa = 0x0A004000ull; vdevs[4].device_id = fs_mmio ? 26u : 0u; // virtio-fs
+    vdevs[4].device_features = BA_FS_FEATURES;
 
     // Assign CPU 0's affinity before running it. Without this, HVF cannot bind
     // the vCPU to its redistributor and Linux's local timer interrupt never wakes it.
@@ -2169,7 +2175,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                     }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
-            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x4000ull) {
+            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x5000ull) {
                 uint64_t slot = (ipa - virtio_gpa) / 0x1000ull;
                 uint64_t off = (ipa - virtio_gpa) % 0x1000ull;
                 if (wnr) {
@@ -2213,12 +2219,30 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                                 break;
                             }
                         }
+                    } else if (slot == 4 && fs_mmio) {
+                        ba_virtio_dev_t *fdev = &vdevs[4];
+                        if (off == 0x050) {
+                            int io = ba_fs_mmio_notify(fs_mmio, hva, ram_base, ram_sz, (uint32_t)val);
+                            if (io < 0) {
+                                fprintf(stderr, "boot: invalid virtio-fs queue\n");
+                                result = -20;
+                                break;
+                            }
+                            if (io > 0) fdev->interrupt_status |= 1;
+                        } else {
+                            ba_fs_mmio_write(fs_mmio, fdev, off, (uint32_t)val);
+                        }
+                        if (hv_gic_set_spi(52, fdev->interrupt_status != 0) != HV_SUCCESS) {
+                            result = -20;
+                            break;
+                        }
                     } else {
                         ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
                     }
                 } else if (srt < 31) {
-                    const uint32_t rval = slot == 0 && !serial ? ba_balloon_read(&balloon, off)
-                                                               : ba_virtio_read(&vdevs[slot], off);
+                    const uint32_t rval = (slot == 4 && fs_mmio) ? ba_fs_mmio_read(fs_mmio, &vdevs[slot], off, 1u << ((syn >> 22) & 3))
+                                        : (slot == 0 && !serial) ? ba_balloon_read(&balloon, off)
+                                                                 : ba_virtio_read(&vdevs[slot], off);
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
             } else if (ipa >= 0x080A0000ull && ipa < 0x080A0000ull + 0x00F60000ull) {
@@ -2271,6 +2295,25 @@ cleanup:
         fprintf(stderr, "BALLOON_PHASE SHUTDOWN footprint=%llu\n",
                 (unsigned long long)ba_boot_report_footprint());
     }
+    return result;
+}
+
+int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
+                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap) {
+    return ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, NULL);
+}
+
+int64_t ba_hvf_boot_fs(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
+                       uint64_t ram_mb, const uint8_t *dtb, uint64_t dlen,
+                       uint8_t *serial, uint64_t serial_cap,
+                       const char *mount_root, const char *tag, uint32_t read_only,
+                       uint32_t guest_uid, uint32_t guest_gid) {
+    ba_fs_mmio_t fs_mmio;
+    if (ba_fs_mmio_open(&fs_mmio, mount_root, tag, read_only != 0, guest_uid, guest_gid) != 0) {
+        return -21;
+    }
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, &fs_mmio);
+    ba_fs_mmio_close(&fs_mmio);
     return result;
 }
 

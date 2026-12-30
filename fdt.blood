@@ -298,6 +298,16 @@ pub fn build_arm64_linux_dtb_with_initrd(
     f.prop_empty("dma-coherent")
     f.end_node()
 
+    // /virtio_mmio@0a004000 (virtio-fs v2 opt-in project bind mounts, SPI 52 = IRQ 20)
+    f.begin_node("virtio_mmio@0a004000")
+    f.prop_str("compatible", "virtio,mmio")
+    f.prop_u64_pair("reg", 0x0a004000, 0x00001000)
+    let v4_irqs = std.bytes.Bytes.with_capacity(12)
+    v4_irqs.push_u32_be(0); v4_irqs.push_u32_be(20); v4_irqs.push_u32_be(1)
+    f.prop_bytes("interrupts", v4_irqs.view_of())
+    f.prop_empty("dma-coherent")
+    f.end_node()
+
     f.end_node()
     f.finish()
 }
