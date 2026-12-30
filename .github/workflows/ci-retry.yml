@@ -1,0 +1,37 @@
+name: CI Runner Retry
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry-on-runner-failure:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - name: Retry failed CI run only if no steps ran (runner acquisition failure)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          # Inspect jobs: a hosted-runner acquisition failure leaves failed jobs with 0 executed steps.
+          FAILED_WITH_STEPS=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "failure" and ((.steps // []) | length > 0))] | length')
+          FAILED_TOTAL=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "failure")] | length')
+          echo "attempt=${ATTEMPT} failed_total=${FAILED_TOTAL} failed_with_steps=${FAILED_WITH_STEPS}"
+          if [ "${FAILED_TOTAL}" -gt 0 ] && [ "${FAILED_WITH_STEPS}" -eq 0 ]; then
+            echo "Runner acquisition/system failure detected — triggering automatic rerun..."
+            gh run rerun "${RUN_ID}" -R "${REPO}" --failed
+          else
+            echo "Failure occurred inside build/test steps (or no failed jobs); skipping auto-retry."
+          fi
