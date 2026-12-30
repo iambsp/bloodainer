@@ -533,7 +533,9 @@ pub fn main() -> u8 {
                 let mem = BaNative.host_mem_bytes()
                 let cpus = BaNative.hvf_max_vcpus()
                 let uid = BaNative.geteuid()
-                serve_docker_api(sock, state_path, mem, cpus, uid)
+                provide { BuildApiNative, ImageNative } {
+                    serve_docker_api(sock, state_path, mem, cpus, uid)
+                }
             } else if (cmd == "serve") {
                 let sock = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.sock" }
                 provide { std.mem.Arena } {
