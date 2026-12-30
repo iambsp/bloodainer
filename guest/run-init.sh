@@ -19,7 +19,7 @@ printf '16\n' > "$cg/pids.max" || fail
 
 isolation=-mpnf
 case " $("$bb" cat /proc/cmdline) " in
-    *" bloodainer.net=udp "*)
+    *" bloodainer.net=udp "*|*" bloodainer.net=local "*)
         for module in virtio_mmio failover net_failover virtio_net; do
             "$bb" insmod "/net-modules/$module.ko" || fail
         done

@@ -6,7 +6,7 @@
 #define BA_NET_HEADER 12u
 #define BA_NET_FRAME 1514u
 
-extern uint64_t ba_guest_net_classify(const uint8_t *, uint64_t, uint64_t);
+extern uint64_t ba_guest_net_classify(const uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t);
 
 typedef struct {
     ba_report_queue queues[2];
@@ -14,7 +14,8 @@ typedef struct {
     uint32_t device_sel, driver_sel, queue_sel, status, interrupt;
     uint32_t tx, rx, drops;
     uint16_t host_port, guest_port;
-    int fd;
+    uint16_t tcp_port, published_port;
+    int fd, backend_fd;
     uint8_t pending[BA_NET_FRAME];
     size_t pending_len;
 } ba_guest_net;
@@ -90,8 +91,12 @@ static void ba_net_word_set(uint8_t *p, uint16_t value) {
 }
 
 static void ba_guest_net_tx(ba_guest_net *n, const uint8_t *frame, size_t size) {
-    switch (ba_guest_net_classify(frame, size, n->host_port)) {
+    switch (ba_guest_net_classify(frame, size, n->host_port, n->tcp_port, n->published_port)) {
         case 1:
+            if (n->backend_fd >= 0) {
+                if (send(n->backend_fd, frame, size, 0) == (ssize_t)size) return;
+                break;
+            }
             if (!n->pending_len &&
                 ba_net_build_arp_reply(frame, size, n->pending, sizeof(n->pending)) == 42) {
                 n->pending_len = 42;
@@ -108,13 +113,24 @@ static void ba_guest_net_tx(ba_guest_net *n, const uint8_t *frame, size_t size) 
             }
             break;
         }
+        case 3:
+            if (send(n->backend_fd, frame, size, 0) == (ssize_t)size) return;
+            break;
         default: break;
     }
     n->drops++;
 }
 
 static void ba_guest_net_receive(ba_guest_net *n) {
-    if (n->pending_len || !n->guest_port) return;
+    if (n->pending_len) return;
+    if (n->backend_fd >= 0) {
+        ssize_t nbytes = recv(n->backend_fd, n->pending, sizeof(n->pending), 0);
+        if (nbytes > 0) {
+            n->pending_len = (size_t)nbytes;
+            return;
+        }
+    }
+    if (!n->guest_port) return;
     uint8_t *frame = n->pending;
     struct iovec iov = {.iov_base = frame + 42, .iov_len = sizeof(n->pending) - 42};
     struct msghdr msg = {.msg_iov = &iov, .msg_iovlen = 1};

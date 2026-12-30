@@ -14,4 +14,21 @@ The fixture loads virtio-mmio, failover, net_failover and virtio-net from the ma
 
 The signed run with Linux 6.18.71 reported `tx=9 rx=2 drops=7` for each workload and passed the stop/resume and socket conflict/release checks. Blood check, all 30 Blood tests, and the existing E2E suite with private temporary paths also passed.
 
-IPv4 UDP guest-to-host access over loopback is the tested transport. General outbound NAT, host-network namespace mode, macOS DNS and service-name resolution, TCP, IPv6, published inbound ports, concurrent guest workloads, and physical macOS sleep/wake remain open.
+The standalone transport is IPv4 UDP guest-to-host access over loopback. The optional adapter below adds TCP and DNS support.
+
+## Optional TCP and system DNS adapter
+
+`guest-run-net <Image> <initramfs> <absolute-adapter-path> <outbound-tcp-port> <guest-service-port> <host-bind-port-or-0> <udp-port-or-0>` adds one TCP destination on guest gateway `10.0.2.2`, one published guest TCP port, and UDP address queries at `10.0.2.2:53`. An inbound bind is always scoped to `127.0.0.1`. Port zero requests an ephemeral port directly from the kernel. The CLI reports the actual port with `GUEST_NET_LISTEN` after binding. The UDP payload path can run alongside the adapter by selecting a service port other than 53. Standalone UDP uses the original interface.
+
+The optional adapter is loaded from an explicit trusted path. It uses libslirp for TCP sequencing, retransmission, flow control and host sockets. A Blood allowlist admits only gateway ARP, the configured loopback TCP/UDP service, published TCP replies and resolver requests. The adapter owns no guest memory, communicates through a bounded nonblocking datagram pair and caps host TCP sockets at 32, including the listener. It handles one active IPv4 UDP DNS A or AAAA request via the macOS system resolver, with a three-second deadline. The fixture selects the resolver explicitly. Root filesystem resolver configuration is a caller responsibility. DNS TCP fallback, concurrent DNS requests and general DNS record types are open.
+
+Build against a clean upstream libslirp 4.9.1 checkout and a local GLib prefix. The adapter shares the guest-run boundary through the versioned declarations in `native/ba_net_backend.h` and can be built without changing the ordinary Blood build.
+
+```sh
+bash scripts/build-net-adapter.sh /path/to/libslirp /opt/homebrew /tmp/ba-net-adapter.dylib
+python3 tests/verify_guest_tcp.py ./bloodainer /tmp/ba-net-adapter.dylib ./Image ./busybox-static.apk ./linux-virt-6.18.71-r0.apk
+```
+
+Repeat both commands with `BA_NET_TEST_DROP_SYN_ACK=1` to build and verify a fixture that drops the first TCP SYN-ACK on the virtual link. The fixture uses only disposable loopback endpoints and requests the local hostname `localhost.` through the guest DNS transport. It covers exact payloads on two independent TCP streams, host-to-guest publishing, a reply after the host half-closes, bind conflict and port reuse. It also exchanges a UDP payload while the adapter is active. The signed normal and loss-injection runs passed with one resolver reply each. The loss run recorded one discarded SYN-ACK and completed both streams. One-second idle guest process samples measured 0–1% of one core at macOS process-time resolution. Standalone UDP and the isolated baseline E2E passed again.
+
+General NAT, IPv6 transport, named services, production network policy and workload isolation, physical sleep/wake, and shared runtime API wiring remain open. The adapter uses the [libslirp forwarding and poll API](https://qemu.googlesource.com/libslirp/+/refs/tags/v4.9.1/src/libslirp.h) and [macOS DNS Service Discovery API](https://developer.apple.com/documentation/dnssd/dns-service-discovery-c).

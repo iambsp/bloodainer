@@ -2,6 +2,7 @@
 #include <Hypervisor/Hypervisor.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
+#include <dlfcn.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <fcntl.h>
@@ -1910,9 +1911,10 @@ static uint64_t ba_boot_report_footprint(void) {
 }
 
 #include "ba_guest_net.h"
+#include "ba_net_backend.h"
 
 struct ba_boot_watchdog {
-    int net_fd;
+    int net_fd, backend_fd;
     hv_vcpu_t vcpu;
     atomic_bool done;
     atomic_bool expired;
@@ -1924,9 +1926,10 @@ static void *ba_boot_watch(void *opaque) {
     while (!atomic_load(&watchdog->done)) {
         usleep(10000);
         if (atomic_load(&watchdog->done)) break;
-        if (watchdog->net_fd >= 0) {
-            struct pollfd ready = {.fd = watchdog->net_fd, .events = POLLIN};
-            if (poll(&ready, 1, 0) > 0 && (ready.revents & POLLIN))
+        if (watchdog->net_fd >= 0 || watchdog->backend_fd >= 0) {
+            struct pollfd ready[] = {{.fd = watchdog->net_fd, .events = POLLIN},
+                                     {.fd = watchdog->backend_fd, .events = POLLIN}};
+            if (poll(ready, 2, 0) > 0 && ((ready[0].revents | ready[1].revents) & POLLIN))
                 (void)hv_vcpus_exit(&watchdog->vcpu, 1);
         }
         if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) {
@@ -1940,7 +1943,8 @@ static void *ba_boot_watch(void *opaque) {
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
 int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ram_mb,
-                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap, uint64_t udp_port) {
+                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap, uint64_t udp_port,
+                    const char *backend_path, uint64_t tcp_ports) {
     if (serial_cap == 0) serial = NULL;
     const char *fixture = getenv("BLOODAINER_REPORT_FIXTURE");
     const bool report_fixture = !serial && fixture && strcmp(fixture, "1") == 0 &&
@@ -2068,7 +2072,9 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
 
     // Assign CPU 0's affinity before running it. Without this, HVF cannot bind
     // the vCPU to its redistributor and Linux's local timer interrupt never wakes it.
-    ba_guest_net net = {.fd = -1};
+    ba_guest_net net = {.fd = -1, .backend_fd = -1};
+    void *backend_library = NULL, *backend = NULL;
+    ba_net_close_v1 close_backend = NULL;
     int64_t result = -12;
     if (hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_MPIDR_EL1, 0x80000000ull) != HV_SUCCESS ||
         hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull) != HV_SUCCESS ||
@@ -2103,10 +2109,30 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
             fcntl(net.fd, F_SETFD, FD_CLOEXEC) < 0 ||
             connect(net.fd, (struct sockaddr *)&peer, sizeof(peer)) < 0) goto cleanup;
     }
+    if (tcp_ports) {
+        net.tcp_port = (uint16_t)tcp_ports;
+        net.published_port = (uint16_t)(tcp_ports >> 16);
+        uint16_t host_port = (uint16_t)(tcp_ports >> 32);
+        result = -18;
+        if (!serial || !backend_path || backend_path[0] != '/') goto cleanup;
+        backend_library = dlopen(backend_path, RTLD_LOCAL | RTLD_NOW);
+        if (!backend_library) {
+            fprintf(stderr, "network adapter: %s\n", dlerror());
+            goto cleanup;
+        }
+        ba_net_open_v1 open_backend = (ba_net_open_v1)dlsym(backend_library, "ba_slirp_open_v1");
+        close_backend = (ba_net_close_v1)dlsym(backend_library, "ba_slirp_close_v1");
+        if (!open_backend || !close_backend) goto cleanup;
+        backend = open_backend(net.published_port, &host_port, &net.backend_fd);
+        if (!backend) goto cleanup;
+        fprintf(stderr, "GUEST_NET_LISTEN address=127.0.0.1 port=%u\n", host_port);
+        result = -12;
+    }
+    bool network_enabled = net.fd >= 0 || net.backend_fd >= 0;
     int64_t exits = 0;
     uint64_t serial_len = 0;
     uint32_t uart_imsc = 0;
-    struct ba_boot_watchdog watchdog = { .vcpu = vcpu, .net_fd = net.fd };
+    struct ba_boot_watchdog watchdog = { .vcpu = vcpu, .net_fd = net.fd, .backend_fd = net.backend_fd };
     pthread_t watchdog_thread;
     if (pthread_create(&watchdog_thread, NULL, ba_boot_watch, &watchdog) != 0) goto cleanup;
 
@@ -2121,7 +2147,7 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
         }
         exits++;
         if (exit_info->reason == HV_EXIT_REASON_CANCELED) {
-            if (net.fd >= 0 && ba_guest_net_service(&net, hva, ram_base, ram_sz) < 0) {
+            if (network_enabled && ba_guest_net_service(&net, hva, ram_base, ram_sz) < 0) {
                 result = -17;
                 break;
             }
@@ -2256,7 +2282,7 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
                                 break;
                             }
                         }
-                    } else if (slot == 3 && net.fd >= 0) {
+                    } else if (slot == 3 && network_enabled) {
                         ba_guest_net_write(&net, off, (uint32_t)val);
                         if ((off == 0x050 || off == 0x064 || off == 0x070) &&
                             ba_guest_net_service(&net, hva, ram_base, ram_sz) < 0) {
@@ -2268,7 +2294,7 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
                     }
                 } else if (srt < 31) {
                     const uint32_t rval = slot == 0 && !serial ? ba_balloon_read(&balloon, off)
-                                                               : slot == 3 && net.fd >= 0 ? ba_guest_net_read(&net, off)
+                                                               : slot == 3 && network_enabled ? ba_guest_net_read(&net, off)
                                                                : ba_virtio_read(&vdevs[slot], off);
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
@@ -2314,8 +2340,11 @@ int64_t ba_hvf_boot(const char *image_path, const char *initrd_path, uint64_t ra
     atomic_store(&watchdog.done, true);
     (void)pthread_join(watchdog_thread, NULL);
 cleanup:
-    if (net.fd >= 0) {
-        close(net.fd);
+    if (backend) close_backend(backend);
+    if (backend_library) dlclose(backend_library);
+    if (net.backend_fd >= 0) close(net.backend_fd);
+    if (net.fd >= 0 || net.backend_fd >= 0) {
+        if (net.fd >= 0) close(net.fd);
         fprintf(stderr, "GUEST_NET tx=%u rx=%u drops=%u\n", net.tx, net.rx, net.drops);
     }
     (void)hv_vcpu_destroy(vcpu);
