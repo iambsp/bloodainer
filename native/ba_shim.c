@@ -74,6 +74,45 @@ int32_t ba_sha256_file(const char *path, uint8_t *out_hex, uint64_t out_cap) {
     return 0;
 }
 
+// Creates a sparse raw disk image (0600, owner-only) using ftruncate on APFS.
+int32_t ba_sparse_disk_create(const char *path, uint64_t size_mb) {
+    size_t sz = 0;
+    if (!path || path[0] == '\0' || safe_mb_to_bytes(size_mb, &sz) != 0) return -1;
+    int fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    if (fd < 0) return -2;
+    if (ftruncate(fd, (off_t)sz) != 0) {
+        close(fd);
+        return -3;
+    }
+    (void)fchmod(fd, 0600);
+    close(fd);
+    return 0;
+}
+
+// Reclaims space inside a sparse APFS disk image via F_PUNCHHOLE (for VIRTIO_BLK_T_DISCARD / fstrim).
+int32_t ba_sparse_disk_punchhole(const char *path, uint64_t offset, uint64_t len) {
+    if (!path || path[0] == '\0' || len == 0) return -1;
+    int fd = open(path, O_RDWR | O_NOFOLLOW);
+    if (fd < 0) return -2;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || offset > (uint64_t)st.st_size || len > (uint64_t)st.st_size - offset) {
+        close(fd);
+        return -3;
+    }
+#ifdef F_PUNCHHOLE
+    fpunchhole_t ph;
+    memset(&ph, 0, sizeof(ph));
+    ph.fp_offset = (off_t)offset;
+    ph.fp_length = (off_t)len;
+    int rc = fcntl(fd, F_PUNCHHOLE, &ph);
+    close(fd);
+    return (rc == 0) ? 0 : -4;
+#else
+    close(fd);
+    return -5;
+#endif
+}
+
 int32_t ba_set_pcore_qos(void) {
     return (int32_t)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 }

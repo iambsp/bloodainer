@@ -44,6 +44,17 @@ SYS_SUM=$(shasum -a 256 "$DIR/LICENSE" | awk '{print $1}')
 [[ "$BA_SUM" == "$SYS_SUM" ]] || { echo "FAIL sha256 mismatch: $BA_SUM != $SYS_SUM"; exit 1; }
 echo "PASS sha256: $BA_SUM"
 
+echo "=== 2e. oci-parse + APFS sparse disk init & F_PUNCHHOLE trim ==="
+"$BA" oci-parse "alpine:3.20" | grep -q "https://registry-1.docker.io/v2/library/alpine/manifests/3.20"
+DISK="/tmp/bloodainer-e2e.raw"
+rm -f "$DISK"
+"$BA" disk-init "$DISK" 64
+DISK_MODE=$(stat -f "%Lp" "$DISK")
+[[ "$DISK_MODE" == "600" ]] || { echo "FAIL expected disk mode 600, got $DISK_MODE"; exit 1; }
+"$BA" disk-trim "$DISK" 0 1048576
+rm -f "$DISK"
+echo "PASS oci-parse + sparse disk 0600 + F_PUNCHHOLE trim"
+
 echo "=== 3. reclaim-bench 256 ==="
 "$BA" reclaim-bench 256
 

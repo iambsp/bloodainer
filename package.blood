@@ -1,6 +1,6 @@
 Package {
     name: "bloodainer"
-    version: "0.2.0"
+    version: "0.5.0"
     entry: "bloodainer.main"
     ffi: Ffi {
         symbols: [
@@ -8,6 +8,8 @@ Package {
             "ba_unlink_path",
             "ba_set_sock_timeouts",
             "ba_sha256_file",
+            "ba_sparse_disk_create",
+            "ba_sparse_disk_punchhole",
             "ba_hvf_max_vcpus",
             "ba_hvf_guest_smoke_test",
             "ba_hvf_pl011_boot_test",

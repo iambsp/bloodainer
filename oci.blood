@@ -1,0 +1,133 @@
+namespace bloodainer
+
+/// Parsed OCI image reference (Docker Hub default normalization).
+/// Examples:
+///   `alpine` -> registry=`registry-1.docker.io`, repo=`library/alpine`, tag=`latest`, digest=``
+///   `ghcr.io/org/app:v1.2.3` -> registry=`ghcr.io`, repo=`org/app`, tag=`v1.2.3`, digest=``
+///   `nginx@sha256:...` -> registry=`registry-1.docker.io`, repo=`library/nginx`, tag=``, digest=`sha256:...`
+@derive(std.Eq)
+pub struct OciRef {
+    pub registry: str
+    pub repository: str
+    pub tag: str
+    pub digest: str
+}
+
+/// Validates a `sha256:<64 lowercase hex>` OCI digest strictly.
+pub fn is_valid_sha256_digest(d: str) -> bool {
+    if (!d.starts_with("sha256:") || d.len() != 71) {
+        return false
+    }
+    for i in 7..71 {
+        let b = d.byte(i)
+        let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+        if (!ok) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_registry_host(first_seg: str) -> bool {
+    first_seg == "localhost" || first_seg.contains(".") || first_seg.contains(":")
+}
+
+priv fn find_opt(s: str, needle: str, from: u64) -> Option<u64> {
+    let pos = s.find_from(needle, from) catch { NotFound => return .None }
+    .Some(pos)
+}
+
+/// Parses and strictly validates an OCI image reference.
+pub fn parse_oci_ref(raw: str) -> Result<OciRef, str> {
+    let s = raw.trim()
+    if (!is_safe_image_ref(s)) {
+        return .Err("invalid OCI image reference characters or length")
+    }
+    // Split optional @digest
+    let digest = ""
+    let name_part = s.clone()
+    if (find_opt(s, "@", 0) is .Some(at_pos)) {
+        name_part = s[0..at_pos].clone()
+        digest = s[(at_pos + 1)..s.len()].clone()
+        if (!is_valid_sha256_digest(digest)) {
+            return .Err("invalid sha256 digest format")
+        }
+        if (name_part.len() == 0) {
+            return .Err("missing repository before digest")
+        }
+    }
+
+    // Split registry from repository if first segment has '.', ':', or is 'localhost'
+    let registry = "registry-1.docker.io"
+    let repo_and_tag = name_part.clone()
+    if (find_opt(name_part, "/", 0) is .Some(sl_pos)) {
+        let first = name_part[0..sl_pos].clone()
+        if (is_registry_host(first)) {
+            registry = if (first == "docker.io") { "registry-1.docker.io" } else { first }
+            repo_and_tag = name_part[(sl_pos + 1)..name_part.len()].clone()
+        }
+    }
+
+    if (repo_and_tag.len() == 0 || repo_and_tag.starts_with("/") || repo_and_tag.ends_with("/")) {
+        return .Err("invalid OCI repository path")
+    }
+
+    // Split optional :tag (only after the last '/')
+    let last_slash = 0
+    let has_slash = false
+    for i in 0..repo_and_tag.len() {
+        if (repo_and_tag.byte(i) == 47) {
+            last_slash = i
+            has_slash = true
+        }
+    }
+    let search_from = if (has_slash) { last_slash + 1 } else { 0 }
+    let repository = repo_and_tag.clone()
+    let tag = if (digest.len() > 0) { "" } else { "latest" }
+    if (find_opt(repo_and_tag, ":", search_from) is .Some(colon_pos)) {
+        repository = repo_and_tag[0..colon_pos].clone()
+        tag = repo_and_tag[(colon_pos + 1)..repo_and_tag.len()].clone()
+        if (tag.len() == 0) {
+            return .Err("empty image tag")
+        }
+    }
+
+    if (repository.len() == 0 || repository.contains(":")) {
+        return .Err("invalid repository name")
+    }
+
+    // Docker Hub official images live under `library/<name>`
+    if (registry == "registry-1.docker.io" && !repository.contains("/")) {
+        repository = "library/$repository"
+    }
+
+    .Ok(OciRef {
+        registry: registry,
+        repository: repository.clone(),
+        tag: tag,
+        digest: digest,
+    })
+}
+
+/// Builds the HTTPS OCI Distribution v2 manifest URL for a parsed reference.
+pub fn oci_manifest_url(r: OciRef) -> str {
+    let ref_id = if (r.digest.len() > 0) { r.digest.clone() } else { r.tag.clone() }
+    "https://${r.registry}/v2/${r.repository}/manifests/$ref_id"
+}
+
+/// Builds the HTTPS OCI Distribution v2 blob download URL for a validated sha256 digest.
+pub fn oci_blob_url(r: OciRef, digest: str) -> Result<str, str> {
+    if (!is_valid_sha256_digest(digest)) {
+        return .Err("refusing blob URL for invalid sha256 digest")
+    }
+    .Ok("https://${r.registry}/v2/${r.repository}/blobs/$digest")
+}
+
+/// Returns the content-addressable local path under `store_root` for a validated sha256 digest.
+pub fn oci_blob_store_path(store_root: str, digest: str) -> Result<str, str> {
+    if (!is_valid_sha256_digest(digest)) {
+        return .Err("invalid sha256 digest for store path")
+    }
+    let hex = digest[7..71].clone()
+    .Ok("$store_root/blobs/sha256/$hex")
+}

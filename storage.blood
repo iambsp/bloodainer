@@ -1,0 +1,50 @@
+namespace bloodainer
+
+/// Virtio-blk v1.2 request types (`struct virtio_blk_req.type`).
+pub const VIRTIO_BLK_T_IN: u32 = 0
+pub const VIRTIO_BLK_T_OUT: u32 = 1
+pub const VIRTIO_BLK_T_FLUSH: u32 = 4
+pub const VIRTIO_BLK_T_DISCARD: u32 = 11
+pub const VIRTIO_BLK_T_WRITE_ZEROES: u32 = 13
+
+/// Virtio-blk status bytes returned to guest.
+pub const VIRTIO_BLK_S_OK: u8 = 0
+pub const VIRTIO_BLK_S_IOERR: u8 = 1
+pub const VIRTIO_BLK_S_UNSUPP: u8 = 2
+
+/// Standard 512-byte sector size for virtio-blk.
+pub const VIRTIO_BLK_SECTOR_SIZE: u64 = 512
+
+/// Validates a guest `virtio-blk` sector range `[sector, sector + count)` against
+/// `disk_bytes` with strict overflow checking. Returns `(byte_offset, byte_len)`.
+pub fn validate_blk_range(disk_bytes: u64, sector: u64, byte_len: u64) -> Result<(u64, u64), str> {
+    if (byte_len == 0) {
+        return .Err("zero-length block request")
+    }
+    let max_sector = disk_bytes / VIRTIO_BLK_SECTOR_SIZE
+    if (sector > max_sector) {
+        return .Err("block sector out of bounds")
+    }
+    let byte_off = sector * VIRTIO_BLK_SECTOR_SIZE
+    if (byte_len > disk_bytes - byte_off) {
+        return .Err("block request exceeds disk capacity")
+    }
+    .Ok((byte_off, byte_len))
+}
+
+/// Aligns a `VIRTIO_BLK_T_DISCARD` byte range inward to 16 KiB APFS/host-page boundaries
+/// so `F_PUNCHHOLE` never zeros adjacent live filesystem blocks.
+pub fn align_discard_inward(byte_off: u64, byte_len: u64, block_size: u64) -> Option<(u64, u64)> {
+    if (block_size == 0 || byte_len < block_size) {
+        return .None
+    }
+    let start = ((byte_off + block_size - 1) / block_size) * block_size
+    if (byte_len > std.u64.MAX - byte_off) {
+        return .None
+    }
+    let end = ((byte_off + byte_len) / block_size) * block_size
+    if (end <= start) {
+        return .None
+    }
+    .Some((start, end - start))
+}
