@@ -1,0 +1,38 @@
+namespace bloodainer
+
+/// Encodes a single Docker Engine API multiplexed log/attach frame:
+/// `[stream_type: u8 (1=stdout, 2=stderr)][0, 0, 0][size: u32 BE][payload]`.
+pub fn encode_docker_log_frame(stream_type: u8, payload: [u8]) -> Vec<u8> {
+    let total = 8 + payload.len()
+    let b = std.bytes.Bytes.with_capacity(total)
+    b.push_byte(stream_type)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_byte(0)
+    b.push_u32_be(payload.len().to_u32())
+    if (payload.len() > 0) {
+        b.push_bytes(payload)
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Guest agent control-plane command formatters matching `guest/bloodainer-agent.c`
+/// over the multiplexed `virtio-vsock` bridge.
+pub fn agent_cmd_ping() -> str { "PING" }
+pub fn agent_cmd_psi_get() -> str { "PSI_GET" }
+pub fn agent_cmd_mem_reclaim(bytes: u64) -> str { "MEM_RECLAIM $bytes" }
+pub fn agent_cmd_stats(container_id: str) -> str { "STATS $container_id" }
+pub fn agent_cmd_logs(container_id: str) -> str { "LOGS $container_id" }
+pub fn agent_cmd_exec_start(exec_id: str) -> str { "EXEC_START $exec_id" }
+pub fn agent_cmd_poweroff() -> str { "POWEROFF" }
+
+/// Builds a concise `/containers/{id}/stats?stream=false` JSON telemetry payload.
+pub fn build_container_stats_json(
+    id: str,
+    mem_usage_bytes: u64,
+    mem_limit_bytes: u64,
+    reclaimed_mib: u64,
+    psi_some_bps: u64,
+) -> str {
+    "{\"id\":\"$id\",\"memory_stats\":{\"usage\":$mem_usage_bytes,\"limit\":$mem_limit_bytes},\"bloodainer\":{\"reclaimed_mib\":$reclaimed_mib,\"psi_some_bps\":$psi_some_bps}}"
+}
