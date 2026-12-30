@@ -4,7 +4,49 @@
 
 Designed from the ground up for **8 GB M1/M-series Macs** with zero bloat, owner-only security, deterministic zero-allocation memory management, and live dynamic memory release via **`RemapZero`** (`hv_vm_unmap` → `MAP_PRIVATE | MAP_ANON | MAP_FIXED` → `hv_vm_map`).
 
-> **Status: Early Alpha (v0.4.0 Foundation)** — Real `Hypervisor.framework` guest execution, PL011 MMIO console, `virtio-mmio` v2 balloon negotiation, pure-Blood ARM64 DTB v17 builder, hardened rootless Docker Engine API v1.45+, and `5.2 GiB/s` `kqueue` reactor are **built, tested, and verified on M1**. Full ARM64 Linux kernel boot with guest PID 1 (`clone3`/`overlayfs`/`seccomp`) and audited TLS OCI image pulls are **in progress** (see [Roadmap](#honest-status--roadmap)).
+> **Status: Early Alpha (v0.8.x Foundation)** — Real `Hypervisor.framework` guest execution, PL011 MMIO console, hardware GICv3, 4-device `virtio-mmio` v2 boot dispatch, live virtqueue `RemapZero` reclaim, pure-Blood ARM64 DTB v17 builder, fail-closed HTTPS/TLS + CommonCrypto `oci-fetch`, rootless OCI runtime spec v1.2 generator, hardened rootless Docker Engine API v1.45+, and `5.2 GiB/s` `kqueue` reactor are **built, tested, and verified on M1**. Full ARM64 Linux kernel boot with guest PID 1 (`clone3`/`overlayfs`/`seccomp`) and end-to-end container image execution are **pending for v1.0.0** (see [Honest Status & Roadmap](#honest-status--roadmap)).
+
+---
+
+## Install (macOS 15+ Apple Silicon)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/iambsp/bloodainer/main/install.sh | sh
+```
+
+Pin a specific version or install directory:
+
+```sh
+BLOODAINER_VERSION=v0.8.1 curl -fsSL https://raw.githubusercontent.com/iambsp/bloodainer/main/install.sh | sh
+BLOODAINER_INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/iambsp/bloodainer/main/install.sh | sh
+```
+
+The installer verifies macOS `arm64`, downloads the release tarball and `SHA256SUMS.txt`, checks SHA-256 fail-closed with `shasum -a 256 -c` before extracting, installs to `${BLOODAINER_INSTALL_DIR:-$HOME/.local/bin}/bloodainer`, and ad-hoc signs the binary with `com.apple.security.hypervisor`.
+
+---
+
+## Usage
+
+| Command | Description |
+| :--- | :--- |
+| `bloodainer doctor` | Print HVF max vCPUs, host/free/compressor memory, and GCD memory pressure |
+| `bloodainer vm-smoke` | Run ARM64 guest smoke test (`HVC #0`) + 3 live `RemapZero` isolation cycles |
+| `bloodainer vm-boot-pl011` | Boot ARM64 guest and capture output over emulated PL011 MMIO (`0x09000000`) |
+| `bloodainer vm-gic-test` | Create hardware GICv3 (`GICD=0x08000000`, `GICR=0x080A0000`), verify `GICD_TYPER` & SPI 33 |
+| `bloodainer vm-virtio-test` | Probe `virtio-mmio` v2 balloon and negotiate `VIRTIO_BALLOON_F_REPORTING` |
+| `bloodainer vm-balloon-reclaim-test` | Trigger live `RemapZero` + SPI 48 via guest virtqueue `QUEUE_NOTIFY` |
+| `bloodainer boot <arm64-Image> [ram_mb]` | Generate DTB v17 and boot an ARM64 Linux `Image` on HVF |
+| `bloodainer dtb [out.dtb]` | Write a pure-Blood ARM64 Linux DTB v17 (default `/tmp/bloodainer.dtb`) |
+| `bloodainer sha256 <file>` | Compute SHA-256 digest via Apple CommonCrypto |
+| `bloodainer oci-parse <image-ref>` | Parse an OCI image reference and print its manifest URL |
+| `bloodainer oci-fetch <https-url> <out-path> <sha256:...>` | Fail-closed HTTPS/TLS download with mandatory SHA-256 verification |
+| `bloodainer oci-spec <name> <image> [mem_mb]` | Generate a rootless OCI runtime spec v1.2 JSON config |
+| `bloodainer disk-init <path> [size_mb]` | Create a sparse `0600` APFS disk image (default `64` MiB) |
+| `bloodainer disk-trim <path> <offset> <len>` | Punch an aligned 16 KiB hole via `F_PUNCHHOLE` |
+| `bloodainer reclaim-bench [MiB]` | Benchmark `UnmapFree` vs `RemapZero` (default `256` MiB) |
+| `bloodainer simulate` | Simulate the zero-alloc 3-tier memory reclaim controller |
+| `bloodainer docker-api <sock> [state.tsv]` | Run the hardened rootless Docker Engine API v1.45+ daemon |
+| `bloodainer serve <sock>` | Run the `kqueue` + `writev` framed JSON RPC UDS reactor |
 
 ---
 
