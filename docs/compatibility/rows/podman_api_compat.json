@@ -1,0 +1,378 @@
+{
+  "row_set": "podman_api_compat",
+  "count": 62,
+  "rows": [
+    {
+      "id": "DELETE /containers/{name}",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "DELETE /images/{name}",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "DELETE /networks/{name}",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "DELETE /secrets/{name}",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "DELETE /volumes/{name}",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /containers/json",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /containers/{name}/archive",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /containers/{name}/changes",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /containers/{name}/export",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /containers/{name}/json",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /containers/{name}/logs",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /containers/{name}/stats",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /containers/{name}/top",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /events",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /exec/{id}/json",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /images/get",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /images/json",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /images/search",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /images/{name}/get",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /images/{name}/history",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /images/{name}/json",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /info",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /networks",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /networks/{name}",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /secrets",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /secrets/{name}",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /system/df",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /version",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /volumes",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "GET /volumes/{name}",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /auth",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /build",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /commit",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/create",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/prune",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/attach",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/exec",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/kill",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/pause",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/rename",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/resize",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/restart",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/start",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/stop",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/unpause",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/update",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /containers/{name}/wait",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /exec/{id}/resize",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /exec/{id}/start",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /images/create",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /images/load",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /images/prune",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /images/{name}/push",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /images/{name}/tag",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /networks/create",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /networks/prune",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /networks/{name}/connect",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /networks/{name}/disconnect",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /secrets/create",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /volumes/create",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "POST /volumes/prune",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    },
+    {
+      "id": "PUT /containers/{name}/archive",
+      "kind": "method_path_compat",
+      "status": "unverified",
+      "evidence": "podman_compat"
+    }
+  ]
+}

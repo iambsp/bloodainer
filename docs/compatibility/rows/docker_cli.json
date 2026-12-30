@@ -1,0 +1,366 @@
+{
+  "row_set": "docker_cli",
+  "count": 60,
+  "rows": [
+    {
+      "id": "docker attach",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker bake",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker builder",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker checkpoint",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker commit",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker compose",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker config",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker container",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker context",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker cp",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker diff",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker events",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker exec",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker export",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker history",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker image",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker images",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker import",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker info",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker init",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker kill",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker load",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker login",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker logout",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker logs",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker manifest",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker network",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker node",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker pause",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker plugin",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker port",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker ps",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker pull",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker push",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker rename",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker restart",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker rmi",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker run",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker save",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker search",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker secret",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker service",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker stack",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker start",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker stats",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker stop",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker swarm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker system",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker tag",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker top",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker unpause",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker update",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker version",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker volume",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    },
+    {
+      "id": "docker wait",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+    }
+  ]
+}
