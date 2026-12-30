@@ -7,6 +7,8 @@ priv const MAX_IMAGES: u64 = 512
 priv const MAX_EVENTS: u64 = 256
 extern service BuildApiNative {
     fn head(fd: i32, mut out: [u8]) -> i32 = "ba_api_head"
+    fn private_dir(path: std.ffi.CStr) -> i32 = "ba_api_private_dir"
+    fn prepare(root: std.ffi.CStr, mut out: [u8]) -> i32 = "ba_api_prepare"
     fn stage(fd: i32, length: i64, root: std.ffi.CStr, mut out: [u8]) -> i32 = "ba_api_stage"
     fn cleanup(path: std.ffi.CStr) -> i32 = "ba_api_cleanup"
     fn commit_layout(source: std.ffi.CStr, destination: std.ffi.CStr) -> i32 = "ba_api_commit_layout"
@@ -809,7 +811,7 @@ pub fn serve_docker_api(
     mem_total_bytes: u64,
     ncpu: u32,
     owner_uid: u32,
-) -> u8 needs { BuildApiNative, ImageNative, BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+) -> u8 needs { BuildApiNative, ImageNative, ImageRegistryNative, BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     // Clean up any stale socket left after a crash before atomic 0600 bind.
     provide { std.mem.Arena } {
         let c_sock = std.ffi.CStr.from_str(sock_path) catch {
@@ -1089,8 +1091,96 @@ priv fn api_build(mut st: EngineState, fd: i32, state_path: str, raw_path: str, 
     response
 }
 
+priv fn api_pull_publish(mut st: EngineState, state_path: str, stage: str, repository: str, selector: str, tag: str, libpod: bool) -> str
+    needs { BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena, std.sys.Fs } {
+    let cache = "$state_path.cache"
+    let cache_c = std.ffi.CStr.from_str(cache) catch { _ => return json_err("500 Internal Server Error", "invalid pull cache path") }
+    if (BuildApiNative.private_dir(cache_c) != 0) {
+        return json_err("500 Internal Server Error", "could not open private pull cache")
+    }
+    let pulled = match (pull_dockerhub_oci(repository, selector, stage, "image", cache, true)) {
+        .Ok(result) => result
+        .Err(message) => return json_err("502 Bad Gateway", message)
+    }
+    if (!stored_digest_valid(pulled.manifest_digest) || !stored_digest_valid(pulled.registry_digest)) {
+        return json_err("500 Internal Server Error", "invalid pull digest")
+    }
+    let dst = "${st.image_root}/${pulled.manifest_digest[7..71]}"
+    let src_c = std.ffi.CStr.from_str(pulled.layout) catch { _ => return json_err("500 Internal Server Error", "invalid pull layout path") }
+    let dst_c = std.ffi.CStr.from_str(dst) catch { _ => return json_err("500 Internal Server Error", "invalid image store path") }
+    if (BuildApiNative.commit_layout(src_c, dst_c) < 0) {
+        return json_err("500 Internal Server Error", "could not publish pulled OCI layout")
+    }
+    let .Ok(config_id) = api_tag_layout(mut st, state_path, dst, pulled.manifest_digest, tag, pulled.registry_digest) else {
+        return json_err("500 Internal Server Error", "could not persist pulled image tag")
+    }
+    if (libpod) {
+        let id = config_id[7..71]
+        return http_resp("200 OK", "application/json", "{\"id\":\"$id\",\"images\":[\"$id\"]}
+")
+    }
+    http_resp("200 OK", "application/json", "{\"status\":\"Digest: ${pulled.registry_digest}\"}
+{\"status\":\"Pulled ${json_escape(tag)}\"}
+")
+}
+
+priv fn api_pull(mut st: EngineState, state_path: str, raw_path: str, libpod: bool) -> str
+    needs { BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
+    if (state_path == "") { return json_err("409 Conflict", "pulls require a persistent daemon state path") }
+    if (extract_query_param(raw_path, "fromSrc", "") != "") {
+        return json_err("501 Not Implemented", "image import is unsupported")
+    }
+    let platform = api_url_value(extract_query_param(raw_path, "platform", "linux/arm64"))
+    let arch = api_url_value(extract_query_param(raw_path, "arch", "arm64"))
+    let os = api_url_value(extract_query_param(raw_path, "os", "linux"))
+    if ((platform != "linux/arm64" && platform != "linux/arm64/v8" && platform != "") ||
+        (arch != "arm64" && arch != "") || (os != "linux" && os != "")) {
+        return json_err("400 Bad Request", "only linux/arm64 pulls are supported")
+    }
+    let key = if (libpod) { "reference" } else { "fromImage" }
+    let source = api_url_value(extract_query_param(raw_path, key, ""))
+    if (source == "") { return json_err("400 Bad Request", "an image reference is required") }
+    let at = source.find("@") catch { NotFound => source.len() }
+    let name = source[0..at].clone()
+    let slash = name.rfind("/") catch { NotFound => 0 }
+    let colon = name.rfind(":") catch { NotFound => name.len() }
+    let has_tag = colon < name.len() && colon > slash
+    let repository = if (has_tag) { name[0..colon].clone() } else { name.clone() }
+    let explicit_selector = api_url_value(extract_query_param(raw_path, "tag", ""))
+    let selector = if (at < source.len()) { source[(at + 1)..source.len()].clone() }
+        else if (has_tag) { name[(colon + 1)..name.len()].clone() }
+        else if (explicit_selector != "") { explicit_selector.clone() }
+        else { "latest" }
+    let selector_valid = if (selector.starts_with("sha256:")) { stored_digest_valid(selector) } else {
+        selector != "" && selector.len() <= 128 && is_safe_image_ref(selector) && !selector.contains("/") && !selector.contains(":") && !selector.contains("@")
+    }
+    if (!selector_valid || !is_safe_image_ref(repository) || repository.contains(":") || repository.contains("@")) {
+        return json_err("400 Bad Request", "invalid repository or selector")
+    }
+    let repo = if (repository.starts_with("docker.io/")) { repository[10..repository.len()].clone() } else { repository.clone() }
+    let first = repo.split("/")[0].clone()
+    if (repo.contains("/") && (first.contains(".") || first == "localhost")) {
+        return json_err("501 Not Implemented", "only anonymous Docker Hub pulls are supported")
+    }
+    let hub_repo = if (repo.contains("/")) { repo.clone() } else { "library/$repo" }
+    let tag = if (stored_digest_valid(selector)) { "$repository@$selector" } else { "$repository:$selector" }
+    let root = std.ffi.CStr.from_str(st.image_root) catch { _ => return json_err("500 Internal Server Error", "invalid image store path") }
+    let path = Vec.filled<u8>(4096, 0)
+    let n = BuildApiNative.prepare(root, mut path.items.slice_mut(0, 4096))
+    if (n <= 0) { return json_err("500 Internal Server Error", "could not stage registry pull") }
+    let stage = std.text.from_utf8_slice(path.items.slice_mut(0, n.to_u64())) catch {
+        _ => return json_err("500 Internal Server Error", "invalid pull staging path")
+    }
+    let response = api_pull_publish(mut st, state_path, stage, hub_repo, selector, tag, libpod)
+    let stage_c = std.ffi.CStr.from_str(stage) catch { _ => return response }
+    if (BuildApiNative.cleanup(stage_c) != 0) {
+        std.sys.Stdio.eprintln("image pull staging cleanup failed")
+    }
+    response
+}
+
 priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_path: str, mut header: Vec<u8>) -> str
-    needs { BaNative, BuildApiNative, ImageNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    needs { BaNative, BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let n = BuildApiNative.head(fd, mut header.items.slice_mut(0, 16384))
     if (n == 0) { return "" }
     if (n < 0) { return json_err("400 Bad Request", "invalid or incomplete HTTP header") }
@@ -1139,6 +1229,10 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     if (is_build) {
         let framed = if (has_te) { -1 } else { length.to_i64() }
         return api_build(mut st, fd, state_path, raw_path, framed, path == "/libpod/build")
+    }
+    if (method == "POST" && (path == "/images/create" || path == "/libpod/images/pull")) {
+        if (length != 0) { return json_err("501 Not Implemented", "image import is unsupported") }
+        return api_pull(mut st, state_path, raw_path, path.starts_with("/libpod/"))
     }
     let buf = std.bytes.Bytes.with_capacity(length)
     while (buf.len() < length) {
