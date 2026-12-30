@@ -7,6 +7,7 @@ Package {
             "ba_geteuid",
             "ba_unlink_path",
             "ba_set_sock_timeouts",
+            "ba_sha256_file",
             "ba_hvf_max_vcpus",
             "ba_hvf_guest_smoke_test",
             "ba_hvf_pl011_boot_test",

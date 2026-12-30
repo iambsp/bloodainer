@@ -1,3 +1,4 @@
+#include <CommonCrypto/CommonDigest.h>
 #include <Hypervisor/Hypervisor.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
@@ -39,6 +40,39 @@ static dispatch_once_t g_pressure_once = 0;
 static int32_t g_pressure_init_rc = 0;
 
 static int safe_mb_to_bytes(uint64_t size_mb, size_t *out);
+
+// Audited SHA-256 file digest using Apple CommonCrypto (streams in 64 KiB chunks).
+// Writes 64 lowercase hex chars + NUL terminator into `out_hex` (must be >= 65 bytes).
+// Never uses pre-alpha Blood crypto for OCI layer/manifest verification.
+int32_t ba_sha256_file(const char *path, uint8_t *out_hex, uint64_t out_cap) {
+    if (!path || !out_hex || out_cap < 65) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -2;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    uint8_t buf[65536];
+    for (;;) {
+        size_t n = fread(buf, 1, sizeof(buf), f);
+        if (n > 0) CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
+        if (n < sizeof(buf)) {
+            if (ferror(f)) {
+                fclose(f);
+                return -3;
+            }
+            break;
+        }
+    }
+    fclose(f);
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        out_hex[i * 2] = (uint8_t)hex[(digest[i] >> 4) & 0xF];
+        out_hex[i * 2 + 1] = (uint8_t)hex[digest[i] & 0xF];
+    }
+    out_hex[64] = 0;
+    return 0;
+}
 
 int32_t ba_set_pcore_qos(void) {
     return (int32_t)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
@@ -276,9 +310,13 @@ typedef struct {
     uint32_t queue_sel;
     uint32_t queue_num;
     uint32_t queue_ready;
+    uint64_t desc_addr;
+    uint64_t driver_addr;
+    uint64_t device_addr;
     uint32_t interrupt_status;
     uint32_t status;
     uint32_t notifies;
+    uint64_t reclaimed_bytes;
 } ba_virtio_dev_t;
 
 static uint32_t ba_virtio_read(const ba_virtio_dev_t *d, uint64_t off) {
@@ -314,11 +352,20 @@ static void ba_virtio_write(ba_virtio_dev_t *d, uint64_t off, uint32_t val) {
         case 0x044: d->queue_ready = val & 1u; break;
         case 0x050: d->notifies++; break;
         case 0x064: d->interrupt_status &= ~val; break;
+        case 0x080: d->desc_addr = (d->desc_addr & 0xFFFFFFFF00000000ull) | val; break;
+        case 0x084: d->desc_addr = (d->desc_addr & 0x00000000FFFFFFFFull) | ((uint64_t)val << 32); break;
+        case 0x090: d->driver_addr = (d->driver_addr & 0xFFFFFFFF00000000ull) | val; break;
+        case 0x094: d->driver_addr = (d->driver_addr & 0x00000000FFFFFFFFull) | ((uint64_t)val << 32); break;
+        case 0x0A0: d->device_addr = (d->device_addr & 0xFFFFFFFF00000000ull) | val; break;
+        case 0x0A4: d->device_addr = (d->device_addr & 0x00000000FFFFFFFFull) | ((uint64_t)val << 32); break;
         case 0x070:
             d->status = val;
             if (val == 0) {
                 d->driver_features = 0;
                 d->queue_ready = 0;
+                d->desc_addr = 0;
+                d->driver_addr = 0;
+                d->device_addr = 0;
                 d->interrupt_status = 0;
             }
             break;

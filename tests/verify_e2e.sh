@@ -38,6 +38,12 @@ echo "=== 2c. dtb (pure Blood ARM64 Linux DTB v17) ==="
 "$BA" dtb /tmp/bloodainer-e2e.dtb
 rm -f /tmp/bloodainer-e2e.dtb
 
+echo "=== 2d. sha256 (audited Apple CommonCrypto vs shasum -a 256) ==="
+BA_SUM=$("$BA" sha256 "$DIR/LICENSE" | awk '{print $1}')
+SYS_SUM=$(shasum -a 256 "$DIR/LICENSE" | awk '{print $1}')
+[[ "$BA_SUM" == "$SYS_SUM" ]] || { echo "FAIL sha256 mismatch: $BA_SUM != $SYS_SUM"; exit 1; }
+echo "PASS sha256: $BA_SUM"
+
 echo "=== 3. reclaim-bench 256 ==="
 "$BA" reclaim-bench 256
 

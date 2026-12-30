@@ -246,6 +246,16 @@ pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdlin
     f.prop_bytes("interrupts", t_irqs.view_of())
     f.end_node()
 
+    // /virtio_mmio@0a000000 (virtio-balloon v2 with VIRTIO_BALLOON_F_REPORTING)
+    f.begin_node("virtio_mmio@0a000000")
+    f.prop_str("compatible", "virtio,mmio")
+    f.prop_u64_pair("reg", 0x0a000000, 0x00001000)
+    let v_irqs = std.bytes.Bytes.with_capacity(12)
+    v_irqs.push_u32_be(0); v_irqs.push_u32_be(16); v_irqs.push_u32_be(1) // SPI 48 (16+32), edge-rising
+    f.prop_bytes("interrupts", v_irqs.view_of())
+    f.prop_empty("dma-coherent")
+    f.end_node()
+
     f.end_node()
     f.finish()
 }
