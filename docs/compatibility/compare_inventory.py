@@ -79,12 +79,19 @@ def compare(rows_dir):
         ok, _, _, _ = check_set("podman_linux_cli_flags", pod_linux["flags"], rows_dir)
         all_ok = all_ok and ok
 
-    # Cross-check: every flag row's command must exist in its canonical command row set
-    print("\n=== Flag-to-Command Cross-Check ===")
+    pod_rem_cmds_path = UP / "podman_remote_cli_commands.json"
+    if pod_rem_cmds_path.exists():
+        pod_rem_cmds = json.loads(pod_rem_cmds_path.read_text())
+        ok, _, _, _ = check_set("podman_remote_cli", pod_rem_cmds["commands"], rows_dir)
+        all_ok = all_ok and ok
+
+    # Cross-check: every flag row's command must exist in its canonical command row set (all 5 flag sources)
+    print("\n=== Flag-to-Command Cross-Check (5/5 flag sources) ===")
     for cmd_set, flag_set in [
         ("docker_cli", "docker_cli_flags"),
         ("docker_compose", "docker_compose_flags"),
         ("docker_buildx", "docker_buildx_flags"),
+        ("podman_remote_cli", "podman_cli_flags"),
         ("podman_cli", "podman_linux_cli_flags"),
     ]:
         cf = Path(rows_dir) / f"{cmd_set}.json"
