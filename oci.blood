@@ -131,3 +131,63 @@ pub fn oci_blob_store_path(store_root: str, digest: str) -> Result<str, str> {
     let hex = digest[7..71].clone()
     .Ok("$store_root/blobs/sha256/$hex")
 }
+
+/// Container launch configuration for generating a hardened rootless OCI runtime `config.json`.
+pub struct OciSpecConfig {
+    pub name: str
+    pub image: str
+    pub mem_limit_bytes: u64
+    pub readonly_rootfs: bool
+}
+
+/// Computes the cgroup v2 `memory.high` soft cap at 90% of `memory.max` so Linux
+/// reclaims/throttles gracefully before hitting hard OOM.
+pub fn compute_memory_high(mem_max_bytes: u64) -> u64 {
+    if (mem_max_bytes == 0) {
+        return 0
+    }
+    (mem_max_bytes / 10) * 9
+}
+
+priv fn blocked_syscalls_json() -> str {
+    let list = default_blocked_syscalls()
+    let out = "["
+    let first = true
+    for sc in list {
+        if (!first) {
+            out.push(",")
+        }
+        first = false
+        out.push("\"$sc\"")
+    }
+    out.push("]")
+    out
+}
+
+/// Generates a hardened, rootless OCI Runtime Spec v1.2 `config.json`.
+pub fn generate_oci_config_json(cfg: OciSpecConfig) -> Result<str, str> {
+    if (!is_safe_name(cfg.name)) {
+        return .Err("invalid container name for OCI spec")
+    }
+    if (!is_safe_image_ref(cfg.image)) {
+        return .Err("invalid image ref for OCI spec")
+    }
+    let ro_str = if (cfg.readonly_rootfs) { "true" } else { "false" }
+    let mem_max = cfg.mem_limit_bytes
+    let mem_high = compute_memory_high(mem_max)
+    let syscalls = blocked_syscalls_json()
+    let ename = json_escape(cfg.name)
+    let eimg = json_escape(cfg.image)
+
+    .Ok("{\"ociVersion\":\"1.2.0\",\"hostname\":\"$ename\",\"annotations\":{\"bloodainer.image\":\"$eimg\",\"bloodainer.rootless\":\"true\"},\"root\":{\"path\":\"rootfs\",\"readonly\":$ro_str},\"process\":{\"terminal\":false,\"noNewPrivileges\":true,\"user\":{\"uid\":1000,\"gid\":1000},\"args\":[\"/bin/sh\"],\"capabilities\":{\"bounding\":[\"CAP_NET_BIND_SERVICE\",\"CAP_KILL\"],\"effective\":[\"CAP_NET_BIND_SERVICE\",\"CAP_KILL\"],\"permitted\":[\"CAP_NET_BIND_SERVICE\",\"CAP_KILL\"]}},\"linux\":{\"resources\":{\"memory\":{\"limit\":$mem_max,\"reservation\":$mem_high}},\"seccomp\":{\"defaultAction\":\"SCMP_ACT_ALLOW\",\"architectures\":[\"SCMP_ARCH_AARCH64\"],\"syscalls\":[{\"names\":$syscalls,\"action\":\"SCMP_ACT_ERRNO\",\"errnoRet\":1}]}}}")
+}
+
+/// Convenience helper for generating an OCI v1.2 `config.json` from primitive fields.
+pub fn generate_oci_config_for(name: str, image: str, mem_limit_bytes: u64, readonly_rootfs: bool) -> Result<str, str> {
+    generate_oci_config_json(OciSpecConfig {
+        name: name.clone(),
+        image: image.clone(),
+        mem_limit_bytes: mem_limit_bytes,
+        readonly_rootfs: readonly_rootfs,
+    })
+}

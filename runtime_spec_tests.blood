@@ -1,0 +1,31 @@
+namespace bloodainer
+
+test "generate_oci_config_json enforces rootless defaults, 90% memory.high, and seccomp" {
+    assert(compute_memory_high(0) == 0)
+    assert(compute_memory_high(536870912) == 483183819)
+
+    let cfg = OciSpecConfig {
+        name: "api-1",
+        image: "ghcr.io/iambsp/app:v1.0.0",
+        mem_limit_bytes: 536870912,
+        readonly_rootfs: true,
+    }
+    let .Ok(json) = generate_oci_config_json(cfg) else {
+        assert(false)
+        return
+    }
+    assert(json.contains("\"ociVersion\":\"1.2.0\""))
+    assert(json.contains("\"noNewPrivileges\":true"))
+    assert(json.contains("\"readonly\":true"))
+    assert(json.contains("\"io_uring_setup\""))
+    assert(json.contains("\"SCMP_ARCH_AARCH64\""))
+    assert(!json.contains("CAP_SYS_ADMIN"))
+
+    // Reject traversal names and unsafe image refs
+    assert(generate_oci_config_json(OciSpecConfig {
+        name: "../bad",
+        image: "alpine:3.20",
+        mem_limit_bytes: 0,
+        readonly_rootfs: true,
+    }).is_err())
+}

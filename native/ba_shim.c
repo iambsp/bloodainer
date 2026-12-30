@@ -892,11 +892,17 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
         return -11;
     }
 
-    ba_virtio_dev_t vdev;
-    memset(&vdev, 0, sizeof(vdev));
-    vdev.base_gpa = virtio_gpa;
-    vdev.device_id = 5u;
-    vdev.device_features = (1ull << 1) | (1ull << 2) | (1ull << 3) | (1ull << 5) | (1ull << 32);
+    // 4-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net)
+    ba_virtio_dev_t vdevs[4];
+    memset(vdevs, 0, sizeof(vdevs));
+    vdevs[0].base_gpa = 0x0A000000ull; vdevs[0].device_id = 5u;  // balloon
+    vdevs[0].device_features = (1ull << 1) | (1ull << 2) | (1ull << 3) | (1ull << 5) | (1ull << 32);
+    vdevs[1].base_gpa = 0x0A001000ull; vdevs[1].device_id = 2u;  // blk
+    vdevs[1].device_features = (1ull << 13) | (1ull << 32);      // DISCARD | VERSION_1
+    vdevs[2].base_gpa = 0x0A002000ull; vdevs[2].device_id = 19u; // vsock
+    vdevs[2].device_features = (1ull << 32);                     // VERSION_1
+    vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
+    vdevs[3].device_features = (1ull << 32);                     // VERSION_1
 
     (void)hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull);
     (void)hv_vcpu_set_reg(vcpu, HV_REG_PC, ram_base + kern_off);
@@ -931,14 +937,36 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
                     uint64_t rval = (off == 0x18) ? 0x80ull : 0ull;
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
-            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x1000ull) {
-                uint64_t off = ipa - virtio_gpa;
+            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x4000ull) {
+                uint64_t slot = (ipa - virtio_gpa) / 0x1000ull;
+                uint64_t off = (ipa - virtio_gpa) % 0x1000ull;
                 if (wnr) {
                     uint64_t val = 0;
                     if (srt < 31) (void)hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val);
-                    ba_virtio_write(&vdev, off, (uint32_t)(val & 0xFFFFFFFFu));
+                    ba_virtio_write(&vdevs[slot], off, (uint32_t)(val & 0xFFFFFFFFu));
+                    // Balloon slot 0 live RemapZero on QUEUE_NOTIFY
+                    if (slot == 0 && off == 0x050 &&
+                        vdevs[0].desc_addr >= ram_base &&
+                        vdevs[0].desc_addr + 16 <= ram_base + ram_sz) {
+                        struct { uint64_t addr; uint32_t len; uint16_t flags; uint16_t next; } gd;
+                        memcpy(&gd, (uint8_t *)hva + (vdevs[0].desc_addr - ram_base), sizeof(gd));
+                        if (gd.addr >= ram_base && gd.len >= BA_HOST_PAGE_SIZE &&
+                            gd.len <= (ram_base + ram_sz - gd.addr) &&
+                            (gd.addr % BA_HOST_PAGE_SIZE) == 0 &&
+                            (gd.len % BA_HOST_PAGE_SIZE) == 0) {
+                            void *p = (uint8_t *)hva + (gd.addr - ram_base);
+                            if (hv_vm_unmap(gd.addr, gd.len) == HV_SUCCESS &&
+                                mmap(p, gd.len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != MAP_FAILED &&
+                                hv_vm_map(p, gd.addr, gd.len, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) == HV_SUCCESS) {
+                                vdevs[0].reclaimed_bytes += gd.len;
+                                vdevs[0].interrupt_status |= 1u;
+                                (void)hv_gic_set_spi(48u, true);
+                                (void)hv_gic_set_spi(48u, false);
+                            }
+                        }
+                    }
                 } else if (srt < 31) {
-                    (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), ba_virtio_read(&vdev, off));
+                    (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), ba_virtio_read(&vdevs[slot], off));
                 }
             } else {
                 break;

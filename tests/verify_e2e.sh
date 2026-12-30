@@ -66,6 +66,13 @@ DISK_MODE=$(stat -f "%Lp" "$DISK")
 rm -f "$DISK"
 echo "PASS oci-parse + sparse disk 0600 + F_PUNCHHOLE trim"
 
+echo "=== 2f. oci-spec (rootless OCI v1.2 config.json validation) ==="
+SPEC_JSON=$("$BA" oci-spec "web-1" "ghcr.io/iambsp/app:v1" 512)
+echo "$SPEC_JSON" | python3 -m json.tool >/dev/null
+echo "$SPEC_JSON" | grep -q '"noNewPrivileges":true'
+echo "$SPEC_JSON" | grep -q '"io_uring_setup"'
+echo "PASS oci-spec: valid OCI v1.2 JSON with seccomp + noNewPrivileges"
+
 echo "=== 3. reclaim-bench 256 ==="
 "$BA" reclaim-bench 256
 
