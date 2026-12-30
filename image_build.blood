@@ -1,0 +1,418 @@
+namespace bloodainer
+
+priv const IMAGE_TEXT_LIMIT: u64 = 65536
+priv const IMAGE_FILE_LIMIT: u64 = 8388608
+priv const IMAGE_LAYER_LIMIT: u64 = 33554432
+
+priv fn image_path(path: str) -> bool {
+    if (path.len() == 0 || path.len() > 100) {
+        return false
+    }
+    for part in path.split("/") {
+        if (part == "" || part == "." || part == ".." || part.starts_with(".wh.")) {
+            return false
+        }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if (!((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+                b == 45 || b == 46 || b == 95)) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn image_read_text(fd: i32, path: str, optional: bool) -> Result<Option<str>, str>
+    needs { ImageNative, std.mem.Arena } {
+    let c_path = std.ffi.CStr.from_str(path) catch { _ => return .Err("invalid context path") }
+    let buffer = Vec.filled<u8>(IMAGE_TEXT_LIMIT, 0)
+    let mode: u64 = 0
+    let size = ImageNative.read(fd, c_path, mut buffer.items.slice_mut(0, IMAGE_TEXT_LIMIT), mut mode)
+    if (size == -2 && optional) {
+        return .Ok(.None)
+    }
+    if (size < 0) {
+        return .Err("cannot read regular context file $path (size limit 64 KiB)")
+    }
+    let data = std.text.from_utf8_slice(buffer.items.slice_mut(0, size.to_u64())) catch {
+        _ => return .Err("context control file must be UTF-8: $path")
+    }
+    for i in 0..data.len() {
+        let b = data.byte(i)
+        if (b < 32 && b != 9 && b != 10 && b != 13) {
+            return .Err("invalid control byte in $path")
+        }
+    }
+    .Ok(.Some(data))
+}
+
+priv fn image_ignore_file(fd: i32, recipe: str) -> Result<str, str>
+    needs { ImageNative, std.mem.Arena } {
+    for path in ["$recipe.dockerignore", ".containerignore", ".dockerignore"] {
+        match (image_read_text(fd, path, true)) {
+            .Ok(.Some(data)) => return .Ok(data),
+            .Ok(.None) => (),
+            .Err(message) => return .Err(message),
+        }
+    }
+    .Ok("")
+}
+
+// Match supported Docker/Podman glob syntax against the entire relative path.
+priv fn image_glob(pattern: str, path: str) -> bool {
+    let row = Vec.filled<bool>(path.len() + 1, false)
+    row.items[0] = true
+    let next = Vec.filled<bool>(path.len() + 1, false)
+    let p: u64 = 0
+    while (p < pattern.len()) {
+        let token = pattern.byte(p)
+        for i in 0..(path.len() + 1) {
+            next.items[i] = false
+        }
+        if (token == 42) {
+            let deep = p + 1 < pattern.len() && pattern.byte(p + 1) == 42
+            if (deep && p + 2 < pattern.len()) {
+                // A validated **/ can skip zero or more complete components.
+                let seen = false
+                for i in 0..(path.len() + 1) {
+                    if (i > 0 && path.byte(i - 1) == 47 && seen) {
+                        next.items[i] = true
+                    }
+                    if (row.items[i]) {
+                        seen = true
+                        next.items[i] = true
+                    }
+                }
+                p = p + 2
+            } else {
+                next.items[0] = row.items[0]
+                for i in 1..(path.len() + 1) {
+                    next.items[i] = row.items[i] || (next.items[i - 1] && (deep || path.byte(i - 1) != 47))
+                }
+                if (deep) {
+                    p = p + 1
+                }
+            }
+        } else {
+            for i in 1..(path.len() + 1) {
+                next.items[i] = row.items[i - 1] &&
+                    (token == path.byte(i - 1) || (token == 63 && path.byte(i - 1) != 47))
+            }
+        }
+        for i in 0..(path.len() + 1) {
+            row.items[i] = next.items[i]
+        }
+        p = p + 1
+    }
+    if (row.items[path.len()]) {
+        return true
+    }
+    for i in 0..path.len() {
+        if (row.items[i] && path.byte(i) == 47) {
+            return true
+        }
+    }
+    false
+}
+
+priv struct ImageIgnore {
+    pattern: str
+    include: bool
+}
+
+priv fn image_ignore_rules(contents: str) -> Result<Vec<ImageIgnore>, str> {
+    let rules = Vec.new<ImageIgnore>()
+    for line in contents.split("\n") {
+        let pattern = line.trim().clone()
+        if (pattern == "" || pattern == "." || line.starts_with("#")) {
+            continue
+        }
+        let include = pattern.starts_with("!")
+        if (include) {
+            pattern = pattern[1..pattern.len()].trim().clone()
+        }
+        if (pattern.starts_with("/")) {
+            pattern = pattern[1..pattern.len()].clone()
+        }
+        if (pattern.ends_with("/")) {
+            pattern = pattern[0..(pattern.len() - 1)].clone()
+        }
+        if (rules.len() == 256 || pattern.len() == 0 || pattern.len() > 100) {
+            return .Err("unsupported ignore rule length or count")
+        }
+        for part in pattern.split("/") {
+            if (part == "**") {
+                continue
+            }
+            if (part == "" || part == "." || part == ".." || part.contains("**")) {
+                return .Err("unsupported ignore path component")
+            }
+            for i in 0..part.len() {
+                let b = part.byte(i)
+                if (b == 42 || b == 63) {
+                    continue
+                }
+                if (!((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) ||
+                    b == 45 || b == 46 || b == 95)) {
+                    return .Err("unsupported ignore pattern; use literal components, *, ?, ** or !")
+                }
+            }
+        }
+        rules.push(ImageIgnore { pattern: pattern.clone(), include: include })
+    }
+    .Ok(rules)
+}
+
+priv fn image_ignored(rules: Vec<ImageIgnore>, path: str) -> bool {
+    let excluded = false
+    for i in 0..rules.len() {
+        let rule = rules.items[i]
+        if (image_glob(rule.pattern, path)) {
+            excluded = !rule.include
+        }
+    }
+    excluded
+}
+
+// OCI uses the Dockerfile's JSON exec form verbatim after validation.
+priv fn image_exec_array(value: str) -> bool {
+    if (!value.starts_with("[") || !value.ends_with("]")) {
+        return false
+    }
+    let cursor: u64 = 1
+    let limit = value.len() - 1
+    while (cursor < limit && (value.byte(cursor) == 32 || value.byte(cursor) == 9)) {
+        cursor = cursor + 1
+    }
+    if (cursor == limit) {
+        return true
+    }
+    while (cursor < limit) {
+        if (value.byte(cursor) != 34) {
+            return false
+        }
+        cursor = cursor + 1
+        while (cursor < limit && value.byte(cursor) != 34) {
+            let b = value.byte(cursor)
+            if (b < 32) {
+                return false
+            }
+            if (b == 92) {
+                cursor = cursor + 1
+                if (cursor >= limit) {
+                    return false
+                }
+                let escaped = value.byte(cursor)
+                if (escaped != 34 && escaped != 47 && escaped != 92 && escaped != 98 &&
+                    escaped != 102 && escaped != 110 && escaped != 114 && escaped != 116) {
+                    return false
+                }
+            }
+            cursor = cursor + 1
+        }
+        if (cursor == limit) {
+            return false
+        }
+        cursor = cursor + 1
+        while (cursor < limit && (value.byte(cursor) == 32 || value.byte(cursor) == 9)) {
+            cursor = cursor + 1
+        }
+        if (cursor == limit) {
+            return true
+        }
+        if (value.byte(cursor) != 44) {
+            return false
+        }
+        cursor = cursor + 1
+        while (cursor < limit && (value.byte(cursor) == 32 || value.byte(cursor) == 9)) {
+            cursor = cursor + 1
+        }
+    }
+    false
+}
+
+priv fn image_copy_tokens(args: str) -> Result<(str, str), str> {
+    let words = Vec.new<str>()
+    for word in args.split(" ") {
+        if (word != "") {
+            words.push(word.clone())
+        }
+    }
+    if (words.len() != 2 || !image_path(words.items[0]) || !words.items[1].starts_with("/") ||
+        words.items[0].starts_with("--")) {
+        return .Err("COPY requires one literal relative file and an absolute destination")
+    }
+    let source = words.items[0]
+    let absolute = words.items[1]
+    let target = absolute[1..absolute.len()].clone()
+    if (absolute.ends_with("/")) {
+        let base = source.clone()
+        for part in source.split("/") {
+            base = part.clone()
+        }
+        target = "$target$base"
+    }
+    if (!image_path(target)) {
+        return .Err("unsupported COPY destination")
+    }
+    .Ok((source.clone(), target))
+}
+
+priv fn image_copy_file(fd: i32, source: str, target: str, mut tar: std.bytes.Bytes,
+    mut files: Vec<str>, mut dirs: Vec<str>, mut data: [u8]) -> Result<bool, str>
+    needs { ImageNative, std.mem.Arena } {
+    for i in 0..files.len() {
+        let file = files.items[i]
+        if (target == file || target.starts_with("$file/") || file.starts_with("$target/")) {
+            return .Err("COPY destination overlaps a previous file; use distinct targets")
+        }
+    }
+    let c_source = std.ffi.CStr.from_str(source) catch { _ => return .Err("invalid COPY source") }
+    let executable: u64 = 0
+    let size = ImageNative.read(fd, c_source, mut data, mut executable)
+    if (size < 0) {
+        return .Err("COPY requires a regular, singly linked local file at $source (size limit 8 MiB)")
+    }
+    if (tar.len() + size.to_u64() + 2048 + 512 * target.len() > IMAGE_LAYER_LIMIT) {
+        return .Err("COPY exceeds layer size limit")
+    }
+    for i in 0..target.len() {
+        if (target.byte(i) == 47) {
+            let dir = target[0..i].clone()
+            let present = false
+            for j in 0..dirs.len() {
+                if (dirs.items[j] == dir) {
+                    present = true
+                }
+            }
+            if (!present) {
+                image_tar_entry(mut tar, dir, std.bytes.Bytes.new().view_of(), 493, 53)
+                dirs.push(dir.clone())
+            }
+        }
+    }
+    let mode: u64 = if (executable == 1) { 493 } else { 420 }
+    image_tar_entry(mut tar, target, data[0..size.to_u64()], mode, 48)
+    files.push(target.clone())
+    .Ok(true)
+}
+
+priv fn image_process_field(key: str, value: str, prior: str) -> str {
+    if (value == "") {
+        return prior.clone()
+    }
+    let sep = if (prior == "") { "" } else { "," }
+    "$prior$sep\"$key\":$value"
+}
+
+priv fn image_read_recipe(fd: i32, recipe: str, output: str, reference: str) -> Result<str, str>
+    needs { ImageNative, std.mem.Arena } {
+    let source = ""
+    match (image_read_text(fd, recipe, false)) {
+        .Ok(.Some(data)) => { source = data }
+        .Ok(.None) => return .Err("recipe is missing"),
+        .Err(message) => return .Err(message),
+    }
+    let ignore = ""
+    match (image_ignore_file(fd, recipe)) {
+        .Ok(data) => { ignore = data }
+        .Err(message) => return .Err(message),
+    }
+    let rules = match (image_ignore_rules(ignore)) {
+        .Ok(parsed) => parsed,
+        .Err(message) => return .Err(message),
+    }
+    let tar = std.bytes.Bytes.new()
+    let files = Vec.new<str>()
+    let dirs = Vec.new<str>()
+    let input = Vec.filled<u8>(IMAGE_FILE_LIMIT, 0)
+    let from = false
+    let entrypoint = ""
+    let cmd = ""
+    for raw in source.split("\n") {
+        let line = raw.trim()
+        if (line.starts_with("#")) {
+            let comment = line[1..line.len()].trim()
+            if (comment.starts_with("syntax=") || comment.starts_with("escape=") || comment.starts_with("check=")) {
+                return .Err("Dockerfile parser directives are unsupported")
+            }
+            continue
+        }
+        if (line == "") {
+            continue
+        }
+        let end: u64 = 0
+        while (end < line.len() && line.byte(end) != 32 && line.byte(end) != 9) {
+            end = end + 1
+        }
+        let op = line[0..end]
+        let args = line[end..line.len()].trim()
+        if (!from) {
+            if (op != "FROM" || args != "scratch") {
+                return .Err("first instruction must be FROM scratch")
+            }
+            from = true
+        } else if (op == "COPY") {
+            if (files.len() == 128) {
+                return .Err("too many COPY instructions")
+            }
+            let (file, target) = match (image_copy_tokens(args)) {
+                .Ok(pair) => pair,
+                .Err(message) => return .Err(message),
+            }
+            if (image_ignored(rules, file)) {
+                return .Err("COPY source is excluded by context ignore rules: $file")
+            }
+            match (image_copy_file(fd, file, target, mut tar, mut files, mut dirs, mut input.items.slice_mut(0, IMAGE_FILE_LIMIT))) {
+                .Ok(_) => (),
+                .Err(message) => return .Err(message),
+            }
+        } else if (op == "ENTRYPOINT" || op == "CMD") {
+            if (!image_exec_array(args)) {
+                return .Err("$op requires a JSON string array in exec form")
+            }
+            if (op == "ENTRYPOINT") {
+                entrypoint = args.clone()
+            } else {
+                cmd = args.clone()
+            }
+        } else if (op == "RUN") {
+            return .Err("RUN requires an isolated guest build executor and is unsupported")
+        } else {
+            return .Err("unsupported Dockerfile instruction: $op")
+        }
+    }
+    if (!from) {
+        return .Err("missing FROM scratch")
+    }
+    if (tar.len() > 0) {
+        for _ in 0..1024 {
+            tar.push_byte(0)
+        }
+    }
+    let fields = image_process_field("Entrypoint", entrypoint, "")
+    fields = image_process_field("Cmd", cmd, fields)
+    image_write_layout(output, reference, "{$fields}", tar.view_of())
+}
+
+pub fn build_scratch_oci(context: str, recipe: str, output: str, reference: str) -> Result<str, str>
+    needs { ImageNative, std.mem.Arena } {
+    if (!image_path(recipe) || reference.len() == 0 || reference.len() > 128) {
+        return .Err("invalid recipe path or OCI reference")
+    }
+    for i in 0..reference.len() {
+        let b = reference.byte(i)
+        if (b < 33 || b > 126) {
+            return .Err("invalid OCI reference")
+        }
+    }
+    let root = std.ffi.CStr.from_str(context) catch { _ => return .Err("invalid context path") }
+    let fd = ImageNative.context(root)
+    if (fd < 0) {
+        return .Err("cannot open local context directory (errno $fd)")
+    }
+    let result = image_read_recipe(fd, recipe, output, reference)
+    let _ = ImageNative.close(fd)
+    result
+}
