@@ -40,7 +40,7 @@ Call `build_scratch_oci(context: str, recipe: str, output: str, reference: str) 
 
 The integration verifier checks every descriptor against both the stored digest and size, inspects tar contents and mode, compares identical rebuilds and changed marker/config builds, and exercises concurrent publication and failure cases. ORAS 1.5.0 resolves the annotated reference and copies the layout and its three blobs into another local OCI layout byte for byte. macOS BSD tar reads the uncompressed layer. These are standalone builder and local OCI reader results. Stock Docker BuildKit and Podman build comparisons require a separately provisioned engine and were not run.
 
-The OCI distribution path needs pinned manifest and platform selection, descriptor and uncompressed DiffID checks, bounded anonymous TLS transfers, safe handling of gzip/zstd layers and whiteouts, and a verified cache with quotas. A complete Dockerfile frontend additionally needs full ignore and copy semantics, multi-stage inputs and inheritance, variable expansion, metadata instructions, and guest-backed execution with explicit mount, network, and secret policies. BuildKit LLB, exporters and cache protocols and Podman CLI/Buildah options are separate compatibility surfaces.
+The registry support below covers anonymous Docker Hub OCI pulls. Remaining distribution work includes other registries, Docker-schema media types, zstd, cache eviction, and guest application of registry layers and whiteouts. A complete Dockerfile frontend additionally needs full ignore and copy semantics, multi-stage inputs and inheritance, variable expansion, metadata instructions, and guest-backed execution with explicit mount, network, and secret policies. BuildKit LLB, exporters and cache protocols and Podman CLI/Buildah options are separate compatibility surfaces.
 
 - [OCI Image Layout](https://specs.opencontainers.org/image-spec/image-layout/)
 - [OCI Image Config and DiffIDs](https://specs.opencontainers.org/image-spec/config/)
@@ -51,3 +51,19 @@ The OCI distribution path needs pinned manifest and platform selection, descript
 - [Docker OCI exporter](https://docs.docker.com/build/exporters/oci-docker/)
 - [BuildKit](https://github.com/moby/buildkit)
 - [Podman build](https://docs.podman.io/en/latest/markdown/podman-build.1.html)
+
+## Anonymous Docker Hub pulls
+
+```sh
+mkdir -m 700 "$scratch/cache" "$scratch/state.images"
+"$scratch/bloodainer-image-build" pull library/busybox 1.37.0 "$scratch/state.images" image "$scratch/cache" digest
+python3 tests/image-build/verify_pull.py
+```
+
+After including the scratch builder integration, add `image_pull.blood` and `native/ba_image_pull.c`. In the main package append `ba_image_get`, `ba_image_gzip_digest`, `ba_image_cache`, `ba_image_cache_read`, `ba_image_cache_store`, and `ba_image_publish_pull` to `ffi.symbols`. Append `native/ba_image_pull.c` to `ffi.macos.c_sources` and `"z"` to `ffi.macos.libs`.
+
+Call `pull_dockerhub_oci(repository, selector, output, reference, cache_path, digest_directory) -> Result<OciPullResult, str>` within `provide { ImageNative, ImageRegistryNative, std.mem.Arena }`. Use repository `library/busybox` and a tag or a SHA-256 digest as the selector. For the state resolver use `output = state_path + ".images"`, `reference = "image"`, and `digest_directory = true`. This writes under `<output>/<manifest digest hex>`. Pass false for an exact output directory. The result exposes the registry response digest, the selected image manifest digest, the published layout path, and the number of layer cache hits. Use the selected manifest digest for storage identity. Publishing to an occupied layout returns an error and preserves it.
+
+The transport uses system curl with TLS verification, an empty inherited configuration environment, and an anonymous, pull-scoped token. The Blood verifier checks the registry manifest digest header, explicit digest selectors, unique linux/arm64 v8 platform selection, config/media types, descriptor sizes, compressed layer digests, and uncompressed DiffIDs. It accepts OCI tar or single-member gzip layers, streams inflate into bounded hashing buffers, and leaves layer application to the guest loader. Metadata limits are 64 KiB for index/config and 8 KiB for the selected manifest. Pulls accept up to 32 layers, 8 MiB stored and 64 MiB inflated per layer, and 32 MiB stored and 128 MiB inflated per image.
+
+Use a private cache on the output filesystem. The cache bounds stored bytes at 128 MiB and has no automatic eviction. Publication hard-links verified immutable cached layers into the layout and writes metadata independently. Every cache hit is reverified. Metadata is fetched again so tag resolution stays current. Treat both cache blobs and layout blobs as immutable. A failed pull may leave verified layer blobs in the cache, while the layout reference remains unpublished.
