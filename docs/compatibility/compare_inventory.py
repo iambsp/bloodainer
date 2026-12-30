@@ -79,6 +79,28 @@ def compare(rows_dir):
         ok, _, _, _ = check_set("podman_linux_cli_flags", pod_linux["flags"], rows_dir)
         all_ok = all_ok and ok
 
+    # Cross-check: every flag row's command must exist in its canonical command row set
+    print("\n=== Flag-to-Command Cross-Check ===")
+    for cmd_set, flag_set in [
+        ("docker_cli", "docker_cli_flags"),
+        ("docker_compose", "docker_compose_flags"),
+        ("docker_buildx", "docker_buildx_flags"),
+        ("podman_cli", "podman_linux_cli_flags"),
+    ]:
+        cf = Path(rows_dir) / f"{cmd_set}.json"
+        ff = Path(rows_dir) / f"{flag_set}.json"
+        if not cf.exists() or not ff.exists():
+            continue
+        cmds = {r["id"] for r in json.loads(cf.read_text())["rows"]}
+        flags = [r["id"] for r in json.loads(ff.read_text())["rows"]]
+        orphans = sorted({f.split("::", 1)[0] for f in flags if f.split("::", 1)[0] not in cmds})
+        ok = len(orphans) == 0
+        tag = "PASS" if ok else "FAIL"
+        print(f"  [{tag}] {flag_set} -> {cmd_set}: orphan_commands={len(orphans)}")
+        if orphans:
+            print(f"         sample orphans: {orphans[:5]}")
+            all_ok = False
+
     # Separate 38-category summary check
     inv = json.loads(INV_PATH.read_text())
     counts = Counter(item["status"] for item in inv["items"])

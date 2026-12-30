@@ -1,108 +1,204 @@
 {
   "row_set": "docker_buildx",
-  "count": 17,
+  "count": 33,
   "rows": [
+    {
+      "id": "docker buildx",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
     {
       "id": "docker buildx bake",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx build",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx create",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx dap",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx dap build",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx dial-stdio",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx du",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx history",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history export",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history import",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history inspect",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history inspect attachment",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history logs",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history ls",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history open",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history rm",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx history trace",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx imagetools",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx imagetools create",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx imagetools inspect",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx inspect",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx ls",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx policy",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx policy eval",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx policy test",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx prune",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx replay",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
+    },
+    {
+      "id": "docker buildx replay build",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx rm",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx stop",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx use",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     },
     {
       "id": "docker buildx version",
       "kind": "cli_command",
       "status": "missing",
-      "evidence": "local docker buildx --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (33 paths)"
     }
   ]
 }

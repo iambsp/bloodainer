@@ -1,366 +1,1560 @@
 {
   "row_set": "docker_cli",
-  "count": 60,
+  "count": 259,
   "rows": [
+    {
+      "id": "docker",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
     {
       "id": "docker attach",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker bake",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker build",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker builder",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder bake",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder dap",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder dap build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder dial-stdio",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder du",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history export",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history import",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history inspect attachment",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history logs",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history open",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder history trace",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder imagetools",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder imagetools create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder imagetools inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder policy",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder policy eval",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder policy test",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder prune",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder replay",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder replay build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder stop",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder use",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker builder version",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker buildx",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx bake",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx dap",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx dap build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx dial-stdio",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx du",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history export",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history import",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history inspect attachment",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history logs",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history open",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx history trace",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx imagetools",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx imagetools create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx imagetools inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx policy",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx policy eval",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx policy test",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx prune",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx replay",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx replay build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx stop",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx use",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker buildx version",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker checkpoint",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker checkpoint create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker checkpoint ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker checkpoint rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker commit",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker compose",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose attach",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose bridge",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose bridge convert",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose commit",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose config",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose cp",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose down",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose events",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose exec",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose export",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose images",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose kill",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose logs",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose pause",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose port",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose ps",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose publish",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose pull",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose push",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose restart",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose run",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose scale",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose start",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose stats",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose stop",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose top",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose unpause",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose up",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose version",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose volumes",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose wait",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker compose watch",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker config",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker config create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker config inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker config ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker container",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container attach",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container commit",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container cp",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container exec",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container export",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container kill",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container logs",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container prune",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container restart",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container run",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container start",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container stats",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container stop",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker container update",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker context",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker context create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker context inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker context ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker context rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker context update",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker cp",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker create",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker diff",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker events",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker exec",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker export",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker history",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker image",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image build",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image history",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image import",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image load",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image prune",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image pull",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image push",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker image save",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker images",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker import",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker info",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker init",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker inspect",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker kill",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker load",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker login",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker logout",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker logs",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker manifest",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker manifest annotate",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker manifest create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker manifest inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker manifest push",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker network",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker network connect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker network create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker network disconnect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker network inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker network ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker network prune",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker network rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker node",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker node inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker node ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker node ps",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker node rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker node update",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker pause",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker plugin",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker plugin create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker plugin disable",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker plugin enable",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker plugin inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker plugin install",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker plugin ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker plugin rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker plugin upgrade",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker port",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker ps",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker pull",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker push",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker rename",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker restart",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker rm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker rmi",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker run",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker save",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker search",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker secret",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker secret create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker secret inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker secret ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker service",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker service create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker service inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker service logs",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker service ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker service ps",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker service rollback",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker service scale",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker service update",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker stack",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker stack config",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker stack deploy",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker stack ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker stack ps",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker stack rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker stack services",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker start",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker stats",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker stop",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker swarm",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker swarm ca",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker swarm init",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker swarm join",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker swarm join-token",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker swarm leave",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker swarm unlock-key",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker swarm update",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker system",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker system df",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker system events",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker system info",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker system prune",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker tag",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker top",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker unpause",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker update",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker version",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker volume",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker volume create",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker volume inspect",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker volume ls",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker volume prune",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker volume rm",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
+    },
+    {
+      "id": "docker volume update",
+      "kind": "cli_command",
+      "status": "unverified",
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     },
     {
       "id": "docker wait",
       "kind": "cli_command",
       "status": "unverified",
-      "evidence": "local /usr/local/bin/docker --help (max_depth=1)"
+      "evidence": "reconciled canonical union of max_depth=1 and full-depth cycle-guarded --help (259 paths)"
     }
   ]
 }
