@@ -1,3 +1,4 @@
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -238,13 +239,17 @@ int32_t ba_api_cleanup(const char *path) {
     FTS *tree = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
     if (!tree) return -1;
     int rc = 0;
-    FTSENT *entry;
-    while ((entry = fts_read(tree))) {
+    for (;;) {
+        errno = 0;
+        FTSENT *entry = fts_read(tree);
+        if (!entry) {
+            if (errno) rc = -1;
+            break;
+        }
         if (entry->fts_info == FTS_D) continue;
         if (entry->fts_info == FTS_DP ? rmdir(entry->fts_accpath) : unlink(entry->fts_accpath)) rc = -1;
     }
-    if (errno) rc = -1;
-    fts_close(tree);
+    if (fts_close(tree)) rc = -1;
     return rc;
 }
 
@@ -296,7 +301,44 @@ done:
     return rc ? rc : n;
 }
 
+int32_t ba_api_lock(const char *path) {
+    char lock[PATH_MAX];
+    int n = snprintf(lock, sizeof(lock), "%s.lock", path);
+    if (n < 0 || (size_t)n >= sizeof(lock)) return -1;
+    int fd = open(lock, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+        st.st_nlink != 1 || (st.st_mode & 077) || flock(fd, LOCK_EX | LOCK_NB)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int32_t ba_api_remove_stale_socket(const char *path) {
+    struct stat st;
+    if (lstat(path, &st)) return errno == ENOENT ? 0 : -1;
+    if (!S_ISSOCK(st.st_mode) || st.st_uid != geteuid()) return -1;
+    return unlink(path);
+}
+
 int32_t ba_api_commit_layout(const char *source, const char *destination) {
-    if (renamex_np(source, destination, RENAME_EXCL)) return errno == EEXIST ? 1 : -1;
-    return 0;
+    char parent[PATH_MAX];
+    size_t n = strlen(destination);
+    if (n >= sizeof(parent)) return -1;
+    memcpy(parent, destination, n + 1);
+    char *slash = strrchr(parent, '/');
+    if (!slash || slash == parent) return -1;
+    *slash = 0;
+    int dir = open(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return -1;
+    int rc;
+    if (renameatx_np(AT_FDCWD, source, dir, slash + 1, RENAME_EXCL)) {
+        rc = errno == EEXIST ? 1 : -1;
+    } else {
+        rc = fsync(dir);
+    }
+    close(dir);
+    return rc;
 }
