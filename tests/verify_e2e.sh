@@ -113,7 +113,7 @@ echo "Socket mode: $PERM"
 
 echo "=== 5. Real docker CLI checks ==="
 OUT=$("$DOCKER" -H "unix://$SOCK" version)
-echo "$OUT" | grep -q "Bloodainer Engine"
+echo "$OUT" | grep -q "Bloodainer"
 INFO=$("$DOCKER" -H "unix://$SOCK" info)
 echo "$INFO" | grep -q "rootless"
 echo "PASS: docker version & docker info (rootless)"

@@ -208,17 +208,7 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
             }
         }
         if (workload) {
-            match (run_guest_capture(c_img, initrd, ram_mb, dtb.view_of())) {
-                .Err(message) => {
-                    std.sys.Stdio.eprintln(message)
-                    return 125
-                },
-                .Ok(result) => {
-                    std.sys.Stdio.write_out(result.stdout.view_of()) catch { _ => return 125 }
-                    std.sys.Stdio.write_err_bytes(result.stderr.view_of()) catch { _ => return 125 }
-                    return result.status
-                },
-            }
+            return write_guest_result(run_guest_capture(c_img, initrd, ram_mb, dtb.view_of()))
         }
         let empty = std.bytes.Bytes.new()
         let exits = BaNative.hvf_boot(c_img, initrd, ram_mb, dtb.view_of(), mut empty.slice_mut(0, 0))
@@ -229,6 +219,35 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
             std.sys.Stdio.eprintln("boot failed rc=$exits")
             1
         }
+    }
+}
+
+/// Synchronous, one-shot executor for a resolved OCI layout. The caller owns
+/// asynchronous lifecycle, persistence, and delivery to any client sessions.
+pub fn run_verified_oci_capture(image: str, base: [u8], layout: str, reference: str, digest: str, args: [str])
+    -> Result<GuestResult, str> needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let c_img = std.ffi.CStr.from_str(image) catch { _ => return .Err("invalid Linux kernel path") }
+    match (prepare_guest_oci(layout, reference, digest, args, base)) {
+        .Err(message) => .Err(message),
+        .Ok(initrd) => {
+            let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, 268435456, 1,
+                "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init", 0x84000000, 0x84000000 + initrd.len())
+            run_guest_capture(c_img, initrd.view_of(), 256, dtb.view_of())
+        },
+    }
+}
+
+priv fn write_guest_result(result: Result<GuestResult, str>) -> u8 needs { std.sys.Stdio } {
+    match (result) {
+        .Err(message) => {
+            std.sys.Stdio.eprintln(message)
+            125
+        },
+        .Ok(exited) => {
+            std.sys.Stdio.write_out(exited.stdout.view_of()) catch { _ => return 125 }
+            std.sys.Stdio.write_err_bytes(exited.stderr.view_of()) catch { _ => return 125 }
+            exited.status
+        },
     }
 }
 
@@ -572,13 +591,7 @@ pub fn main() -> u8 {
                     }
                 }
                 provide { ImageNative, ImageRegistryNative, std.mem.Arena } {
-                    match (prepare_guest_oci(args[3], args[4], "", args[5..args.len()], base.view_of())) {
-                        .Ok(initrd) => boot_guest_image(args[1], 256, initrd.view_of(), true, false),
-                        .Err(message) => {
-                            std.sys.Stdio.eprintln(message)
-                            125
-                        },
-                    }
+                    write_guest_result(run_verified_oci_capture(args[1], base.view_of(), args[3], args[4], "", args[5..args.len()]))
                 }
             } else if (cmd == "dtb") {
                 let out = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.dtb" }
