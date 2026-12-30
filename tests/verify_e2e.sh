@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BA="$DIR/bloodainer"
+SOCK="/tmp/bloodainer-e2e.sock"
+STATE="/tmp/bloodainer-e2e.tsv"
+LOG="/tmp/bloodainer-e2e.log"
+DOCKER="/usr/local/bin/docker"
+
+cleanup() {
+  if [[ -n "${DPID:-}" ]]; then
+    kill "$DPID" 2>/dev/null || true
+    wait "$DPID" 2>/dev/null || true
+  fi
+  rm -f "$SOCK" "$STATE" "$LOG"
+}
+trap cleanup EXIT
+
+rm -f "$SOCK" "$STATE" "$LOG"
+
+echo "=== 1. doctor ==="
+"$BA" doctor
+
+echo "=== 2. vm-smoke (ARM64 guest + live RemapZero) ==="
+"$BA" vm-smoke
+
+echo "=== 2b. vm-boot-pl011 (real ARM64 MMIO trap console) ==="
+"$BA" vm-boot-pl011
+
+echo "=== 2c. dtb (pure Blood ARM64 Linux DTB v17) ==="
+"$BA" dtb /tmp/bloodainer-e2e.dtb
+rm -f /tmp/bloodainer-e2e.dtb
+
+echo "=== 3. reclaim-bench 256 ==="
+"$BA" reclaim-bench 256
+
+echo "=== 4. Start hardened docker-api (stale-socket recovery + 0600 + persistence) ==="
+touch "$SOCK"
+"$BA" docker-api "$SOCK" "$STATE" >"$LOG" 2>&1 &
+DPID=$!
+for _ in $(seq 1 30); do
+  [[ -S "$SOCK" ]] && break
+  sleep 0.1
+done
+[[ -S "$SOCK" ]] || { echo "FAIL: socket not created"; cat "$LOG"; exit 1; }
+
+PERM=$(stat -f "%Lp" "$SOCK")
+echo "Socket mode: $PERM"
+[[ "$PERM" == "600" ]] || { echo "FAIL: expected mode 600, got $PERM"; exit 1; }
+
+echo "=== 5. Real docker CLI checks ==="
+OUT=$("$DOCKER" -H "unix://$SOCK" version)
+echo "$OUT" | grep -q "Bloodainer Engine"
+INFO=$("$DOCKER" -H "unix://$SOCK" info)
+echo "$INFO" | grep -q "rootless"
+echo "PASS: docker version & docker info (rootless)"
+
+echo "=== 6. Security & conflict edge cases ==="
+code() { curl -sS -o /dev/null -w "%{http_code}" --unix-socket "$SOCK" "$@"; }
+
+[[ "$(code --path-as-is "http://localhost/containers/../etc/passwd")" == "400" ]]
+[[ "$(code -X POST -d '{"Image":"alpine"}' "http://localhost/v1.45/containers/create?name=../evil")" == "400" ]]
+[[ "$(code -X POST -d '{"Image":"alpine"}' "http://localhost/v1.45/containers/create?name=-flag")" == "400" ]]
+[[ "$(code -X DELETE "http://localhost/v1.45/networks/bridge")" == "409" ]]
+[[ "$(code "http://localhost/v1.45/containers/does-not-exist/json")" == "404" ]]
+echo "PASS: 400 traversal/bad-name, 409 built-in network, 404 missing"
+
+echo "=== 7. Create + lifecycle + conflict checks ==="
+[[ "$(code -X POST -H 'Content-Type: application/json' -d '{"Name":"app-net"}' "http://localhost/v1.45/networks/create")" == "201" ]]
+[[ "$(code -X POST -H 'Content-Type: application/json' -d '{"Name":"app-net"}' "http://localhost/v1.45/networks/create")" == "409" ]]
+[[ "$(code -X POST -H 'Content-Type: application/json' -d '{"Name":"pgdata"}' "http://localhost/v1.45/volumes/create")" == "201" ]]
+[[ "$(code -X POST -H 'Content-Type: application/json' -d '{ "Image" : "nginx:alpine", "HostConfig": { "Memory" : 268435456, "ReadonlyRootfs" : true } }' "http://localhost/v1.45/containers/create?name=web")" == "201" ]]
+WEB_JSON=$(curl -sf --unix-socket "$SOCK" "http://localhost/v1.45/containers/web/json")
+echo "$WEB_JSON" | grep -q '"Memory":268435456'
+[[ "$(code -X POST -H 'Content-Type: application/json' -d '{"Image":"nginx:alpine"}' "http://localhost/v1.45/containers/create?name=web")" == "409" ]]
+[[ "$(code -X POST "http://localhost/v1.45/containers/web/start")" == "204" ]]
+[[ "$(code -X DELETE "http://localhost/v1.45/containers/web")" == "409" ]]
+PS_OUT=$("$DOCKER" -H "unix://$SOCK" ps)
+echo "$PS_OUT" | grep -q "web"
+NET_OUT=$("$DOCKER" -H "unix://$SOCK" network ls)
+echo "$NET_OUT" | grep -q "app-net"
+VOL_OUT=$("$DOCKER" -H "unix://$SOCK" volume ls)
+echo "$VOL_OUT" | grep -q "pgdata"
+echo "PASS: create, duplicate 409, running delete 409, docker ps/network/volume"
+
+echo "=== 8. Telemetry endpoints ==="
+curl -sf --unix-socket "$SOCK" "http://localhost/_bloodainer/health" | grep -q '"rootless":true'
+curl -sf --unix-socket "$SOCK" "http://localhost/_bloodainer/memory" | grep -q '"total_mib":8192'
+curl -sf --unix-socket "$SOCK" -X POST "http://localhost/_bloodainer/reclaim" | grep -q '"cgroup_reclaim_mib":'
+echo "PASS: /_bloodainer/health, /memory, /reclaim"
+
+echo "=== 9. Restart persistence test ==="
+kill "$DPID" 2>/dev/null || true
+wait "$DPID" 2>/dev/null || true
+rm -f "$SOCK"
+"$BA" docker-api "$SOCK" "$STATE" >"$LOG" 2>&1 &
+DPID=$!
+for _ in $(seq 1 30); do
+  [[ -S "$SOCK" ]] && break
+  sleep 0.1
+done
+PS_A=$("$DOCKER" -H "unix://$SOCK" ps -a)
+echo "$PS_A" | grep -q "web"
+NET_LS=$("$DOCKER" -H "unix://$SOCK" network ls)
+echo "$NET_LS" | grep -q "app-net"
+VOL_LS=$("$DOCKER" -H "unix://$SOCK" volume ls)
+echo "$VOL_LS" | grep -q "pgdata"
+echo "PASS: state survived daemon restart"
+
+echo "=== 10. Force stop/prune cleanup ==="
+[[ "$(code -X POST "http://localhost/v1.45/containers/web/stop")" == "204" ]]
+[[ "$(code -X POST "http://localhost/v1.45/containers/prune")" == "200" ]]
+[[ "$(code -X POST "http://localhost/v1.45/networks/prune")" == "200" ]]
+[[ "$(code -X POST "http://localhost/v1.45/volumes/prune")" == "200" ]]
+echo "PASS: prune cleanup"
+
+echo ""
+echo "ALL E2E CHECKS PASSED!"

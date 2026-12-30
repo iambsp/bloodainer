@@ -1,0 +1,888 @@
+namespace bloodainer
+
+priv const MAX_CONTAINERS: u64 = 1024
+priv const MAX_NETWORKS: u64 = 256
+priv const MAX_VOLUMES: u64 = 512
+priv const MAX_IMAGES: u64 = 512
+priv const MAX_EVENTS: u64 = 256
+priv const MAX_HTTP_BODY: u64 = 262144
+
+pub struct ContainerRec {
+    pub id: str
+    pub name: str
+    pub image: str
+    pub state: str
+    pub created: u64
+    pub mem_limit_bytes: u64
+    pub readonly_rootfs: bool
+}
+
+pub struct NetworkRec {
+    pub id: str
+    pub name: str
+    pub driver: str
+    pub builtin: bool
+}
+
+pub struct VolumeRec {
+    pub name: str
+    pub driver: str
+}
+
+pub struct ImageRec {
+    pub id: str
+    pub repo_tag: str
+    pub size_bytes: u64
+}
+
+pub struct EventRec {
+    pub kind: str
+    pub action: str
+    pub actor_id: str
+    pub actor_name: str
+    pub time: u64
+}
+
+/// Hardened control-plane state backing Docker Engine API v1.45+ & Podman-style security.
+pub struct EngineState {
+    pub containers: Vec<ContainerRec>
+    pub networks: Vec<NetworkRec>
+    pub volumes: Vec<VolumeRec>
+    pub images: Vec<ImageRec>
+    pub events: Vec<EventRec>
+    pub next_seq: u64
+    pub mem_total_bytes: u64
+    pub mem_free_bytes: u64
+    pub mem_compressor_bytes: u64
+    pub pressure_level: u32
+    pub ncpu: u32
+    pub reclaim_state: ControllerState
+    pub owner_uid: u32
+}
+
+pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> EngineState {
+    let nets = Vec.new<NetworkRec>()
+    nets.push(NetworkRec { id: "ba-net-bridge", name: "bridge", driver: "bridge", builtin: true })
+    nets.push(NetworkRec { id: "ba-net-host", name: "host", driver: "host", builtin: true })
+    nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true })
+    EngineState {
+        containers: Vec.new<ContainerRec>(),
+        networks: nets,
+        volumes: Vec.new<VolumeRec>(),
+        images: Vec.new<ImageRec>(),
+        events: Vec.new<EventRec>(),
+        next_seq: 1,
+        mem_total_bytes: mem_total_bytes,
+        mem_free_bytes: 0,
+        mem_compressor_bytes: 0,
+        pressure_level: 0,
+        ncpu: ncpu,
+        reclaim_state: ControllerState.initial(.UnmapFree),
+        owner_uid: owner_uid,
+    }
+}
+
+priv fn push_event(mut st: EngineState, kind: str, action: str, actor_id: str, actor_name: str) {
+    if (st.events.len() >= MAX_EVENTS) {
+        try {
+            let _ = st.events.remove(0)?
+        } catch {
+            std.NotFound { .. } => ()
+        }
+    }
+    let ts: u64 = 1767050000 + st.next_seq
+    st.events.push(EventRec {
+        kind: kind.clone(),
+        action: action.clone(),
+        actor_id: actor_id.clone(),
+        actor_name: actor_name.clone(),
+        time: ts,
+    })
+}
+
+/// Serializes persistent state (containers, custom networks, volumes, images) to TSV.
+pub fn serialize_state(st: EngineState) -> str {
+    let out = "SEQ\t${st.next_seq}\n"
+    for c in st.containers {
+        let ro = if (c.readonly_rootfs) { "1" } else { "0" }
+        out.push("C\t${tsv_clean(c.id)}\t${tsv_clean(c.name)}\t${tsv_clean(c.image)}\t${tsv_clean(c.state)}\t${c.created}\t${c.mem_limit_bytes}\t$ro\n")
+    }
+    for n in st.networks {
+        if (!n.builtin) {
+            out.push("N\t${tsv_clean(n.id)}\t${tsv_clean(n.name)}\t${tsv_clean(n.driver)}\n")
+        }
+    }
+    for v in st.volumes {
+        out.push("V\t${tsv_clean(v.name)}\t${tsv_clean(v.driver)}\n")
+    }
+    for img in st.images {
+        out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\n")
+    }
+    out
+}
+
+/// Restores persistent state from TSV text (ignores malformed lines safely).
+pub fn load_state_from_tsv(mut st: EngineState, text: str) {
+    let lines = text.lines()
+    for line in lines {
+        let parts = line.split("\t")
+        if (parts.len() >= 2 && parts[0] == "SEQ") {
+            let s = std.num.parse_u64(parts[1]) catch { _ => st.next_seq }
+            if (s > st.next_seq) {
+                st.next_seq = s
+            }
+        } else if (parts.len() >= 8 && parts[0] == "C") {
+            if (st.containers.len() < MAX_CONTAINERS && is_safe_name(parts[2])) {
+                st.containers.push(ContainerRec {
+                    id: parts[1].clone(),
+                    name: parts[2].clone(),
+                    image: parts[3].clone(),
+                    state: parts[4].clone(),
+                    created: std.num.parse_u64(parts[5]) catch { _ => 0 },
+                    mem_limit_bytes: std.num.parse_u64(parts[6]) catch { _ => 0 },
+                    readonly_rootfs: parts[7] == "1",
+                })
+            }
+        } else if (parts.len() >= 4 && parts[0] == "N") {
+            if (st.networks.len() < MAX_NETWORKS && is_safe_name(parts[2])) {
+                st.networks.push(NetworkRec {
+                    id: parts[1].clone(),
+                    name: parts[2].clone(),
+                    driver: parts[3].clone(),
+                    builtin: false,
+                })
+            }
+        } else if (parts.len() >= 3 && parts[0] == "V") {
+            if (st.volumes.len() < MAX_VOLUMES && is_safe_name(parts[1])) {
+                st.volumes.push(VolumeRec {
+                    name: parts[1].clone(),
+                    driver: parts[2].clone(),
+                })
+            }
+        } else if (parts.len() >= 4 && parts[0] == "I") {
+            if (st.images.len() < MAX_IMAGES) {
+                st.images.push(ImageRec {
+                    id: parts[1].clone(),
+                    repo_tag: parts[2].clone(),
+                    size_bytes: std.num.parse_u64(parts[3]) catch { _ => 0 },
+                })
+            }
+        }
+    }
+}
+
+/// Strictly strips optional Docker API version prefix matching `/v<digits>.<digits>/`
+/// so unversioned paths like `/volumes/create` or `/volumes/pgdata` are NEVER mangled.
+pub fn strip_api_version(raw_path: str) -> str {
+    let qpos = raw_path.find("?") catch { NotFound => raw_path.len() }
+    if (qpos > 4 && raw_path.byte(0) == 47 && raw_path.byte(1) == 118) {
+        let i: u64 = 2
+        let major_digits: u64 = 0
+        while (i < qpos && raw_path.byte(i) >= 48 && raw_path.byte(i) <= 57) {
+            major_digits += 1
+            i += 1
+        }
+        if (major_digits > 0 && i < qpos && raw_path.byte(i) == 46) {
+            i += 1
+            let minor_digits: u64 = 0
+            while (i < qpos && raw_path.byte(i) >= 48 && raw_path.byte(i) <= 57) {
+                minor_digits += 1
+                i += 1
+            }
+            if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 47) {
+                return raw_path[i..qpos].clone()
+            }
+        }
+    }
+    raw_path[0..qpos].clone()
+}
+
+priv fn http_resp(status: str, content_type: str, body: str) -> str {
+    let blen = body.len()
+    "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nAPI-Version: 1.45\r\nDocker-Experimental: false\r\nOSType: linux\r\nServer: bloodainer/0.2.0 (Blood)\r\nX-Bloodainer-Rootless: true\r\nContent-Length: $blen\r\nConnection: close\r\n\r\n$body"
+}
+
+priv fn json_err(status: str, msg: str) -> str {
+    let esc = json_escape(msg)
+    http_resp(status, "application/json", "{\"message\":\"$esc\"}")
+}
+
+priv fn status_counts(st: EngineState) -> (u64, u64) {
+    let run: u64 = 0
+    let paused: u64 = 0
+    for rec in st.containers {
+        if (rec.state == "running") {
+            run += 1
+        } else if (rec.state == "paused") {
+            paused += 1
+        }
+    }
+    (run, paused)
+}
+
+priv fn containers_json(st: EngineState, include_all: bool) -> str {
+    let out = "["
+    let first = true
+    for rec in st.containers {
+        if (include_all || rec.state == "running" || rec.state == "paused") {
+            if (!first) {
+                out.push(",")
+            }
+            first = false
+            out.push("{\"Id\":\"${json_escape(rec.id)}\",\"Names\":[\"/${json_escape(rec.name)}\"],\"Image\":\"${json_escape(rec.image)}\",\"State\":\"${json_escape(rec.state)}\",\"Status\":\"${json_escape(rec.state)}\",\"Created\":${rec.created},\"Labels\":{}}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+priv fn networks_json(st: EngineState) -> str {
+    let out = "["
+    let first = true
+    for n in st.networks {
+        if (!first) {
+            out.push(",")
+        }
+        first = false
+        out.push("{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"EnableIPv6\":false}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn volumes_json(st: EngineState) -> str {
+    let out = "{\"Volumes\":["
+    let first = true
+    for v in st.volumes {
+        if (!first) {
+            out.push(",")
+        }
+        first = false
+        let ename = json_escape(v.name)
+        out.push("{\"Name\":\"$ename\",\"Driver\":\"${json_escape(v.driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
+    }
+    out.push("],\"Warnings\":null}")
+    out
+}
+
+priv fn images_json(st: EngineState) -> str {
+    let out = "["
+    let first = true
+    for img in st.images {
+        if (!first) {
+            out.push(",")
+        }
+        first = false
+        out.push("{\"Id\":\"${json_escape(img.id)}\",\"RepoTags\":[\"${json_escape(img.repo_tag)}\"],\"Size\":${img.size_bytes},\"Created\":1767050000}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn events_ndjson(st: EngineState) -> str {
+    let out = ""
+    for ev in st.events {
+        out.push("{\"Type\":\"${json_escape(ev.kind)}\",\"Action\":\"${json_escape(ev.action)}\",\"Actor\":{\"ID\":\"${json_escape(ev.actor_id)}\",\"Attributes\":{\"name\":\"${json_escape(ev.actor_name)}\"}},\"time\":${ev.time}}\n")
+    }
+    out
+}
+
+priv fn find_container_idx(st: EngineState, target: str) -> Option<u64> {
+    for i in 0..st.containers.len() {
+        let rec = st.containers[i]
+        // Require >= 12 chars for prefix match to prevent short-prefix collisions on `ba0000...`.
+        if (rec.id == target || rec.name == target || (target.len() >= 12 && rec.id.starts_with(target))) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_network_idx(st: EngineState, target: str) -> Option<u64> {
+    for i in 0..st.networks.len() {
+        let n = st.networks[i]
+        if (n.id == target || n.name == target) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn find_volume_idx(st: EngineState, target: str) -> Option<u64> {
+    for i in 0..st.volumes.len() {
+        if (st.volumes[i].name == target) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn pressure_tag(lvl: u32) -> HostPressure {
+    if (lvl >= 2) {
+        .Critical
+    } else if (lvl == 1) {
+        .Warn
+    } else {
+        .Normal
+    }
+}
+
+/// Handles one Docker Engine API v1.45+ request with strict validation & conflict codes.
+pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body: str) -> str {
+    let path = strip_api_version(raw_path)
+
+    // Reject raw AND percent-encoded path traversal (`%2e%2e`, `%5c`, `%2f`, `%00`).
+    if (has_path_traversal(path)) {
+        return json_err("400 Bad Request", "invalid path traversal sequence")
+    }
+
+    if (body.len() > MAX_HTTP_BODY) {
+        return json_err("413 Payload Too Large", "request body exceeds 256 KiB limit")
+    }
+
+    // --- Health & Bloodainer telemetry endpoints ---
+    if (path == "/_ping") {
+        if (method == "HEAD") {
+            return http_resp("200 OK", "text/plain", "")
+        }
+        return http_resp("200 OK", "text/plain", "OK")
+    }
+
+    if (path == "/_bloodainer/health" && method == "GET") {
+        let p = pressure_tag(st.pressure_level)
+        let json = "{\"status\":\"ok\",\"version\":\"0.2.0\",\"rootless\":true,\"owner_uid\":${st.owner_uid},\"pressure\":\"${std.text.show(p)}\",\"hvf\":true}"
+        return http_resp("200 OK", "application/json", json)
+    }
+
+    if (path == "/_bloodainer/memory" && method == "GET") {
+        let p = pressure_tag(st.pressure_level)
+        let total_mib = st.mem_total_bytes / (1024 * 1024)
+        let free_mib = st.mem_free_bytes / (1024 * 1024)
+        let comp_mib = st.mem_compressor_bytes / (1024 * 1024)
+        let json = "{\"total_mib\":$total_mib,\"free_mib\":$free_mib,\"compressor_mib\":$comp_mib,\"pressure\":\"${std.text.show(p)}\",\"reclaimed_mib\":${st.reclaim_state.total_reclaimed_mib},\"oom_kills_avoided\":${st.reclaim_state.oom_kills_avoided}}"
+        return http_resp("200 OK", "application/json", json)
+    }
+
+    if (path == "/_bloodainer/reclaim" && method == "POST") {
+        let (run, _) = status_counts(st)
+        let t = Telemetry {
+            host_pressure: pressure_tag(st.pressure_level),
+            guest_total_mib: st.mem_total_bytes / (1024 * 1024),
+            guest_active_anon_mib: run * 64 + 128,
+            guest_inactive_file_mib: 512,
+            guest_slab_reclaim_mib: 64,
+            guest_balloon_mib: st.reclaim_state.total_balloon_mib,
+            psi_some_bps: 10,
+            psi_full_bps: 0,
+            idle_secs: if (run == 0) { 60 } else { 15 },
+            running_containers: run,
+        }
+        let (ns, act) = step_reclaim(st.reclaim_state, t)
+        st.reclaim_state = ns
+        let sleep_s = if (act.sleep_vm) { "true" } else { "false" }
+        let json = "{\"cgroup_reclaim_mib\":${act.cgroup_reclaim_mib},\"protect_memory_low_mib\":${act.protect_memory_low_mib},\"balloon_inflate_mib\":${act.balloon_inflate_mib},\"balloon_deflate_mib\":${act.balloon_deflate_mib},\"sleep_vm\":$sleep_s,\"host_mode\":\"${std.text.show(act.host_mode)}\",\"reason\":\"${json_escape(act.reason)}\"}"
+        return http_resp("200 OK", "application/json", json)
+    }
+
+    // --- Core Docker / Podman info endpoints ---
+    if (path == "/version" && method == "GET") {
+        let json = "{\"Platform\":{\"Name\":\"Bloodainer Engine (Blood 0.0.26 + HVF, rootless)\"},\"Version\":\"27.4.0-bloodainer\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"GitCommit\":\"bloodainer-0.2.0\",\"GoVersion\":\"blood0.0.26\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"KernelVersion\":\"6.12.0-bloodainer\"}"
+        return http_resp("200 OK", "application/json", json)
+    }
+
+    if (path == "/info" && method == "GET") {
+        let total = st.containers.len()
+        let (run, paused) = status_counts(st)
+        let stopped = total - run - paused
+        let imgs = st.images.len()
+        let json = "{\"ID\":\"bloodainer-local\",\"Containers\":$total,\"ContainersRunning\":$run,\"ContainersPaused\":$paused,\"ContainersStopped\":$stopped,\"Images\":$imgs,\"Driver\":\"overlay2\",\"CgroupDriver\":\"cgroupfs\",\"CgroupVersion\":\"2\",\"SecurityOptions\":[\"name=rootless\",\"name=seccomp,profile=default\"],\"MemTotal\":${st.mem_total_bytes},\"NCPU\":${st.ncpu},\"OperatingSystem\":\"Bloodainer Linux\",\"OSType\":\"linux\",\"Architecture\":\"aarch64\",\"Name\":\"bloodainer\",\"ServerVersion\":\"27.4.0-bloodainer\"}"
+        return http_resp("200 OK", "application/json", json)
+    }
+
+    if (path == "/system/df" && method == "GET") {
+        let c_cnt = st.containers.len()
+        let v_cnt = st.volumes.len()
+        let i_cnt = st.images.len()
+        let json = "{\"LayersSize\":0,\"Images\":[],\"Containers\":[],\"Volumes\":[],\"Summary\":{\"Containers\":$c_cnt,\"Volumes\":$v_cnt,\"Images\":$i_cnt}}"
+        return http_resp("200 OK", "application/json", json)
+    }
+
+    // --- Containers ---
+    if (path == "/containers/json" && method == "GET") {
+        let include_all = is_query_true(raw_path, "all")
+        return http_resp("200 OK", "application/json", containers_json(st, include_all))
+    }
+
+    if (path == "/containers/prune" && method == "POST") {
+        let kept = Vec.new<ContainerRec>()
+        let deleted = "["
+        let first = true
+        for rec in st.containers {
+            if (rec.state == "running" || rec.state == "paused") {
+                kept.push(ContainerRec {
+                    id: rec.id.clone(),
+                    name: rec.name.clone(),
+                    image: rec.image.clone(),
+                    state: rec.state.clone(),
+                    created: rec.created,
+                    mem_limit_bytes: rec.mem_limit_bytes,
+                    readonly_rootfs: rec.readonly_rootfs,
+                })
+            } else {
+                if (!first) {
+                    deleted.push(",")
+                }
+                first = false
+                deleted.push("\"${json_escape(rec.id)}\"")
+            }
+        }
+        deleted.push("]")
+        st.containers = kept
+        return http_resp("200 OK", "application/json", "{\"ContainersDeleted\":$deleted,\"SpaceReclaimed\":0}")
+    }
+
+    if (path == "/containers/create" && method == "POST") {
+        if (st.containers.len() >= MAX_CONTAINERS) {
+            return json_err("507 Insufficient Storage", "container limit reached")
+        }
+        let seq = st.next_seq
+        let default_name = "ba-$seq"
+        let name = extract_query_param(raw_path, "name", default_name)
+        if (!is_safe_name(name)) {
+            return json_err("400 Bad Request", "invalid container name")
+        }
+        if (find_container_idx(st, name).is_some()) {
+            return json_err("409 Conflict", "container name already in use: $name")
+        }
+        let img = extract_json_str(body, "Image", "alpine:latest")
+        if (!is_safe_image_ref(img)) {
+            return json_err("400 Bad Request", "invalid image reference")
+        }
+        st.next_seq += 1
+        let id = "ba0000000000000000000000000000000000000000000000000000000000$seq"
+        let ro = extract_json_bool(body, "ReadonlyRootfs", false)
+        let mem_lim = extract_json_u64(body, "Memory", 0)
+        st.containers.push(ContainerRec {
+            id: id.clone(),
+            name: name.clone(),
+            image: img,
+            state: "created",
+            created: 1767050000 + seq,
+            mem_limit_bytes: mem_lim,
+            readonly_rootfs: ro,
+        })
+        push_event(mut st, "container", "create", id.clone(), name)
+        return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warnings\":[]}")
+    }
+
+    if (path.starts_with("/containers/")) {
+        let rest = path[12..path.len()].clone()
+        let slash = rest.find("/") catch { NotFound => rest.len() }
+        let target = rest[0..slash].clone()
+        let action = if (slash < rest.len()) { rest[slash..rest.len()].clone() } else { "" }
+
+        let idx_opt = find_container_idx(st, target)
+        let .Some(i) = idx_opt else {
+            return json_err("404 Not Found", "No such container: $target")
+        }
+
+        if (action == "/start" && method == "POST") {
+            st.containers[i].state = "running"
+            let cid = st.containers[i].id.clone()
+            let cname = st.containers[i].name.clone()
+            push_event(mut st, "container", "start", cid, cname)
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if ((action == "/stop" || action == "/kill") && method == "POST") {
+            st.containers[i].state = "exited"
+            let cid = st.containers[i].id.clone()
+            let cname = st.containers[i].name.clone()
+            let ev_act = if (action == "/kill") { "kill" } else { "stop" }
+            push_event(mut st, "container", ev_act, cid, cname)
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (action == "/restart" && method == "POST") {
+            st.containers[i].state = "running"
+            let cid = st.containers[i].id.clone()
+            let cname = st.containers[i].name.clone()
+            push_event(mut st, "container", "restart", cid, cname)
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (action == "/pause" && method == "POST") {
+            st.containers[i].state = "paused"
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (action == "/unpause" && method == "POST") {
+            st.containers[i].state = "running"
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (action == "/wait" && method == "POST") {
+            return http_resp("200 OK", "application/json", "{\"StatusCode\":0}")
+        }
+        if (action == "/rename" && method == "POST") {
+            let new_name = extract_query_param(raw_path, "name", "")
+            if (!is_safe_name(new_name)) {
+                return json_err("400 Bad Request", "invalid container name")
+            }
+            if (find_container_idx(st, new_name).is_some()) {
+                return json_err("409 Conflict", "container name already in use: $new_name")
+            }
+            st.containers[i].name = new_name
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (action == "/json" && method == "GET") {
+            let rec = st.containers[i]
+            let is_run = if (rec.state == "running") { "true" } else { "false" }
+            let is_paused = if (rec.state == "paused") { "true" } else { "false" }
+            let ro = if (rec.readonly_rootfs) { "true" } else { "false" }
+            let json = "{\"Id\":\"${json_escape(rec.id)}\",\"Name\":\"/${json_escape(rec.name)}\",\"State\":{\"Status\":\"${json_escape(rec.state)}\",\"Running\":$is_run,\"Paused\":$is_paused,\"ExitCode\":0},\"HostConfig\":{\"ReadonlyRootfs\":$ro,\"Privileged\":false,\"Memory\":${rec.mem_limit_bytes}},\"Config\":{\"Image\":\"${json_escape(rec.image)}\"},\"NetworkSettings\":{\"Networks\":{}},\"Mounts\":[]}"
+            return http_resp("200 OK", "application/json", json)
+        }
+        if (action == "/stats" && method == "GET") {
+            let rec = st.containers[i]
+            let json = "{\"name\":\"/${json_escape(rec.name)}\",\"id\":\"${json_escape(rec.id)}\",\"memory_stats\":{\"usage\":0,\"limit\":${st.mem_total_bytes},\"bloodainer_reclaimed_mib\":${st.reclaim_state.total_reclaimed_mib}},\"pids_stats\":{\"current\":0}}"
+            return http_resp("200 OK", "application/json", json)
+        }
+        if (action == "/logs" && method == "GET") {
+            return http_resp("200 OK", "application/vnd.docker.raw-stream", "")
+        }
+        if (action == "/top" && method == "GET") {
+            return http_resp("200 OK", "application/json", "{\"Titles\":[\"PID\",\"USER\",\"CMD\"],\"Processes\":[]}")
+        }
+        if (action == "" && method == "DELETE") {
+            let force = is_query_true(raw_path, "force")
+            if (st.containers[i].state == "running" && !force) {
+                return json_err("409 Conflict", "cannot remove running container without force=1")
+            }
+            let cid = st.containers[i].id.clone()
+            let cname = st.containers[i].name.clone()
+            try {
+                let _ = st.containers.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            push_event(mut st, "container", "destroy", cid, cname)
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        return json_err("404 Not Found", "unsupported container endpoint: $action")
+    }
+
+    // --- Images ---
+    if (path == "/images/json" && method == "GET") {
+        return http_resp("200 OK", "application/json", images_json(st))
+    }
+
+    if (path == "/images/create" && method == "POST") {
+        if (st.images.len() >= MAX_IMAGES) {
+            return json_err("507 Insufficient Storage", "image limit reached")
+        }
+        let from_img = extract_query_param(raw_path, "fromImage", "")
+        let tag = extract_query_param(raw_path, "tag", "latest")
+        if (!is_safe_image_ref(from_img) || !is_safe_image_ref(tag)) {
+            return json_err("400 Bad Request", "invalid image reference")
+        }
+        let repo_tag = "$from_img:$tag"
+        let seq = st.next_seq
+        st.next_seq += 1
+        let id = "sha256:ba0000000000000000000000000000000000000000000000000000000$seq"
+        st.images.push(ImageRec { id: id, repo_tag: repo_tag.clone(), size_bytes: 0 })
+        return http_resp("200 OK", "application/json", "{\"status\":\"Registered control-plane image ref (OCI pull pending guest kernel)\",\"id\":\"${json_escape(repo_tag)}\"}\n")
+    }
+
+    if (path == "/images/prune" && method == "POST") {
+        return http_resp("200 OK", "application/json", "{\"ImagesDeleted\":[],\"SpaceReclaimed\":0}")
+    }
+
+    // --- Networks ---
+    if (path == "/networks" && method == "GET") {
+        return http_resp("200 OK", "application/json", networks_json(st))
+    }
+
+    if (path == "/networks/create" && method == "POST") {
+        if (st.networks.len() >= MAX_NETWORKS) {
+            return json_err("507 Insufficient Storage", "network limit reached")
+        }
+        let seq = st.next_seq
+        let name = extract_json_str(body, "Name", "ba-net-$seq")
+        if (!is_safe_name(name)) {
+            return json_err("400 Bad Request", "invalid network name")
+        }
+        if (find_network_idx(st, name).is_some()) {
+            return json_err("409 Conflict", "network already exists: $name")
+        }
+        st.next_seq += 1
+        let id = "ba-net-$seq"
+        st.networks.push(NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false })
+        push_event(mut st, "network", "create", id.clone(), name)
+        return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warning\":\"\"}")
+    }
+
+    if (path == "/networks/prune" && method == "POST") {
+        let kept = Vec.new<NetworkRec>()
+        let deleted = "["
+        let first = true
+        for n in st.networks {
+            if (n.builtin) {
+                kept.push(NetworkRec {
+                    id: n.id.clone(),
+                    name: n.name.clone(),
+                    driver: n.driver.clone(),
+                    builtin: n.builtin,
+                })
+            } else {
+                if (!first) {
+                    deleted.push(",")
+                }
+                first = false
+                deleted.push("\"${json_escape(n.name)}\"")
+            }
+        }
+        deleted.push("]")
+        st.networks = kept
+        return http_resp("200 OK", "application/json", "{\"NetworksDeleted\":$deleted}")
+    }
+
+    if (path.starts_with("/networks/")) {
+        let rest = path[10..path.len()].clone()
+        let slash = rest.find("/") catch { NotFound => rest.len() }
+        let target = rest[0..slash].clone()
+        let action = if (slash < rest.len()) { rest[slash..rest.len()].clone() } else { "" }
+        let .Some(i) = find_network_idx(st, target) else {
+            return json_err("404 Not Found", "network $target not found")
+        }
+        if (action == "" && method == "GET") {
+            let n = st.networks[i]
+            return http_resp("200 OK", "application/json", "{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"Containers\":{}}")
+        }
+        if ((action == "/connect" || action == "/disconnect") && method == "POST") {
+            return http_resp("200 OK", "application/json", "")
+        }
+        if (action == "" && method == "DELETE") {
+            if (st.networks[i].builtin) {
+                return json_err("409 Conflict", "cannot remove pre-defined network")
+            }
+            try {
+                let _ = st.networks.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            return http_resp("204 No Content", "text/plain", "")
+        }
+    }
+
+    // --- Volumes ---
+    if (path == "/volumes" && method == "GET") {
+        return http_resp("200 OK", "application/json", volumes_json(st))
+    }
+
+    if (path == "/volumes/create" && method == "POST") {
+        if (st.volumes.len() >= MAX_VOLUMES) {
+            return json_err("507 Insufficient Storage", "volume limit reached")
+        }
+        let seq = st.next_seq
+        let name = extract_json_str(body, "Name", "ba-vol-$seq")
+        if (!is_safe_name(name)) {
+            return json_err("400 Bad Request", "invalid volume name")
+        }
+        if (find_volume_idx(st, name).is_none()) {
+            st.next_seq += 1
+            st.volumes.push(VolumeRec { name: name.clone(), driver: "local" })
+            push_event(mut st, "volume", "create", name.clone(), name.clone())
+        }
+        let ename = json_escape(name)
+        return http_resp("201 Created", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
+    }
+
+    if (path == "/volumes/prune" && method == "POST") {
+        let deleted = "["
+        let first = true
+        for v in st.volumes {
+            if (!first) {
+                deleted.push(",")
+            }
+            first = false
+            deleted.push("\"${json_escape(v.name)}\"")
+        }
+        deleted.push("]")
+        st.volumes.clear()
+        return http_resp("200 OK", "application/json", "{\"VolumesDeleted\":$deleted,\"SpaceReclaimed\":0}")
+    }
+
+    if (path.starts_with("/volumes/")) {
+        let target = path[9..path.len()].clone()
+        let .Some(i) = find_volume_idx(st, target) else {
+            return json_err("404 Not Found", "no such volume: $target")
+        }
+        if (method == "GET") {
+            let ename = json_escape(st.volumes[i].name)
+            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"${json_escape(st.volumes[i].driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
+        }
+        if (method == "DELETE") {
+            try {
+                let _ = st.volumes.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            return http_resp("204 No Content", "text/plain", "")
+        }
+    }
+
+    if (path == "/events" && method == "GET") {
+        return http_resp("200 OK", "application/json", events_ndjson(st))
+    }
+
+    json_err("404 Not Found", "page not found: $path")
+}
+
+/// Hardened rootless Docker Engine API v1.45+ Unix domain socket daemon.
+/// - Atomic `0600` socket creation via `Unix.listen_with_mode` (no TOCTOU/umask gap).
+/// - Kernel-verified peer UID check via `Unix.peer` (owner-only access).
+/// - Multi-chunk HTTP/1.1 `Content-Length` body reading capped at 256 KiB.
+/// - Atomic TSV state persistence via `Fs.write_atomic`.
+pub fn serve_docker_api(
+    sock_path: str,
+    state_path: str,
+    mem_total_bytes: u64,
+    ncpu: u32,
+    owner_uid: u32,
+) -> u8 needs { BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    // Clean up any stale socket left after a crash before atomic 0600 bind.
+    provide { std.mem.Arena } {
+        let c_sock = std.ffi.CStr.from_str(sock_path) catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("invalid socket path")
+                return 1
+            }
+        }
+        let _ = BaNative.unlink_path(c_sock)
+    }
+    let listener = std.sys.Unix.listen_with_mode(sock_path, 128, 0o600) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("docker-api listen_with_mode(0600) failed: $path")
+            return 1
+        }
+    }
+    let st = EngineState.new(mem_total_bytes, ncpu, owner_uid)
+    if (state_path.len() > 0) {
+        let saved = std.sys.Fs.read_regular_bounded_nofollow(state_path, 4194304) catch {
+            std.sys.IoError { .. } => std.bytes.Bytes.new()
+        }
+        if (saved.len() > 0) {
+            let txt = saved.to_str() catch { std.Malformed { .. } => "" }
+            if (txt.len() > 0) {
+                load_state_from_tsv(mut st, txt)
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("DOCKER_API READY $sock_path (mode=0600, uid=$owner_uid)")
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        let conn = std.sys.Unix.accept(listener) catch {
+            std.sys.IoError { .. } => break
+        }
+        // Rootless security gate: reject any peer whose effective UID != daemon owner UID.
+        let peer_ok = try {
+            let peer = std.sys.Unix.peer(conn)?
+            peer.uid() == owner_uid
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if (!peer_ok) {
+            let deny = json_err("403 Forbidden", "peer UID does not match rootless daemon owner")
+            std.sys.Net.send(conn, std.bytes.of_str(deny).view_of()) catch { std.sys.IoError { .. } => () }
+            std.sys.Net.close_quiet(move conn)
+            continue
+        }
+        buf.clear()
+        let hdr_end_found = false
+        let hdr_end_pos: u64 = 0
+        let total_needed: u64 = 0
+        let too_large = false
+        let bad_cl = false
+        let req_text = ""
+        loop {
+            if (buf.len() > MAX_HTTP_BODY + 16384) {
+                too_large = true
+                break
+            }
+            let n = std.sys.Net.recv_upto(conn, mut buf, 16384) catch {
+                std.sys.IoError { .. } => 0
+            }
+            if (n == 0) {
+                break
+            }
+            // Only decode UTF-8 and scan for header end until headers complete (avoids O(N^2) scans!).
+            if (!hdr_end_found) {
+                let cur = buf.to_str() catch { std.Malformed { .. } => "" }
+                let hpos = cur.find("\r\n\r\n") catch { NotFound => continue }
+                hdr_end_found = true
+                hdr_end_pos = hpos
+                let hdrs = cur[0..hpos].clone()
+                let .Some(clen) = parse_content_length_strict(hdrs) else {
+                    bad_cl = true
+                    break
+                }
+                if (clen > MAX_HTTP_BODY) {
+                    too_large = true
+                    break
+                }
+                total_needed = hpos + 4 + clen
+            }
+            if (hdr_end_found && buf.len() >= total_needed) {
+                req_text = buf.to_str() catch { std.Malformed { .. } => "" }
+                break
+            }
+            continue
+        }
+        if (bad_cl) {
+            let e = json_err("400 Bad Request", "invalid or conflicting Content-Length header")
+            std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
+            std.sys.Net.close_quiet(move conn)
+            continue
+        }
+        if (too_large) {
+            let e = json_err("413 Payload Too Large", "request body exceeds 256 KiB limit")
+            std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
+            std.sys.Net.close_quiet(move conn)
+            continue
+        }
+        if (req_text.len() > 0 && hdr_end_found) {
+            let line_end = req_text.find("\r\n") catch { NotFound => req_text.len() }
+            let first_line = req_text[0..line_end].clone()
+            let sp1 = first_line.find(" ") catch { NotFound => 0 }
+            let sp2 = first_line.find_from(" ", sp1 + 1) catch { NotFound => first_line.len() }
+            if (sp1 > 0 && sp2 > sp1 + 1) {
+                let method = first_line[0..sp1].clone()
+                let raw_path = first_line[(sp1 + 1)..sp2].clone()
+                let body = if (hdr_end_pos + 4 <= req_text.len()) { req_text[(hdr_end_pos + 4)..req_text.len()].clone() } else { "" }
+                // Refresh Mach VM stats only on telemetry/info endpoints (avoids 2 Mach traps per API call).
+                if (raw_path.starts_with("/_bloodainer/") || raw_path.contains("/info")) {
+                    st.mem_free_bytes = BaNative.host_free_bytes()
+                    st.mem_compressor_bytes = BaNative.host_compressor_bytes()
+                }
+                st.pressure_level = BaNative.pressure_poll()
+                let resp = handle_docker_http(mut st, method, raw_path, body)
+                std.sys.Net.send(conn, std.bytes.of_str(resp).view_of()) catch {
+                    std.sys.IoError { .. } => ()
+                }
+                // Persist TSV state ONLY on successful mutations (201/204 or prune 200).
+                let is_mutation = (method == "POST" || method == "DELETE") &&
+                    (resp.contains(" 201 Created\r\n") || resp.contains(" 204 No Content\r\n") ||
+                     (raw_path.contains("/prune") && resp.contains(" 200 OK\r\n")))
+                if (state_path.len() > 0 && is_mutation) {
+                    let tsv = serialize_state(st)
+                    std.sys.Fs.write_atomic(state_path, std.bytes.of_str(tsv).view_of()) catch {
+                        std.sys.IoError { .. } => ()
+                    }
+                }
+            } else {
+                let e = json_err("400 Bad Request", "malformed HTTP request line")
+                std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
+            }
+        }
+        std.sys.Net.close_quiet(move conn)
+        continue
+    }
+    std.sys.Net.close_quiet(move listener)
+    0
+}

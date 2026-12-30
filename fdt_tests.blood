@@ -1,0 +1,25 @@
+namespace bloodainer
+
+test "build_arm64_linux_dtb produces valid DTB v17 binary header and nodes" {
+    let dtb = build_arm64_linux_dtb(0x80000000, 0x100000000, 4, "console=ttyAMA0 earlycon=pl011,0x09000000")
+    assert(dtb.len() > 256)
+    // Big-endian FDT_MAGIC = 0xD00DFEED
+    assert(dtb[0] == 0xD0)
+    assert(dtb[1] == 0x0D)
+    assert(dtb[2] == 0xFE)
+    assert(dtb[3] == 0xED)
+    // Big-endian totalsize matches actual buffer length
+    let total = (dtb[4].to_u64() << 24) | (dtb[5].to_u64() << 16) | (dtb[6].to_u64() << 8) | dtb[7].to_u64()
+    assert(total == dtb.len())
+    // totalsize must be 8-byte aligned per Devicetree spec
+    assert((total & 7) == 0)
+    // Version field at offset 20..24 must be 17
+    let ver = (dtb[20].to_u64() << 24) | (dtb[21].to_u64() << 16) | (dtb[22].to_u64() << 8) | dtb[23].to_u64()
+    assert(ver == 17)
+    // last_comp_version at offset 24..28 must be 16
+    let comp = (dtb[24].to_u64() << 24) | (dtb[25].to_u64() << 16) | (dtb[26].to_u64() << 8) | dtb[27].to_u64()
+    assert(comp == 16)
+    // Dynamic memory@<ram_base> node check for 0x40000000
+    let dtb2 = build_arm64_linux_dtb(0x40000000, 0x80000000, 2, "console=ttyAMA0")
+    assert((dtb2.len() & 7) == 0)
+}

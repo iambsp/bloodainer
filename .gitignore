@@ -1,0 +1,9 @@
+/bloodainer
+*.dtb
+*.err
+*.log
+*.sock
+*.tsv
+.blood/
+blood-store/
+.DS_Store

@@ -1,0 +1,244 @@
+namespace bloodainer
+
+@derive(Copy, std.Eq, std.Show)
+pub enum HostPressure {
+    Normal
+    Warn
+    Critical
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ReclaimMode {
+    UnmapFree
+    RemapZero
+}
+
+@derive(Copy, std.Eq)
+pub struct Telemetry {
+    pub host_pressure: HostPressure
+    pub guest_total_mib: u64
+    pub guest_active_anon_mib: u64
+    pub guest_inactive_file_mib: u64
+    pub guest_slab_reclaim_mib: u64
+    pub guest_balloon_mib: u64
+    pub psi_some_bps: u64
+    pub psi_full_bps: u64
+    pub idle_secs: u64
+    pub running_containers: u64
+}
+
+@derive(Copy, std.Eq)
+pub struct ControllerState {
+    pub mode: ReclaimMode
+    pub backoff_ticks: u64
+    pub warn_streak: u64
+    pub total_reclaimed_mib: u64
+    pub total_balloon_mib: u64
+    pub oom_kills_avoided: u64
+}
+
+pub fn ControllerState.initial(mode: ReclaimMode) -> ControllerState {
+    ControllerState {
+        mode: mode,
+        backoff_ticks: 0,
+        warn_streak: 0,
+        total_reclaimed_mib: 0,
+        total_balloon_mib: 0,
+        oom_kills_avoided: 0,
+    }
+}
+
+@derive(std.Eq)
+pub struct ReclaimAction {
+    pub cgroup_reclaim_mib: u64
+    pub protect_memory_low_mib: u64
+    pub balloon_inflate_mib: u64
+    pub balloon_deflate_mib: u64
+    pub sleep_vm: bool
+    pub pause_background: bool
+    pub host_mode: ReclaimMode
+    pub reason: str
+}
+
+priv fn sat_add(a: u64, b: u64) -> u64 {
+    if (b > std.u64.MAX - a) {
+        std.u64.MAX
+    } else {
+        a + b
+    }
+}
+
+priv fn sat_sub(a: u64, b: u64) -> u64 {
+    if (b >= a) {
+        0
+    } else {
+        a - b
+    }
+}
+
+/// Pure, zero-allocation 3-tier cooperative memory reclaim controller.
+/// Hardened against overflow, balloon drift, `host_mode` flip-flop, and stale `warn_streak`.
+pub fn step_reclaim(prev: ControllerState, t: Telemetry) -> (ControllerState, ReclaimAction) {
+    let next = prev
+    // Sync tracked balloon to authoritative guest telemetry to prevent drift.
+    next.total_balloon_mib = t.guest_balloon_mib
+
+    // Protect active working set with ~15% headroom (x * 3 / 20) + 192 MiB kernel reserve.
+    let headroom = (t.guest_active_anon_mib / 20) * 3
+    let active_floor = sat_add(sat_add(t.guest_active_anon_mib, headroom), 192)
+    let protect_low = std.num.min(active_floor, t.guest_total_mib)
+
+    // Priority 0: Zero running containers & idle >= 60s -> full VM sleep, reset transient state.
+    if (t.running_containers == 0 && t.idle_secs >= 60) {
+        next.warn_streak = 0
+        next.backoff_ticks = 0
+        next.total_balloon_mib = 0
+        next.mode = .UnmapFree
+        return (next, ReclaimAction {
+            cgroup_reclaim_mib: 0,
+            protect_memory_low_mib: 0,
+            balloon_inflate_mib: 0,
+            balloon_deflate_mib: 0,
+            sleep_vm: true,
+            pause_background: true,
+            host_mode: .UnmapFree,
+            reason: "idle_sleep",
+        })
+    }
+
+    // Backoff cooldown after a PSI stall spike (also reacts to sustained `psi_some >= 3.0%`).
+    if (prev.backoff_ticks > 0) {
+        next.backoff_ticks = prev.backoff_ticks - 1
+        let psi_hot = t.psi_full_bps >= 200 || t.psi_some_bps >= 300
+        let deflate = if (psi_hot && t.guest_balloon_mib > 0) {
+            std.num.min(t.guest_balloon_mib, 256)
+        } else {
+            0
+        }
+        if (deflate > 0) {
+            next.total_balloon_mib = sat_sub(t.guest_balloon_mib, deflate)
+            next.oom_kills_avoided = sat_add(next.oom_kills_avoided, 1)
+        }
+        return (next, ReclaimAction {
+            cgroup_reclaim_mib: 0,
+            protect_memory_low_mib: protect_low,
+            balloon_inflate_mib: 0,
+            balloon_deflate_mib: deflate,
+            sleep_vm: false,
+            pause_background: t.host_pressure == .Critical,
+            host_mode: next.mode,
+            reason: "psi_backoff",
+        })
+    }
+
+    // Immediate abort on high guest PSI `some >= 3.0%` or `full >= 2.0%`.
+    if (t.psi_some_bps >= 300 || t.psi_full_bps >= 200) {
+        next.backoff_ticks = 6
+        next.warn_streak = 0
+        let deflate = if (t.guest_balloon_mib > 0) {
+            std.num.min(t.guest_balloon_mib, 256)
+        } else {
+            0
+        }
+        if (deflate > 0) {
+            next.total_balloon_mib = sat_sub(t.guest_balloon_mib, deflate)
+            next.oom_kills_avoided = sat_add(next.oom_kills_avoided, 1)
+        }
+        return (next, ReclaimAction {
+            cgroup_reclaim_mib: 0,
+            protect_memory_low_mib: protect_low,
+            balloon_inflate_mib: 0,
+            balloon_deflate_mib: deflate,
+            sleep_vm: false,
+            pause_background: true,
+            host_mode: next.mode,
+            reason: "psi_abort_deflate",
+        })
+    }
+
+    match (t.host_pressure) {
+        .Normal => {
+            next.warn_streak = 0
+            // Hysteresis: return smoothly to UnmapFree once back in Normal pressure.
+            next.mode = .UnmapFree
+            if (t.psi_some_bps < 100 && t.guest_inactive_file_mib > 64) {
+                let target = std.num.min(t.guest_inactive_file_mib - 64, 64)
+                next.total_reclaimed_mib = sat_add(next.total_reclaimed_mib, target)
+                return (next, ReclaimAction {
+                    cgroup_reclaim_mib: target,
+                    protect_memory_low_mib: protect_low,
+                    balloon_inflate_mib: 0,
+                    balloon_deflate_mib: 0,
+                    sleep_vm: false,
+                    pause_background: false,
+                    host_mode: next.mode,
+                    reason: "normal_cold_cache",
+                })
+            }
+            (next, ReclaimAction {
+                cgroup_reclaim_mib: 0,
+                protect_memory_low_mib: protect_low,
+                balloon_inflate_mib: 0,
+                balloon_deflate_mib: 0,
+                sleep_vm: false,
+                pause_background: false,
+                host_mode: next.mode,
+                reason: "normal_steady",
+            })
+        }
+        .Warn => {
+            next.warn_streak = sat_add(prev.warn_streak, 1)
+            if (next.warn_streak < 3) {
+                return (next, ReclaimAction {
+                    cgroup_reclaim_mib: 0,
+                    protect_memory_low_mib: protect_low,
+                    balloon_inflate_mib: 0,
+                    balloon_deflate_mib: 0,
+                    sleep_vm: false,
+                    pause_background: false,
+                    host_mode: next.mode,
+                    reason: "warn_debounce",
+                })
+            }
+            let reclaimable = sat_add(t.guest_inactive_file_mib, t.guest_slab_reclaim_mib)
+            let target = std.num.min(reclaimable, 128)
+            next.total_reclaimed_mib = sat_add(next.total_reclaimed_mib, target)
+            (next, ReclaimAction {
+                cgroup_reclaim_mib: target,
+                protect_memory_low_mib: protect_low,
+                balloon_inflate_mib: 0,
+                balloon_deflate_mib: 0,
+                sleep_vm: false,
+                pause_background: true,
+                host_mode: next.mode,
+                reason: "warn_reclaim_cache",
+            })
+        }
+        .Critical => {
+            next.warn_streak = sat_add(prev.warn_streak, 1)
+            // Persist RemapZero across subsequent Critical/backoff ticks (no flip-flop!).
+            next.mode = .RemapZero
+            let reclaimable = sat_add(t.guest_inactive_file_mib, t.guest_slab_reclaim_mib)
+            let cache_target = std.num.min(reclaimable, 256)
+            next.total_reclaimed_mib = sat_add(next.total_reclaimed_mib, cache_target)
+            let hard_floor = sat_add(protect_low, 256)
+            let current_effective = sat_sub(t.guest_total_mib, t.guest_balloon_mib)
+            let inflate = if (current_effective > hard_floor) {
+                std.num.min(current_effective - hard_floor, 128)
+            } else {
+                0
+            }
+            next.total_balloon_mib = sat_add(t.guest_balloon_mib, inflate)
+            (next, ReclaimAction {
+                cgroup_reclaim_mib: cache_target,
+                protect_memory_low_mib: protect_low,
+                balloon_inflate_mib: inflate,
+                balloon_deflate_mib: 0,
+                sleep_vm: false,
+                pause_background: true,
+                host_mode: .RemapZero,
+                reason: if (inflate > 0) { "critical_reclaim_and_balloon" } else { "critical_floor_protected" },
+            })
+        }
+    }
+}

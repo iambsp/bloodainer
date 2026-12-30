@@ -1,0 +1,280 @@
+namespace bloodainer
+
+test "idle VM sleeps after 60s with zero containers" {
+    let st = ControllerState.initial(.UnmapFree)
+    let t = Telemetry {
+        host_pressure: .Normal,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 256,
+        guest_inactive_file_mib: 1024,
+        guest_slab_reclaim_mib: 128,
+        guest_balloon_mib: 0,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 60,
+        running_containers: 0,
+    }
+    let (_, act) = step_reclaim(st, t)
+    assert(act.sleep_vm)
+    assert(act.balloon_inflate_mib == 0)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_step_zero_alloc(st: ControllerState, t: Telemetry) -> (ControllerState, ReclaimAction) {
+    step_reclaim(st, t)
+}
+
+test "step_reclaim performs zero heap allocations on hot tick" {
+    let st = ControllerState.initial(.UnmapFree)
+    let t = Telemetry {
+        host_pressure: .Normal,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 512,
+        guest_inactive_file_mib: 1024,
+        guest_slab_reclaim_mib: 64,
+        guest_balloon_mib: 0,
+        psi_some_bps: 20,
+        psi_full_bps: 0,
+        idle_secs: 10,
+        running_containers: 3,
+    }
+    let (st2, act) = run_step_zero_alloc(st, t)
+    assert(!act.sleep_vm)
+    assert(act.cgroup_reclaim_mib == 64)
+    assert(act.balloon_inflate_mib == 0)
+    assert(st2.total_reclaimed_mib == 64)
+    assert(act.protect_memory_low_mib >= 512 + 192)
+}
+
+test "PSI spike aborts reclaim, deflates balloon, and backs off" {
+    let st = ControllerState.initial(.UnmapFree)
+    let t = Telemetry {
+        host_pressure: .Critical,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 1024,
+        guest_inactive_file_mib: 1024,
+        guest_slab_reclaim_mib: 128,
+        guest_balloon_mib: 512,
+        psi_some_bps: 150,
+        psi_full_bps: 250,
+        idle_secs: 5,
+        running_containers: 4,
+    }
+    let (st2, act) = step_reclaim(st, t)
+    assert(act.cgroup_reclaim_mib == 0)
+    assert(act.balloon_inflate_mib == 0)
+    assert(act.balloon_deflate_mib == 256)
+    assert(st2.backoff_ticks == 6)
+    assert(st2.oom_kills_avoided == 1)
+}
+
+test "critical pressure never inflates balloon past active working set floor" {
+    let st = ControllerState.initial(.UnmapFree)
+    let t = Telemetry {
+        host_pressure: .Critical,
+        guest_total_mib: 1024,
+        guest_active_anon_mib: 800,
+        guest_inactive_file_mib: 64,
+        guest_slab_reclaim_mib: 16,
+        guest_balloon_mib: 0,
+        psi_some_bps: 10,
+        psi_full_bps: 0,
+        idle_secs: 0,
+        running_containers: 2,
+    }
+    let (_, act) = step_reclaim(st, t)
+    assert(act.balloon_inflate_mib == 0)
+    assert(act.host_mode == .RemapZero)
+    assert(act.pause_background)
+}
+
+test "warn pressure debounces for 3 ticks before reclaiming cache" {
+    let st = ControllerState.initial(.UnmapFree)
+    let t = Telemetry {
+        host_pressure: .Warn,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 512,
+        guest_inactive_file_mib: 512,
+        guest_slab_reclaim_mib: 128,
+        guest_balloon_mib: 0,
+        psi_some_bps: 10,
+        psi_full_bps: 0,
+        idle_secs: 10,
+        running_containers: 2,
+    }
+    let (s1, a1) = step_reclaim(st, t)
+    assert(a1.cgroup_reclaim_mib == 0)
+    assert(a1.reason == "warn_debounce")
+    let (s2, a2) = step_reclaim(s1, t)
+    assert(a2.cgroup_reclaim_mib == 0)
+    assert(a2.reason == "warn_debounce")
+    let (_, a3) = step_reclaim(s2, t)
+    assert(a3.cgroup_reclaim_mib == 128)
+    assert(a3.reason == "warn_reclaim_cache")
+    assert(a3.pause_background)
+}
+
+test "json_escape and is_safe_name block injection and path traversal" {
+    let esc = json_escape("a\"b\\c\nd")
+    assert(esc == "a\\\"b\\\\c\\nd")
+    assert(json_escape("\u{0001}") == "\\u0001")
+    assert(is_safe_name("web-1.prod_0"))
+    assert(!is_safe_name(""))
+    assert(!is_safe_name("../etc/passwd"))
+    assert(!is_safe_name("bad/name"))
+    assert(!is_safe_name("-leading-dash"))
+    assert(!is_safe_name(".hidden"))
+    assert(has_path_traversal("/containers/%2e%2e/etc/passwd"))
+    assert(has_path_traversal("/containers/%2E%2E/secret"))
+    assert(has_path_traversal("/a%5cb"))
+    assert(has_path_traversal("/a%00b"))
+    assert(!has_path_traversal("/v1.45/volumes/pgdata"))
+    assert(strip_api_version("/volumes/create") == "/volumes/create")
+    assert(strip_api_version("/volumes/pgdata?foo=1") == "/volumes/pgdata")
+    assert(strip_api_version("/v1.45/volumes/create") == "/volumes/create")
+    assert(strip_api_version("/v2.0/info") == "/info")
+    assert(parse_content_length("Host: localhost\r\nContent-Length: 42\r\n") == 42)
+    assert(parse_content_length("host: x\r\ncOnTeNt-LeNgTh: 128\r\n") == 128)
+    assert(parse_content_length_strict("Content-Length: 10\r\nContent-Length: 20\r\n").is_none())
+    assert(parse_content_length_strict("Content-Length: abc\r\n").is_none())
+    assert(extract_json_str("{ \"Image\" : \"alpine:3.20\" }", "Image", "none") == "alpine:3.20")
+    assert(extract_json_str("{\"Note\": \"a\\\"b\"}", "Note", "") == "a\"b")
+    assert(extract_json_u64("{ \"Memory\" : 536870912 }", "Memory", 0) == 536870912)
+    assert(extract_json_u64("{\"Memory\": 0}", "Memory", 99) == 0)
+    assert(extract_json_u64("{\"Other\": 1}", "Memory", 99) == 99)
+    assert(extract_json_bool("{\"ReadonlyRootfs\": true}", "ReadonlyRootfs", false))
+    assert(!extract_json_bool("{\"ReadonlyRootfs\": false}", "ReadonlyRootfs", true))
+    assert(!is_safe_image_ref("../evil:latest"))
+    assert(is_safe_image_ref("ghcr.io/org/app:v1.2.3"))
+}
+
+test "short container ID prefix collision is rejected and unversioned volumes work" {
+    let st = EngineState.new(8589934592, 8, 501)
+    assert(handle_docker_http(mut st, "POST", "/volumes/create", "{\"Name\":\"v1\"}").contains("201 Created"))
+    assert(handle_docker_http(mut st, "GET", "/volumes/v1", "").contains("\"Name\":\"v1\""))
+    assert(handle_docker_http(mut st, "POST", "/containers/create?name=one", "{\"Image\":\"alpine\"}").contains("201 Created"))
+    assert(handle_docker_http(mut st, "DELETE", "/containers/ba00?force=1", "").contains("404 Not Found"))
+    assert(handle_docker_http(mut st, "GET", "/containers/%2e%2e/secret", "").contains("400 Bad Request"))
+    assert(st.containers.len() == 1)
+}
+
+test "reclaim controller persists RemapZero during backoff and saturates cleanly" {
+    let st = ControllerState.initial(.UnmapFree)
+    let crit = Telemetry {
+        host_pressure: .Critical,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 512,
+        guest_inactive_file_mib: 512,
+        guest_slab_reclaim_mib: 64,
+        guest_balloon_mib: 0,
+        psi_some_bps: 10,
+        psi_full_bps: 0,
+        idle_secs: 0,
+        running_containers: 2,
+    }
+    let (s1, a1) = step_reclaim(st, crit)
+    assert(a1.host_mode == .RemapZero)
+    assert(s1.mode == .RemapZero)
+    let spike = Telemetry {
+        host_pressure: .Critical,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 512,
+        guest_inactive_file_mib: 512,
+        guest_slab_reclaim_mib: 64,
+        guest_balloon_mib: 128,
+        psi_some_bps: 400,
+        psi_full_bps: 0,
+        idle_secs: 0,
+        running_containers: 2,
+    }
+    let (s2, a2) = step_reclaim(s1, spike)
+    assert(a2.host_mode == .RemapZero)
+    assert(s2.warn_streak == 0)
+    assert(a2.balloon_deflate_mib == 128)
+    // Saturating math must not wrap on huge values
+    let huge = Telemetry {
+        host_pressure: .Normal,
+        guest_total_mib: std.u64.MAX,
+        guest_active_anon_mib: std.u64.MAX,
+        guest_inactive_file_mib: 0,
+        guest_slab_reclaim_mib: 0,
+        guest_balloon_mib: 0,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 0,
+        running_containers: 1,
+    }
+    let (_, ah) = step_reclaim(s2, huge)
+    assert(ah.protect_memory_low_mib == std.u64.MAX)
+}
+
+test "Docker Engine API v1.45 lifecycle, conflicts, prune, events, and telemetry" {
+    let st = EngineState.new(8589934592, 8, 501)
+    let ping = handle_docker_http(mut st, "GET", "/_ping", "")
+    assert(ping.contains("200 OK"))
+    assert(ping.contains("API-Version: 1.45"))
+    assert(ping.contains("X-Bloodainer-Rootless: true"))
+
+    let health = handle_docker_http(mut st, "GET", "/_bloodainer/health", "")
+    assert(health.contains("\"rootless\":true"))
+    assert(health.contains("\"owner_uid\":501"))
+
+    let trav = handle_docker_http(mut st, "GET", "/containers/../etc/passwd", "")
+    assert(trav.contains("400 Bad Request"))
+
+    let info = handle_docker_http(mut st, "GET", "/v1.45/info", "")
+    assert(info.contains("name=rootless"))
+
+    let net = handle_docker_http(mut st, "POST", "/v1.45/networks/create", "{\"Name\":\"app-net\"}")
+    assert(net.contains("201 Created"))
+    let dup_net = handle_docker_http(mut st, "POST", "/v1.45/networks/create", "{\"Name\":\"app-net\"}")
+    assert(dup_net.contains("409 Conflict"))
+    let rm_builtin = handle_docker_http(mut st, "DELETE", "/v1.45/networks/bridge", "")
+    assert(rm_builtin.contains("409 Conflict"))
+
+    let vol = handle_docker_http(mut st, "POST", "/v1.45/volumes/create", "{\"Name\":\"pgdata\"}")
+    assert(vol.contains("pgdata"))
+
+    let cr = handle_docker_http(mut st, "POST", "/v1.45/containers/create?name=web", "{\"Image\":\"nginx:alpine\",\"ReadonlyRootfs\":true}")
+    assert(cr.contains("201 Created"))
+    let dup_c = handle_docker_http(mut st, "POST", "/v1.45/containers/create?name=web", "{\"Image\":\"nginx:alpine\"}")
+    assert(dup_c.contains("409 Conflict"))
+
+    let bad_c = handle_docker_http(mut st, "POST", "/v1.45/containers/create?name=../evil", "{\"Image\":\"nginx:alpine\"}")
+    assert(bad_c.contains("400 Bad Request"))
+
+    assert(handle_docker_http(mut st, "POST", "/v1.45/containers/web/start", "").contains("204 No Content"))
+    let rm_run = handle_docker_http(mut st, "DELETE", "/v1.45/containers/web", "")
+    assert(rm_run.contains("409 Conflict"))
+
+    let stats = handle_docker_http(mut st, "GET", "/v1.45/containers/web/stats", "")
+    assert(stats.contains("bloodainer_reclaimed_mib"))
+
+    assert(handle_docker_http(mut st, "POST", "/v1.45/containers/web/pause", "").contains("204 No Content"))
+    assert(handle_docker_http(mut st, "POST", "/v1.45/containers/web/unpause", "").contains("204 No Content"))
+    assert(handle_docker_http(mut st, "POST", "/v1.45/containers/web/stop", "").contains("204 No Content"))
+
+    let pruned = handle_docker_http(mut st, "POST", "/v1.45/containers/prune", "")
+    assert(pruned.contains("ContainersDeleted"))
+    assert(st.containers.len() == 0)
+
+    let ev = handle_docker_http(mut st, "GET", "/v1.45/events", "")
+    assert(ev.contains("\"Action\":\"start\""))
+}
+
+test "state persistence round-trips containers, networks, and volumes" {
+    let st = EngineState.new(8589934592, 8, 501)
+    let _ = handle_docker_http(mut st, "POST", "/v1.45/networks/create", "{\"Name\":\"backend\"}")
+    let _ = handle_docker_http(mut st, "POST", "/v1.45/volumes/create", "{\"Name\":\"cache\"}")
+    let _ = handle_docker_http(mut st, "POST", "/v1.45/containers/create?name=api", "{\"Image\":\"alpine:3.20\",\"ReadonlyRootfs\":true}")
+    let tsv = serialize_state(st)
+
+    let st2 = EngineState.new(8589934592, 8, 501)
+    load_state_from_tsv(mut st2, tsv)
+    assert(st2.containers.len() == 1)
+    assert(st2.containers[0].name == "api")
+    assert(st2.containers[0].readonly_rootfs)
+    assert(st2.networks.len() == 4)
+    assert(st2.volumes.len() == 1)
+    assert(st2.volumes[0].name == "cache")
+}

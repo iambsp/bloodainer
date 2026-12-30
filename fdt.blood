@@ -1,0 +1,251 @@
+namespace bloodainer
+
+/// Spec-compliant Flattened Device Tree (FDT / DTB v17) builder written in pure Blood.
+/// Generates a real ARM64 Linux boot DTB covering `/chosen`, `/memory@<ram_base>`,
+/// `/cpus`, `/psci`, `/intc` (GICv3), `/clk` (`fixed-clock`), `/pl011` (`arm,pl011` +
+/// `arm,primecell`), and `/timer` (`IRQ_TYPE_LEVEL_LOW`).
+pub struct FdtBuilder {
+    pub structs: std.bytes.Bytes
+    pub strings: std.bytes.Bytes
+    pub str_offsets: Map<str, u32>
+}
+
+pub fn FdtBuilder.new() -> FdtBuilder {
+    FdtBuilder {
+        structs: std.bytes.Bytes.with_capacity(4096),
+        strings: std.bytes.Bytes.with_capacity(512),
+        str_offsets: Map.new<str, u32>(),
+    }
+}
+
+priv fn align4(mut b: std.bytes.Bytes) {
+    while ((b.len() & 3) != 0) {
+        b.push_byte(0)
+    }
+}
+
+priv fn align8(mut b: std.bytes.Bytes) {
+    while ((b.len() & 7) != 0) {
+        b.push_byte(0)
+    }
+}
+
+priv fn to_hex_lower(val: u64) -> str {
+    if (val == 0) {
+        return "0"
+    }
+    let digits = "0123456789abcdef"
+    let rev = std.bytes.Bytes.with_capacity(16)
+    let x = val
+    while (x > 0) {
+        let nib = x & 15
+        rev.push_byte(digits.byte(nib))
+        x = x >> 4
+    }
+    let out = std.bytes.Bytes.with_capacity(rev.len())
+    let rv = rev.view_of()
+    let i = rv.len()
+    while (i > 0) {
+        i -= 1
+        out.push_byte(rv[i])
+    }
+    out.to_str() catch { std.Malformed { .. } => "0" }
+}
+
+priv fn intern_string(mut f: FdtBuilder, name: str) -> u32 {
+    if (f.str_offsets.lookup(name) is .Some(off)) {
+        return off
+    }
+    let off = f.strings.len().to_u32()
+    f.strings.push_str(name)
+    f.strings.push_byte(0)
+    f.str_offsets.insert(name.clone(), off)
+    off
+}
+
+pub fn FdtBuilder.begin_node(mut f: FdtBuilder, name: str) {
+    f.structs.push_u32_be(1) // FDT_BEGIN_NODE
+    f.structs.push_str(name)
+    f.structs.push_byte(0)
+    align4(mut f.structs)
+}
+
+pub fn FdtBuilder.end_node(mut f: FdtBuilder) {
+    f.structs.push_u32_be(2) // FDT_END_NODE
+}
+
+pub fn FdtBuilder.prop_bytes(mut f: FdtBuilder, name: str, val: [u8]) {
+    let name_off = intern_string(mut f, name)
+    f.structs.push_u32_be(3) // FDT_PROP
+    f.structs.push_u32_be(val.len().to_u32())
+    f.structs.push_u32_be(name_off)
+    if (val.len() > 0) {
+        f.structs.push_bytes(val)
+        align4(mut f.structs)
+    }
+}
+
+pub fn FdtBuilder.prop_empty(mut f: FdtBuilder, name: str) {
+    let empty = std.bytes.Bytes.new()
+    f.prop_bytes(name, empty.view_of())
+}
+
+pub fn FdtBuilder.prop_str(mut f: FdtBuilder, name: str, val: str) {
+    let b = std.bytes.Bytes.with_capacity(val.len() + 1)
+    b.push_str(val)
+    b.push_byte(0)
+    f.prop_bytes(name, b.view_of())
+}
+
+pub fn FdtBuilder.prop_str_list2(mut f: FdtBuilder, name: str, a: str, b_val: str) {
+    let b = std.bytes.Bytes.with_capacity(a.len() + b_val.len() + 2)
+    b.push_str(a)
+    b.push_byte(0)
+    b.push_str(b_val)
+    b.push_byte(0)
+    f.prop_bytes(name, b.view_of())
+}
+
+pub fn FdtBuilder.prop_u32(mut f: FdtBuilder, name: str, val: u32) {
+    let b = std.bytes.Bytes.with_capacity(4)
+    b.push_u32_be(val)
+    f.prop_bytes(name, b.view_of())
+}
+
+pub fn FdtBuilder.prop_u32_pair(mut f: FdtBuilder, name: str, a: u32, b_val: u32) {
+    let b = std.bytes.Bytes.with_capacity(8)
+    b.push_u32_be(a)
+    b.push_u32_be(b_val)
+    f.prop_bytes(name, b.view_of())
+}
+
+pub fn FdtBuilder.prop_u64_pair(mut f: FdtBuilder, name: str, a: u64, b_val: u64) {
+    let b = std.bytes.Bytes.with_capacity(16)
+    b.push_u64_be(a)
+    b.push_u64_be(b_val)
+    f.prop_bytes(name, b.view_of())
+}
+
+/// Finalizes into a complete, 8-byte-aligned DTB v17 byte buffer ready for ARM64 Linux `X0`.
+pub fn FdtBuilder.finish(mut f: FdtBuilder) -> Vec<u8> {
+    f.structs.push_u32_be(9) // FDT_END
+    let hdr_size: u32 = 40
+    let mem_rsv_size: u32 = 16
+    let off_mem_rsvmap: u32 = hdr_size
+    let off_dt_struct: u32 = hdr_size + mem_rsv_size
+    let size_dt_struct: u32 = f.structs.len().to_u32()
+    let off_dt_strings: u32 = off_dt_struct + size_dt_struct
+    let size_dt_strings: u32 = f.strings.len().to_u32()
+    let raw_total: u64 = (off_dt_strings + size_dt_strings).to_u64()
+    let totalsize: u32 = (((raw_total + 7) / 8) * 8).to_u32()
+
+    let out = std.bytes.Bytes.with_capacity(totalsize.to_u64())
+    out.push_u32_be(0xD00DFEED)
+    out.push_u32_be(totalsize)
+    out.push_u32_be(off_dt_struct)
+    out.push_u32_be(off_dt_strings)
+    out.push_u32_be(off_mem_rsvmap)
+    out.push_u32_be(17)
+    out.push_u32_be(16)
+    out.push_u32_be(0)
+    out.push_u32_be(size_dt_strings)
+    out.push_u32_be(size_dt_struct)
+    out.push_u64_be(0)
+    out.push_u64_be(0)
+    out.push_bytes(f.structs.view_of())
+    out.push_bytes(f.strings.view_of())
+    align8(mut out)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Builds a complete ARM64 Linux VM Device Tree for Apple Silicon `Hypervisor.framework`.
+pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdline: str) -> Vec<u8> {
+    let f = FdtBuilder.new()
+    f.begin_node("")
+    f.prop_str("compatible", "linux,dummy-virt")
+    f.prop_u32("#address-cells", 2)
+    f.prop_u32("#size-cells", 2)
+    f.prop_u32("interrupt-parent", 1)
+
+    // /chosen
+    f.begin_node("chosen")
+    f.prop_str("bootargs", cmdline)
+    f.prop_str("stdout-path", "/pl011@09000000")
+    f.end_node()
+
+    // /memory@<ram_base> (unit address dynamically matches reg!)
+    f.begin_node("memory@${to_hex_lower(ram_base)}")
+    f.prop_str("device_type", "memory")
+    f.prop_u64_pair("reg", ram_base, ram_size)
+    f.end_node()
+
+    // /cpus
+    f.begin_node("cpus")
+    f.prop_u32("#address-cells", 1)
+    f.prop_u32("#size-cells", 0)
+    let cpus = if (num_cpus == 0) { 1 } else { num_cpus }
+    for i in 0..cpus.to_u64() {
+        f.begin_node("cpu@$i")
+        f.prop_str("device_type", "cpu")
+        f.prop_str("compatible", "arm,arm-v8")
+        f.prop_str("enable-method", "psci")
+        f.prop_u32("reg", i.to_u32())
+        f.end_node()
+    }
+    f.end_node()
+
+    // /psci
+    f.begin_node("psci")
+    f.prop_str("compatible", "arm,psci-1.0")
+    f.prop_str("method", "hvc")
+    f.end_node()
+
+    // /apb-pclk (fixed 24 MHz clock for PL011 AMBA primecell probing)
+    f.begin_node("apb-pclk")
+    f.prop_str("compatible", "fixed-clock")
+    f.prop_u32("#clock-cells", 0)
+    f.prop_u32("clock-frequency", 24000000)
+    f.prop_str("clock-output-names", "clk24mhz")
+    f.prop_u32("phandle", 2)
+    f.end_node()
+
+    // /intc@08000000 (GICv3)
+    f.begin_node("intc@08000000")
+    f.prop_str("compatible", "arm,gic-v3")
+    f.prop_u32("#interrupt-cells", 3)
+    f.prop_empty("interrupt-controller")
+    f.prop_u32("phandle", 1)
+    let gic_reg = std.bytes.Bytes.with_capacity(32)
+    gic_reg.push_u64_be(0x08000000)
+    gic_reg.push_u64_be(0x00010000)
+    gic_reg.push_u64_be(0x080A0000)
+    gic_reg.push_u64_be(0x00F60000)
+    f.prop_bytes("reg", gic_reg.view_of())
+    f.end_node()
+
+    // /pl011@09000000 (AMBA PrimeCell PL011 UART)
+    f.begin_node("pl011@09000000")
+    f.prop_str_list2("compatible", "arm,pl011", "arm,primecell")
+    f.prop_u64_pair("reg", 0x09000000, 0x00001000)
+    let uart_irqs = std.bytes.Bytes.with_capacity(12)
+    uart_irqs.push_u32_be(0); uart_irqs.push_u32_be(1); uart_irqs.push_u32_be(4)
+    f.prop_bytes("interrupts", uart_irqs.view_of())
+    f.prop_u32_pair("clocks", 2, 2)
+    f.prop_str_list2("clock-names", "uartclk", "apb_pclk")
+    f.end_node()
+
+    // /timer (ARM generic timer; PPIs use IRQ_TYPE_LEVEL_LOW = 8 per ARM64 GICv3 spec)
+    f.begin_node("timer")
+    f.prop_str("compatible", "arm,armv8-timer")
+    f.prop_empty("always-on")
+    let t_irqs = std.bytes.Bytes.with_capacity(48)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(13); t_irqs.push_u32_be(8)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(14); t_irqs.push_u32_be(8)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(11); t_irqs.push_u32_be(8)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(10); t_irqs.push_u32_be(8)
+    f.prop_bytes("interrupts", t_irqs.view_of())
+    f.end_node()
+
+    f.end_node()
+    f.finish()
+}

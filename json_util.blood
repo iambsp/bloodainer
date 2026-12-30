@@ -1,0 +1,285 @@
+namespace bloodainer
+
+priv fn hex_digit(v: u8) -> u8 {
+    if (v < 10) {
+        48 + v
+    } else {
+        87 + v
+    }
+}
+
+/// Escapes a string safely for embedding inside a JSON double-quoted string literal (RFC 8259).
+/// Handles quotes, backslashes, `\b`, `\f`, `\n`, `\r`, `\t`, and emits `\u00xx` for control chars.
+pub fn json_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b == 34) {
+            out.push_byte(92); out.push_byte(34)
+        } else if (b == 92) {
+            out.push_byte(92); out.push_byte(92)
+        } else if (b == 8) {
+            out.push_byte(92); out.push_byte(98)
+        } else if (b == 12) {
+            out.push_byte(92); out.push_byte(102)
+        } else if (b == 10) {
+            out.push_byte(92); out.push_byte(110)
+        } else if (b == 13) {
+            out.push_byte(92); out.push_byte(114)
+        } else if (b == 9) {
+            out.push_byte(92); out.push_byte(116)
+        } else if (b < 32) {
+            out.push_byte(92); out.push_byte(117); out.push_byte(48); out.push_byte(48)
+            out.push_byte(hex_digit((b >> 4) & 15))
+            out.push_byte(hex_digit(b & 15))
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch {
+        std.Malformed { .. } => ""
+    }
+}
+
+/// Validates container, network, and volume names against path traversal and injection.
+pub fn is_safe_name(name: str) -> bool {
+    let n = name.len()
+    if (n == 0 || n > 128) {
+        return false
+    }
+    if (name.contains("..") || name.contains("/") || name.contains("\\")) {
+        return false
+    }
+    let first = name.byte(0)
+    if (first == 45 || first == 46) {
+        return false
+    }
+    for i in 0..n {
+        let b = name.byte(i)
+        let ok = (b >= 97 && b <= 122) ||
+                 (b >= 65 && b <= 90)  ||
+                 (b >= 48 && b <= 57)  ||
+                 b == 95 || b == 45 || b == 46
+        if (!ok) {
+            return false
+        }
+    }
+    true
+}
+
+/// Validates an OCI image reference (allows `[A-Za-z0-9_./:-]`, no `..`, no control chars).
+pub fn is_safe_image_ref(img: str) -> bool {
+    let n = img.len()
+    if (n == 0 || n > 256 || img.contains("..") || img.contains("\\")) {
+        return false
+    }
+    for i in 0..n {
+        let b = img.byte(i)
+        let ok = (b >= 97 && b <= 122) ||
+                 (b >= 65 && b <= 90)  ||
+                 (b >= 48 && b <= 57)  ||
+                 b == 95 || b == 45 || b == 46 || b == 47 || b == 58 || b == 64
+        if (!ok) {
+            return false
+        }
+    }
+    true
+}
+
+/// Detects raw or percent-encoded path traversal / separator injection (`%2e%2e`, `%5c`, `%2f`, `%00`).
+pub fn has_path_traversal(path: str) -> bool {
+    if (path.contains("..") || path.contains("\\")) {
+        return true
+    }
+    let n = path.len()
+    let i: u64 = 0
+    while (i + 2 < n) {
+        if (path.byte(i) == 37) {
+            let c1 = path.byte(i + 1)
+            let c2 = path.byte(i + 2)
+            let l1 = if (c1 >= 65 && c1 <= 90) { c1 + 32 } else { c1 }
+            let l2 = if (c2 >= 65 && c2 <= 90) { c2 + 32 } else { c2 }
+            // %2e ('.'), %5c ('\'), %2f ('/'), %00 (NUL)
+            if ((l1 == 50 && l2 == 101) || (l1 == 53 && l2 == 99) ||
+                (l1 == 50 && l2 == 102) || (l1 == 48 && l2 == 48)) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Sanitizes a single TSV persistence field by stripping tabs, newlines, and CR.
+pub fn tsv_clean(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b == 9 || b == 10 || b == 13) {
+            out.push_byte(32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch {
+        std.Malformed { .. } => ""
+    }
+}
+
+priv fn skip_json_ws_and_colon(body: str, start: u64) -> Option<u64> {
+    let i = start
+    while (i < body.len() && (body.byte(i) == 32 || body.byte(i) == 9 || body.byte(i) == 10 || body.byte(i) == 13)) {
+        i += 1
+    }
+    if (i >= body.len() || body.byte(i) != 58) {
+        return .None
+    }
+    i += 1
+    while (i < body.len() && (body.byte(i) == 32 || body.byte(i) == 9 || body.byte(i) == 10 || body.byte(i) == 13)) {
+        i += 1
+    }
+    .Some(i)
+}
+
+/// Extracts a JSON string value for `key`, handling optional whitespace and backslash escapes.
+pub fn extract_json_str(body: str, key: str, fallback: str) -> str {
+    let needle = "\"$key\""
+    let start = body.find(needle) catch { NotFound => return fallback.clone() }
+    let .Some(vs) = skip_json_ws_and_colon(body, start + needle.len()) else {
+        return fallback.clone()
+    }
+    if (vs >= body.len() || body.byte(vs) != 34) {
+        return fallback.clone()
+    }
+    let i = vs + 1
+    let out = std.bytes.Bytes.with_capacity(32)
+    loop {
+        if (i >= body.len()) {
+            return fallback.clone()
+        }
+        let b = body.byte(i)
+        if (b == 92 && i + 1 < body.len()) {
+            let next_b = body.byte(i + 1)
+            if (next_b == 110) {
+                out.push_byte(10)
+            } else if (next_b == 114) {
+                out.push_byte(13)
+            } else if (next_b == 116) {
+                out.push_byte(9)
+            } else if (next_b == 98) {
+                out.push_byte(8)
+            } else if (next_b == 102) {
+                out.push_byte(12)
+            } else {
+                out.push_byte(next_b)
+            }
+            i += 2
+            continue
+        }
+        if (b == 34) {
+            return out.to_str() catch {
+                std.Malformed { .. } => fallback.clone()
+            }
+        }
+        out.push_byte(b)
+        i += 1
+        continue
+    }
+}
+
+/// Extracts a non-negative JSON integer value for `key` (handles optional whitespace).
+pub fn extract_json_u64(body: str, key: str, fallback: u64) -> u64 {
+    let needle = "\"$key\""
+    let start = body.find(needle) catch { NotFound => return fallback }
+    let .Some(vs) = skip_json_ws_and_colon(body, start + needle.len()) else {
+        return fallback
+    }
+    let end = vs
+    while (end < body.len() && body.byte(end) >= 48 && body.byte(end) <= 57) {
+        end += 1
+    }
+    if (end == vs) {
+        return fallback
+    }
+    std.num.parse_u64(body[vs..end].clone()) catch { _ => fallback }
+}
+
+/// Extracts a JSON boolean value for `key` (handles optional whitespace).
+pub fn extract_json_bool(body: str, key: str, fallback: bool) -> bool {
+    let needle = "\"$key\""
+    let start = body.find(needle) catch { NotFound => return fallback }
+    let .Some(vs) = skip_json_ws_and_colon(body, start + needle.len()) else {
+        return fallback
+    }
+    let rest = body[vs..body.len()].clone()
+    if (rest.starts_with("true")) {
+        true
+    } else if (rest.starts_with("false")) {
+        false
+    } else {
+        fallback
+    }
+}
+
+/// Extracts a query parameter value from a URL path.
+pub fn extract_query_param(raw_path: str, key: str, fallback: str) -> str {
+    let qpos = raw_path.find("?") catch { NotFound => return fallback.clone() }
+    let query = raw_path[(qpos + 1)..raw_path.len()].clone()
+    let needle = "$key="
+    let parts = query.split("&")
+    for p in parts {
+        if (p.starts_with(needle)) {
+            return p[needle.len()..p.len()].clone()
+        }
+    }
+    fallback.clone()
+}
+
+priv fn eq_ascii_icase(a: str, b: str) -> bool {
+    if (a.len() != b.len()) {
+        return false
+    }
+    for i in 0..a.len() {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        let lx = if (x >= 65 && x <= 90) { x + 32 } else { x }
+        let ly = if (y >= 65 && y <= 90) { y + 32 } else { y }
+        if (lx != ly) {
+            return false
+        }
+    }
+    true
+}
+
+/// Strictly parses HTTP `Content-Length` (case-insensitive per RFC 9110).
+/// Returns `.None` on invalid or conflicting duplicate `Content-Length` headers.
+pub fn parse_content_length_strict(headers: str) -> Option<u64> {
+    let found = false
+    let value: u64 = 0
+    let lines = headers.split("\r\n")
+    for line in lines {
+        let colon = line.find(":") catch { NotFound => continue }
+        let name = line[0..colon].trim()
+        if (eq_ascii_icase(name, "content-length")) {
+            let raw = line[(colon + 1)..line.len()].trim()
+            let parsed = std.num.parse_u64(raw) catch { _ => return .None }
+            if (found && parsed != value) {
+                return .None
+            }
+            found = true
+            value = parsed
+        }
+    }
+    .Some(value)
+}
+
+/// Convenience wrapper returning `0` when missing (kept for simple unit assertions).
+pub fn parse_content_length(headers: str) -> u64 {
+    parse_content_length_strict(headers) ?? 0
+}
+
+/// Checks if a query parameter represents truthy (`1`, `true`, `yes`).
+pub fn is_query_true(raw_path: str, key: str) -> bool {
+    let v = extract_query_param(raw_path, key, "")
+    v == "1" || v == "true" || v == "TRUE" || v == "yes"
+}

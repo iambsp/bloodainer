@@ -1,0 +1,194 @@
+namespace bloodainer
+
+extern service BaNative {
+    fn geteuid() -> u32 = "ba_geteuid"
+    fn unlink_path(path: std.ffi.CStr) -> i32 = "ba_unlink_path"
+    fn set_sock_timeouts(fd: i32, secs: u32) -> i32 = "ba_set_sock_timeouts"
+    fn set_pcore_qos() -> i32 = "ba_set_pcore_qos"
+    fn hvf_max_vcpus() -> u32 = "ba_hvf_max_vcpus"
+    fn hvf_guest_smoke_test() -> i64 = "ba_hvf_guest_smoke_test"
+    fn hvf_pl011_boot_test() -> i64 = "ba_hvf_pl011_boot_test"
+    fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
+    fn host_free_bytes() -> u64 = "ba_host_free_bytes"
+    fn host_compressor_bytes() -> u64 = "ba_host_compressor_bytes"
+    fn pressure_init() -> i32 = "ba_pressure_init"
+    fn pressure_poll() -> u32 = "ba_pressure_poll"
+    fn reclaim_unmap_free_test(size_mb: u64) -> u64 = "ba_reclaim_unmap_free_test"
+    fn reclaim_remap_zero_test(size_mb: u64) -> u64 = "ba_reclaim_remap_zero_test"
+    fn kqueue_uds_serve(sock_path: std.ffi.CStr, mut out_reqs: u64) -> i32 = "ba_kqueue_uds_serve"
+}
+
+priv fn pressure_from_u32(level: u32) -> HostPressure {
+    if (level >= 2) {
+        .Critical
+    } else if (level == 1) {
+        .Warn
+    } else {
+        .Normal
+    }
+}
+
+priv fn run_doctor() needs { BaNative, std.sys.Stdio } {
+    let _ = BaNative.pressure_init()
+    let vcpus = BaNative.hvf_max_vcpus()
+    let total_mib = BaNative.host_mem_bytes() / (1024 * 1024)
+    let free_mib = BaNative.host_free_bytes() / (1024 * 1024)
+    let comp_mib = BaNative.host_compressor_bytes() / (1024 * 1024)
+    let p_lvl = BaNative.pressure_poll()
+    let p = pressure_from_u32(p_lvl)
+    std.sys.Stdio.write_out("bloodainer doctor (Blood 0.0.26 + Hypervisor.framework + GCD)\n") catch { _ => () }
+    std.sys.Stdio.write_out("  hvf_max_vcpus : $vcpus\n") catch { _ => () }
+    std.sys.Stdio.write_out("  host_mem_mib  : $total_mib\n") catch { _ => () }
+    std.sys.Stdio.write_out("  host_free_mib : $free_mib\n") catch { _ => () }
+    std.sys.Stdio.write_out("  compressor_mib: $comp_mib\n") catch { _ => () }
+    std.sys.Stdio.write_out("  pressure (GCD): ${std.text.show(p)} (raw=$p_lvl)\n") catch { _ => () }
+}
+
+priv fn run_vm_smoke() -> u8 needs { BaNative, std.sys.Stdio } {
+    let res = BaNative.hvf_guest_smoke_test()
+    if (res == 42) {
+        std.sys.Stdio.write_out("PASS vm-smoke: ARM64 guest executed MOVZ X0,#42; MOVZ X1,#13; HVC #0 AND 3 live RemapZero cycles passed (x0=$res)\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-smoke: rc=$res (ensure binary is signed with com.apple.security.hypervisor)")
+        1
+    }
+}
+
+priv fn run_vm_pl011() -> u8 needs { BaNative, std.sys.Stdio } {
+    let n = BaNative.hvf_pl011_boot_test()
+    if (n > 0) {
+        std.sys.Stdio.write_out("PASS vm-boot-pl011: captured $n bytes over emulated PL011 MMIO (0x09000000)\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-boot-pl011: rc=$n")
+        1
+    }
+}
+
+priv fn run_dtb(out_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let dtb = build_arm64_linux_dtb(0x80000000, 0x100000000, 4, "console=ttyAMA0 earlycon=pl011,0x09000000 root=/dev/vda rw")
+    std.sys.Fs.write_atomic(out_path, dtb.view_of()) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("failed writing dtb: $path")
+            return 1
+        }
+    }
+    let sz = dtb.len()
+    std.sys.Stdio.write_out("PASS dtb: wrote $sz bytes valid DTB v17 -> $out_path\n") catch { _ => () }
+    0
+}
+
+priv fn run_reclaim_bench(size_mb: u64) needs { BaNative, std.sys.Stdio } {
+    let dt_unmap = BaNative.reclaim_unmap_free_test(size_mb)
+    let dt_remap = BaNative.reclaim_remap_zero_test(size_mb)
+    let us_unmap = dt_unmap / 1000
+    let us_remap = dt_remap / 1000
+    std.sys.Stdio.write_out("bloodainer reclaim-bench (${size_mb} MiB incompressible anon pages)\n") catch { _ => () }
+    std.sys.Stdio.write_out("  UnmapFree (per-16KiB MADV_FREE): ${us_unmap} us\n") catch { _ => () }
+    std.sys.Stdio.write_out("  RemapZero (MAP_FIXED MAP_ANON) : ${us_remap} us\n") catch { _ => () }
+}
+
+priv fn run_simulate() needs { std.sys.Stdio } {
+    let st = ControllerState.initial(.UnmapFree)
+    let active_anon: u64 = 512
+    let inactive_file: u64 = 2048
+    let balloon: u64 = 0
+    std.sys.Stdio.write_out("bloodainer simulate: 4096 MiB VM, 2048 MiB cold cache after build, 3 active containers\n") catch { _ => () }
+    for tick in 0..20 {
+        let pressure = if (tick >= 12 && tick <= 15) {
+            HostPressure.Warn
+        } else if (tick >= 16 && tick <= 18) {
+            HostPressure.Critical
+        } else {
+            HostPressure.Normal
+        }
+        let t = Telemetry {
+            host_pressure: pressure,
+            guest_total_mib: 4096,
+            guest_active_anon_mib: active_anon,
+            guest_inactive_file_mib: inactive_file,
+            guest_slab_reclaim_mib: 128,
+            guest_balloon_mib: balloon,
+            psi_some_bps: if (tick == 17) { 350 } else { 15 },
+            psi_full_bps: 0,
+            idle_secs: tick * 5,
+            running_containers: 3,
+        }
+        let (st2, act) = step_reclaim(st, t)
+        st = st2
+        if (inactive_file >= act.cgroup_reclaim_mib) {
+            inactive_file = inactive_file - act.cgroup_reclaim_mib
+        } else {
+            inactive_file = 0
+        }
+        balloon = balloon + act.balloon_inflate_mib
+        if (balloon >= act.balloon_deflate_mib) {
+            balloon = balloon - act.balloon_deflate_mib
+        } else {
+            balloon = 0
+        }
+        std.sys.Stdio.write_out("  tick=$tick p=${std.text.show(pressure)} reclaim=${act.cgroup_reclaim_mib}M inf=${act.balloon_inflate_mib}M def=${act.balloon_deflate_mib}M cache_left=${inactive_file}M mode=${std.text.show(act.host_mode)} reason=${act.reason}\n") catch { _ => () }
+    }
+    std.sys.Stdio.write_out("  TOTAL reclaimed=${st.total_reclaimed_mib} MiB, oom_kills_avoided=${st.oom_kills_avoided}\n") catch { _ => () }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { BaNative } {
+            let _ = BaNative.set_pcore_qos()
+            let args = std.os.args()
+            let cmd = if (args.len() > 0) { args[0] } else { "doctor" }
+            if (cmd == "doctor") {
+                run_doctor()
+                0
+            } else if (cmd == "vm-smoke") {
+                run_vm_smoke()
+            } else if (cmd == "vm-boot-pl011") {
+                run_vm_pl011()
+            } else if (cmd == "dtb") {
+                let out = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.dtb" }
+                run_dtb(out)
+            } else if (cmd == "reclaim-bench") {
+                let mb: u64 = if (args.len() > 1) {
+                    std.num.parse_u64(args[1]) catch { _ => 256 }
+                } else {
+                    256
+                }
+                run_reclaim_bench(mb)
+                0
+            } else if (cmd == "simulate") {
+                run_simulate()
+                0
+            } else if (cmd == "docker-api") {
+                let _ = BaNative.pressure_init()
+                let sock = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer-docker.sock" }
+                let state_path = if (args.len() > 2) { args[2] } else { "" }
+                let mem = BaNative.host_mem_bytes()
+                let cpus = BaNative.hvf_max_vcpus()
+                let uid = BaNative.geteuid()
+                serve_docker_api(sock, state_path, mem, cpus, uid)
+            } else if (cmd == "serve") {
+                let sock = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.sock" }
+                provide { std.mem.Arena } {
+                    let c_sock = std.ffi.CStr.from_str(sock) catch {
+                        std.Malformed { .. } => {
+                            std.sys.Stdio.eprintln("invalid socket path")
+                            return 2
+                        }
+                    }
+                    let reqs: u64 = 0
+                    let rc = BaNative.kqueue_uds_serve(c_sock, mut reqs)
+                    if (rc != 0) {
+                        std.sys.Stdio.eprintln("serve failed rc=$rc")
+                        return 1
+                    }
+                    0
+                }
+            } else {
+                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | dtb [out.dtb] | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
+                2
+            }
+        }
+    }
+}

@@ -1,0 +1,29 @@
+Package {
+    name: "bloodainer"
+    version: "0.2.0"
+    entry: "bloodainer.main"
+    ffi: Ffi {
+        symbols: [
+            "ba_geteuid",
+            "ba_unlink_path",
+            "ba_set_sock_timeouts",
+            "ba_hvf_max_vcpus",
+            "ba_hvf_guest_smoke_test",
+            "ba_hvf_pl011_boot_test",
+            "ba_host_mem_bytes",
+            "ba_host_free_bytes",
+            "ba_host_compressor_bytes",
+            "ba_pressure_init",
+            "ba_pressure_poll",
+            "ba_reclaim_unmap_free_test",
+            "ba_reclaim_remap_zero_test",
+            "ba_kqueue_uds_serve",
+            "ba_set_pcore_qos",
+        ]
+        macos: Link {
+            c_sources: ["native/ba_shim.c"]
+            c_flags: ["-O3", "-Wall", "-Wextra"]
+            frameworks: ["Hypervisor"]
+        }
+    }
+}
