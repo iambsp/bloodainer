@@ -445,6 +445,81 @@ int64_t ba_hvf_virtio_mmio_test(void) {
     return 1;
 }
 
+// Verifies Apple Silicon hardware-accelerated GICv3 via hv_gic_create() matching our
+// pure-Blood DTB v17 layout (GICD=0x08000000, GICR=0x080A0000), reads GICD_TYPER from
+// a real ARM64 guest, and exercises SPI 33 (PL011 UART IRQ) assertion/deassertion.
+int64_t ba_hvf_gic_test(void) {
+    const uint64_t gpa = 0x40000000ull;
+    const uint64_t gicd_base = 0x08000000ull;
+    const uint64_t gicr_base = 0x080A0000ull;
+    const size_t ram_sz = 65536u;
+
+    if (hv_vm_create(NULL) != HV_SUCCESS) return -1;
+
+    hv_gic_config_t gcfg = hv_gic_config_create();
+    if (!gcfg) {
+        (void)hv_vm_destroy();
+        return -2;
+    }
+    if (hv_gic_config_set_distributor_base(gcfg, gicd_base) != HV_SUCCESS ||
+        hv_gic_config_set_redistributor_base(gcfg, gicr_base) != HV_SUCCESS ||
+        hv_gic_create(gcfg) != HV_SUCCESS) {
+        os_release(gcfg);
+        (void)hv_vm_destroy();
+        return -3;
+    }
+    os_release(gcfg);
+
+    void *hva = mmap(NULL, ram_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (hva == MAP_FAILED) {
+        (void)hv_vm_destroy();
+        return -4;
+    }
+    // Guest reads GICD_TYPER (0x08000004) directly from hardware GICv3 (no VM exit trap needed!)
+    uint32_t *code = (uint32_t *)hva;
+    code[0] = 0xD2A10001u; // MOVZ X1, #0x0800, LSL #16
+    code[1] = 0xB9400420u; // LDR  W0, [X1, #0x04] (GICD_TYPER)
+    code[2] = 0xD4000002u; // HVC  #0
+
+    if (hv_vm_map(hva, gpa, ram_sz, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) != HV_SUCCESS) {
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        return -5;
+    }
+
+    hv_vcpu_t vcpu = 0;
+    hv_vcpu_exit_t *exit_info = NULL;
+    if (hv_vcpu_create(&vcpu, &exit_info, NULL) != HV_SUCCESS) {
+        (void)hv_vm_unmap(gpa, ram_sz);
+        (void)munmap(hva, ram_sz);
+        (void)hv_vm_destroy();
+        return -6;
+    }
+
+    int64_t ok = -7;
+    uint64_t typer = 0;
+    if (hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull) == HV_SUCCESS &&
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, gpa) == HV_SUCCESS &&
+        hv_gic_set_spi(33u, true) == HV_SUCCESS &&
+        hv_gic_set_spi(33u, false) == HV_SUCCESS &&
+        hv_vcpu_run(vcpu) == HV_SUCCESS &&
+        exit_info && exit_info->reason == HV_EXIT_REASON_EXCEPTION) {
+        uint64_t ec = (exit_info->exception.syndrome >> 26) & 0x3Full;
+        if (ec == 0x16ull && hv_vcpu_get_reg(vcpu, HV_REG_X0, &typer) == HV_SUCCESS) {
+            ok = 1;
+            fprintf(stdout, "GICV3_HW: GICD=0x%llx GICR=0x%llx GICD_TYPER=0x%llx SPI33=ok\n",
+                    (unsigned long long)gicd_base, (unsigned long long)gicr_base, (unsigned long long)typer);
+            fflush(stdout);
+        }
+    }
+
+    (void)hv_vcpu_destroy(vcpu);
+    (void)hv_vm_unmap(gpa, ram_sz);
+    (void)munmap(hva, ram_sz);
+    (void)hv_vm_destroy();
+    return ok;
+}
+
 // Loads an uncompressed ARM64 Linux `Image` + Blood-generated DTB v17 into guest RAM
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
@@ -478,6 +553,23 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
     size_t dlen = (size_t)dlen_l;
 
     if (hv_vm_create(NULL) != HV_SUCCESS) { fclose(df); fclose(kf); return -6; }
+    {
+        hv_gic_config_t gcfg = hv_gic_config_create();
+        if (!gcfg) {
+            (void)hv_vm_destroy();
+            fclose(df); fclose(kf);
+            return -61;
+        }
+        if (hv_gic_config_set_distributor_base(gcfg, 0x08000000ull) != HV_SUCCESS ||
+            hv_gic_config_set_redistributor_base(gcfg, 0x080A0000ull) != HV_SUCCESS ||
+            hv_gic_create(gcfg) != HV_SUCCESS) {
+            os_release(gcfg);
+            (void)hv_vm_destroy();
+            fclose(df); fclose(kf);
+            return -62;
+        }
+        os_release(gcfg);
+    }
     void *hva = mmap(NULL, ram_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (hva == MAP_FAILED) {
         (void)hv_vm_destroy();

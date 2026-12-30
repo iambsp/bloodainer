@@ -1,0 +1,44 @@
+namespace bloodainer
+
+test "walk_vq_chain traverses valid chain and rejects cycles and OOB heads" {
+    let descs = Vec.new<VqDesc>()
+    descs.push(VqDesc { addr: 0x80004000, len: 16384, flags: VIRTQ_DESC_F_NEXT, next: 1 })
+    descs.push(VqDesc { addr: 0x80008000, len: 32768, flags: 0, next: 0 })
+
+    let res = walk_vq_chain(descs.view_of(), 0)
+    let .Ok(chain) = res else {
+        assert(false)
+        return
+    }
+    assert(chain.len() == 2)
+
+    let runs = extract_balloon_reclaim_runs(chain.view_of(), 16384)
+    assert(runs.len() == 1)
+    assert(runs[0].gpa == 0x80004000)
+    assert(runs[0].len == 49152)
+
+    // OOB head must fail cleanly
+    assert(walk_vq_chain(descs.view_of(), 99).is_err())
+
+    // Malicious cycle 0 -> 1 -> 0 must be rejected cleanly
+    let cyclic = Vec.new<VqDesc>()
+    cyclic.push(VqDesc { addr: 0x80004000, len: 4096, flags: VIRTQ_DESC_F_NEXT, next: 1 })
+    cyclic.push(VqDesc { addr: 0x80008000, len: 4096, flags: VIRTQ_DESC_F_NEXT, next: 0 })
+    assert(walk_vq_chain(cyclic.view_of(), 0).is_err())
+}
+
+test "decode_vq_desc reads little-endian descriptor fields" {
+    let b = std.bytes.Bytes.with_capacity(16)
+    b.push_u64_le(0x80010000)
+    b.push_u32_le(4096)
+    b.push_u16_le(VIRTQ_DESC_F_WRITE)
+    b.push_u16_le(0)
+    let .Some(d) = decode_vq_desc(b.view_of(), 0) else {
+        assert(false)
+        return
+    }
+    assert(d.addr == 0x80010000)
+    assert(d.len == 4096)
+    assert(d.flags == VIRTQ_DESC_F_WRITE)
+    assert(decode_vq_desc(b.view_of(), 8).is_none())
+}

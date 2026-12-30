@@ -1,0 +1,77 @@
+namespace bloodainer
+
+/// Virtio v1.2 Split Virtqueue descriptor flags.
+pub const VIRTQ_DESC_F_NEXT: u16 = 1
+pub const VIRTQ_DESC_F_WRITE: u16 = 2
+pub const VIRTQ_DESC_F_INDIRECT: u16 = 4
+
+/// Single 16-byte split virtqueue descriptor (`struct virtq_desc`).
+@derive(Copy, std.Eq)
+pub struct VqDesc {
+    pub addr: u64
+    pub len: u32
+    pub flags: u16
+    pub next: u16
+}
+
+/// Decodes a little-endian 16-byte split virtqueue descriptor from a byte slice.
+pub fn decode_vq_desc(bytes: [u8], off: u64) -> Option<VqDesc> {
+    if (off + 16 > bytes.len()) {
+        return .None
+    }
+    let addr = bytes[off].to_u64() |
+        (bytes[off + 1].to_u64() << 8) |
+        (bytes[off + 2].to_u64() << 16) |
+        (bytes[off + 3].to_u64() << 24) |
+        (bytes[off + 4].to_u64() << 32) |
+        (bytes[off + 5].to_u64() << 40) |
+        (bytes[off + 6].to_u64() << 48) |
+        (bytes[off + 7].to_u64() << 56)
+    let len = bytes[off + 8].to_u32() |
+        (bytes[off + 9].to_u32() << 8) |
+        (bytes[off + 10].to_u32() << 16) |
+        (bytes[off + 11].to_u32() << 24)
+    let flags = bytes[off + 12].to_u16() | (bytes[off + 13].to_u16() << 8)
+    let next = bytes[off + 14].to_u16() | (bytes[off + 15].to_u16() << 8)
+    .Some(VqDesc { addr: addr, len: len, flags: flags, next: next })
+}
+
+/// Walks a split virtqueue descriptor chain starting at `head` with strict bounds
+/// and cycle detection (rejects malicious or corrupted guest descriptor loops).
+pub fn walk_vq_chain(descs: [VqDesc], head: u16) -> Result<Vec<VqDesc>, str> {
+    let qsize = descs.len()
+    let out = Vec.new<VqDesc>()
+    if (qsize == 0) {
+        return .Err("empty descriptor table")
+    }
+    let cur = head.to_u64()
+    let steps: u64 = 0
+    loop {
+        if (cur >= qsize) {
+            return .Err("descriptor index out of bounds")
+        }
+        if (steps >= qsize) {
+            return .Err("descriptor chain cycle detected")
+        }
+        let d = descs[cur]
+        out.push(d)
+        steps += 1
+        if ((d.flags & VIRTQ_DESC_F_NEXT) == 0) {
+            return .Ok(out)
+        }
+        cur = d.next.to_u64()
+        continue
+    }
+}
+
+/// Extracts page-reporting reclaim extents from a validated virtio-balloon descriptor chain
+/// and coalesces them inward to 16 KiB host-page boundaries for minimal `RemapZero` syscalls.
+pub fn extract_balloon_reclaim_runs(chain: [VqDesc], host_page_size: u64) -> Vec<ReclaimRun> {
+    let raw = Vec.new<ReclaimRun>()
+    for d in chain {
+        if (d.len > 0) {
+            raw.push(ReclaimRun { gpa: d.addr, len: d.len.to_u64() })
+        }
+    }
+    coalesce_reclaim_runs(raw.view_of(), host_page_size)
+}

@@ -8,6 +8,7 @@ extern service BaNative {
     fn hvf_max_vcpus() -> u32 = "ba_hvf_max_vcpus"
     fn hvf_guest_smoke_test() -> i64 = "ba_hvf_guest_smoke_test"
     fn hvf_pl011_boot_test() -> i64 = "ba_hvf_pl011_boot_test"
+    fn hvf_gic_test() -> i64 = "ba_hvf_gic_test"
     fn hvf_virtio_mmio_test() -> i64 = "ba_hvf_virtio_mmio_test"
     fn hvf_boot_kernel(image_path: std.ffi.CStr, dtb_path: std.ffi.CStr, ram_mb: u64) -> i64 = "ba_hvf_boot_kernel"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
@@ -64,6 +65,17 @@ priv fn run_vm_pl011() -> u8 needs { BaNative, std.sys.Stdio } {
         0
     } else {
         std.sys.Stdio.eprintln("FAIL vm-boot-pl011: rc=$n")
+        1
+    }
+}
+
+priv fn run_vm_gic() -> u8 needs { BaNative, std.sys.Stdio } {
+    let rc = BaNative.hvf_gic_test()
+    if (rc == 1) {
+        std.sys.Stdio.write_out("PASS vm-gic-test: hardware GICv3 created (GICD=0x08000000, GICR=0x080A0000), GICD_TYPER read & SPI33 verified\n") catch { _ => () }
+        0
+    } else {
+        std.sys.Stdio.eprintln("FAIL vm-gic-test: rc=$rc")
         1
     }
 }
@@ -193,6 +205,8 @@ pub fn main() -> u8 {
                 run_vm_smoke()
             } else if (cmd == "vm-boot-pl011") {
                 run_vm_pl011()
+            } else if (cmd == "vm-gic-test") {
+                run_vm_gic()
             } else if (cmd == "vm-virtio-test") {
                 run_vm_virtio()
             } else if (cmd == "boot") {
@@ -246,7 +260,7 @@ pub fn main() -> u8 {
                     0
                 }
             } else {
-                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-virtio-test | boot <Image> [ram_mb] | dtb [out.dtb] | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
+                std.sys.Stdio.eprintln("usage: bloodainer doctor | vm-smoke | vm-boot-pl011 | vm-gic-test | vm-virtio-test | boot <Image> [ram_mb] | dtb [out.dtb] | reclaim-bench [MiB] | simulate | docker-api <sock> [state.tsv] | serve <sock>")
                 2
             }
         }

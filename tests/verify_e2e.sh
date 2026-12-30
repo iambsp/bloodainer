@@ -28,6 +28,9 @@ echo "=== 2. vm-smoke (ARM64 guest + live RemapZero) ==="
 echo "=== 2b. vm-boot-pl011 (real ARM64 MMIO trap console) ==="
 "$BA" vm-boot-pl011
 
+echo "=== 2b1. vm-gic-test (Apple Silicon hardware GICv3) ==="
+"$BA" vm-gic-test
+
 echo "=== 2b2. vm-virtio-test (real ARM64 virtio-mmio v2 balloon negotiation) ==="
 "$BA" vm-virtio-test
 
