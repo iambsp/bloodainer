@@ -4,6 +4,7 @@ Package {
     entry: "bloodainer.main"
     ffi: Ffi {
         symbols: [
+            "ba_report_psi_allowance",
             "ba_geteuid",
             "ba_unlink_path",
             "ba_set_sock_timeouts",

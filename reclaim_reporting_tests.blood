@@ -1,0 +1,16 @@
+namespace bloodainer
+
+test "free-page reclaim requires fresh PSI and backs off after guest stalls" {
+    let retry: u64 = 0
+    assert report_psi_allowance(10000000000, 0, 0, 0, mut retry) == 0
+    assert report_psi_allowance(10000000000, 11000000000, 0, 0, mut retry) == 0
+    assert report_psi_allowance(10000000000, 3000000000, 0, 0, mut retry) == 0
+    assert report_psi_allowance(10000000000, 10000000000, 299, 199, mut retry) == 33554432
+    assert report_psi_allowance(10000000000, 10000000000, 300, 0, mut retry) == 0
+    assert retry == 30000000000
+    assert report_psi_allowance(29000000000, 29000000000, 0, 0, mut retry) == 0
+    assert report_psi_allowance(30000000000, 30000000000, 100, 0, mut retry) == 0
+    assert report_psi_allowance(31000000000, 31000000000, 0, 50, mut retry) == 0
+    assert report_psi_allowance(32000000000, 32000000000, 99, 49, mut retry) == 33554432
+    assert retry == 0
+}
