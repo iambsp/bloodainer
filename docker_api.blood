@@ -382,6 +382,14 @@ priv fn volumes_json(st: EngineState) -> str {
     out
 }
 
+priv fn api_image_count(st: EngineState) -> u64 {
+    let seen = Vec.new<str>()
+    for img in st.images {
+        if (!seen.contains(img.id)) { seen.push(img.id.clone()) }
+    }
+    seen.len()
+}
+
 priv fn images_json(st: EngineState, libpod: bool) -> str {
     let out = "["
     let seen = Vec.new<str>()
@@ -505,10 +513,10 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     // Native Libpod and Docker-compatible discovery have different response schemas.
     if (method == "GET" && path == "/libpod/version") {
-        return http_resp("200 OK", "application/json", "{\"Version\":\"0.9.5\",\"APIVersion\":\"6.2.1\",\"Os\":\"linux\",\"OsArch\":\"linux/arm64\"}")
+        return http_resp("200 OK", "application/json", "{\"Version\":\"0.9.5\",\"APIVersion\":\"6.2.1\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}")
     }
     if (method == "GET" && path == "/version") {
-        let json = "{\"Platform\":{\"Name\":\"Bloodainer\"},\"Version\":\"0.9.5\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"0.9.5\",\"Details\":{\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Os\":\"linux\",\"Arch\":\"arm64\"}}],\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}"
+        let json = "{\"Platform\":{\"Name\":\"Bloodainer\"},\"Version\":\"0.9.5\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"0.9.5\",\"Details\":{\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Experimental\":\"false\",\"Os\":\"linux\",\"Arch\":\"arm64\"}}],\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}"
         return http_resp("200 OK", "application/json", json)
     }
 
@@ -516,7 +524,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         let total = st.containers.len()
         let (run, paused) = status_counts(st)
         let stopped = total - run - paused
-        let imgs = st.images.len()
+        let imgs = api_image_count(st)
         let root = json_escape(st.image_root)
         if (path == "/libpod/info") {
             let json = "{\"host\":{\"arch\":\"arm64\",\"os\":\"linux\",\"cpus\":${st.ncpu},\"memTotal\":${st.mem_total_bytes},\"memFree\":${st.mem_free_bytes},\"security\":{\"rootless\":true}},\"store\":{\"graphDriverName\":\"oci-layout\",\"graphRoot\":\"$root\",\"imageStore\":{\"number\":$imgs},\"containerStore\":{\"number\":$total,\"running\":$run,\"paused\":$paused,\"stopped\":$stopped}},\"version\":{\"APIVersion\":\"6.2.1\",\"Version\":\"0.9.5\",\"Os\":\"linux\",\"OsArch\":\"linux/arm64\"}}"
@@ -1156,6 +1164,12 @@ priv fn api_build(mut st: EngineState, fd: i32, state_path: str, raw_path: str, 
     if (!libpod && version != "" && version != "1") {
         return json_err("501 Not Implemented", "BuildKit build transport is unsupported")
     }
+    let query_start = raw_path.find("?") catch { NotFound => raw_path.len() - 1 }
+    let tags: u64 = 0
+    for param in raw_path[(query_start + 1)..raw_path.len()].clone().split("&") {
+        if (param.starts_with("t=")) { tags += 1 }
+    }
+    if (tags != 1) { return json_err("400 Bad Request", "one valid build tag is required") }
     let tag_raw = extract_query_param(raw_path, "t", "")
     let tag = stored_tag(api_url_value(tag_raw))
     if (tag_raw == "" || !api_tag_valid(tag)) {
