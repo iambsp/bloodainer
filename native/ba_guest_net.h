@@ -394,8 +394,8 @@ static void ba_guest_net_receive(ba_guest_net *n) {
                             if (memcmp(n->pending + 30, n->self_ip, 4) != 0) {
                                 return; // not addressed to this guest
                             }
-                            static const uint8_t guest_mac[6] = {0x02, 0x42, 0xba, 0x00, 0x00, 0x01};
-                            static const uint8_t gw_mac[6] = {0x02, 0x42, 0xba, 0x00, 0x00, 0x02};
+                            static const uint8_t guest_mac[6] = {0x02, 0x42, 0xba, 0x00, 0x00, 0x02};
+                            static const uint8_t gw_mac[6] = {0x02, 0x42, 0xba, 0x00, 0x00, 0x01};
                             static const uint8_t guest_ip[4] = {10, 0, 2, 15};
                             memcpy(n->pending, guest_mac, 6);
                             memcpy(n->pending + 6, gw_mac, 6);
