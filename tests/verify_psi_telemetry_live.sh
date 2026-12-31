@@ -8,23 +8,67 @@ set -euo pipefail
 #   2. DMA safety gate remains enforced (rc=5, allowance=0) with active vsock transport.
 #   3. After sender stops and >6s elapses, stale refusal reports stale_allowance=0.
 
+# Never inherit ambient Docker/Podman endpoint configuration.
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG CONTAINER_HOST
+
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BA="$REPO_ROOT/bloodainer"
-SRC_DIR="${BA_KERNEL_DIR:-/tmp/bloodainer-kernel}"
-AGENT_BIN="${BA_AGENT_BIN:-/tmp/ba-vsock-live/bloodainer-agent}"
+BA="${BA_BLOODAINER_BIN:-$REPO_ROOT/bloodainer}"
+SRC_DIR="${BA_KERNEL_DIR:-}"
+AGENT_BIN="${BA_AGENT_BIN:-}"
 INST_ID="0xba0123456789abcd"
 INST_DEC="13403032747028097997"
-WORK="$(mktemp -d /tmp/ba-psi-tel-test.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+
+for tool in python3 cpio tar gunzip; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "FAIL: missing required host tool: $tool" >&2
+    exit 1
+  fi
+done
 
 if [[ ! -x "$BA" ]]; then
   echo "FAIL: missing signed bloodainer binary at $BA" >&2
   exit 1
 fi
-if [[ ! -x "$AGENT_BIN" ]]; then
-  echo "FAIL: missing guest agent binary at $AGENT_BIN" >&2
+if [[ -z "$SRC_DIR" || ! -d "$SRC_DIR" ]]; then
+  echo "FAIL: BA_KERNEL_DIR must point to an existing directory (got: ${SRC_DIR:-<unset>})" >&2
   exit 1
 fi
+for art in Image linux-virt-6.18.71-r0.apk busybox-static.apk; do
+  if [[ ! -f "$SRC_DIR/$art" ]]; then
+    echo "FAIL: missing required kernel artifact $SRC_DIR/$art" >&2
+    exit 1
+  fi
+done
+if [[ -z "$AGENT_BIN" || ! -x "$AGENT_BIN" ]]; then
+  echo "FAIL: missing guest agent binary at ${AGENT_BIN:-<unset>} (set BA_AGENT_BIN)" >&2
+  exit 1
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/ba-psi-tel-test.XXXXXX")"
+chmod 0700 "$WORK"
+VM_PID=""
+cleanup() {
+  local exit_code=$?
+  if [[ -n "$VM_PID" ]]; then
+    if kill -0 "$VM_PID" 2>/dev/null; then
+      kill -TERM -- "-$VM_PID" 2>/dev/null || kill -TERM "$VM_PID" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$VM_PID" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -KILL -- "-$VM_PID" 2>/dev/null || kill -KILL "$VM_PID" 2>/dev/null || true
+    fi
+    wait "$VM_PID" 2>/dev/null || true
+    VM_PID=""
+  fi
+  if [[ "$exit_code" -ne 0 && -f "$WORK/boot.log" ]]; then
+    echo "=== boot.log tail on failure (exit=$exit_code) ===" >&2
+    tail -n 40 "$WORK/boot.log" >&2 || true
+  fi
+  rm -rf "$WORK"
+  return "$exit_code"
+}
+trap cleanup EXIT
 
 cp "$SRC_DIR/Image" "$SRC_DIR/linux-virt-6.18.71-r0.apk" "$SRC_DIR/busybox-static.apk" "$WORK/"
 ROOT="$WORK/initramfs-root"
@@ -68,7 +112,7 @@ chmod +x "$ROOT/init"
 UDS="$WORK/vsock-bav1.sock"
 LOG="$WORK/boot.log"
 echo "=== Running signed live port 1026 PSI telemetry test (uds=$UDS inst=$INST_ID) ==="
-BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1024 BA_TELEMETRY_INSTANCE_ID="$INST_ID" \
+BA_VSOCK_DEBUG=1 BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1024 BA_TELEMETRY_INSTANCE_ID="$INST_ID" \
   "$BA" boot "$WORK/Image" 256 "$INITRD" report-psi > "$LOG" 2>&1 &
 VM_PID=$!
 
@@ -134,11 +178,20 @@ print("POWEROFF_RESP:", recv_ctrl(s))
 s.close()
 PY
 
-wait "$VM_PID" || true
+if [[ "$PY_RC" -ne 0 ]]; then
+  kill -TERM "$VM_PID" 2>/dev/null || true
+fi
+RC=0
+wait "$VM_PID" || RC=$?
+VM_PID=""
 cat "$LOG"
 
 if [[ "$PY_RC" -ne 0 ]]; then
   echo "FAIL: python telemetry driver exited $PY_RC" >&2
+  exit 1
+fi
+if [[ "$RC" -ne 0 ]]; then
+  echo "FAIL: non-zero boot exit $RC" >&2
   exit 1
 fi
 

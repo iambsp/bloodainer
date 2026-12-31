@@ -2,7 +2,11 @@
 set -euo pipefail
 
 # Reproducible live AF_VSOCK round-trip regression on signed Bloodainer HVF boot.
-# Requires pinned artifacts in /tmp/bloodainer-kernel (Image, linux-virt-6.18.71-r0.apk, busybox-static.apk).
+# Requires explicit BA_KERNEL_DIR (Image, linux-virt-6.18.71-r0.apk, busybox-static.apk)
+# and BA_AGENT_BIN (or BA_ECHO_BIN for --two-stream). Optional: BA_BLOODAINER_BIN.
+
+# Never inherit ambient Docker/Podman endpoint configuration.
+unset DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG CONTAINER_HOST
 
 MODE="marker"
 if [[ "${1:-}" == "--two-stream" ]]; then
@@ -14,23 +18,71 @@ elif [[ "${1:-}" == "--exec" ]]; then
 fi
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BA="$REPO_ROOT/bloodainer"
-SRC_DIR="${BA_KERNEL_DIR:-/tmp/bloodainer-kernel}"
-AGENT_BIN="${BA_AGENT_BIN:-/tmp/ba-vsock-live/bloodainer-agent}"
-ECHO_BIN="${BA_ECHO_BIN:-/tmp/ba-vsock-live/vsock-echo}"
-WORK="$(mktemp -d /tmp/ba-vsock-test.XXXXXX)"
-trap 'rm -rf "$WORK"' EXIT
+BA="${BA_BLOODAINER_BIN:-$REPO_ROOT/bloodainer}"
+SRC_DIR="${BA_KERNEL_DIR:-}"
+AGENT_BIN="${BA_AGENT_BIN:-}"
+ECHO_BIN="${BA_ECHO_BIN:-}"
+
+for tool in python3 cpio tar gunzip; do
+  if ! command -v "$tool" >/dev/null 2>&1; then
+    echo "FAIL: missing required host tool: $tool" >&2
+    exit 1
+  fi
+done
+
+if [[ ! -x "$BA" ]]; then
+  echo "FAIL: missing executable bloodainer binary at $BA" >&2
+  exit 1
+fi
+if [[ -z "$SRC_DIR" || ! -d "$SRC_DIR" ]]; then
+  echo "FAIL: BA_KERNEL_DIR must point to an existing directory (got: ${SRC_DIR:-<unset>})" >&2
+  exit 1
+fi
+for art in Image linux-virt-6.18.71-r0.apk busybox-static.apk; do
+  if [[ ! -f "$SRC_DIR/$art" ]]; then
+    echo "FAIL: missing required kernel artifact $SRC_DIR/$art" >&2
+    exit 1
+  fi
+done
+if [[ "$MODE" == "two-stream" ]]; then
+  if [[ -z "$ECHO_BIN" || ! -x "$ECHO_BIN" ]]; then
+    echo "FAIL: missing executable guest echo service at ${ECHO_BIN:-<unset>} (set BA_ECHO_BIN)" >&2
+    exit 1
+  fi
+else
+  if [[ -z "$AGENT_BIN" || ! -x "$AGENT_BIN" ]]; then
+    echo "FAIL: missing executable guest agent at ${AGENT_BIN:-<unset>} (set BA_AGENT_BIN)" >&2
+    exit 1
+  fi
+fi
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/ba-vsock-test.XXXXXX")"
+chmod 0700 "$WORK"
+VM_PID=""
+cleanup() {
+  local exit_code=$?
+  if [[ -n "$VM_PID" ]]; then
+    if kill -0 "$VM_PID" 2>/dev/null; then
+      kill -TERM -- "-$VM_PID" 2>/dev/null || kill -TERM "$VM_PID" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 "$VM_PID" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -KILL -- "-$VM_PID" 2>/dev/null || kill -KILL "$VM_PID" 2>/dev/null || true
+    fi
+    wait "$VM_PID" 2>/dev/null || true
+    VM_PID=""
+  fi
+  if [[ "$exit_code" -ne 0 && -f "$WORK/boot.log" ]]; then
+    echo "=== boot.log tail on failure (exit=$exit_code) ===" >&2
+    tail -n 40 "$WORK/boot.log" >&2 || true
+  fi
+  rm -rf "$WORK"
+  return "$exit_code"
+}
+trap cleanup EXIT
 
 cp "$SRC_DIR/Image" "$SRC_DIR/linux-virt-6.18.71-r0.apk" "$SRC_DIR/busybox-static.apk" "$WORK/"
-
-if [[ "$MODE" == "marker" && ! -x "$AGENT_BIN" ]]; then
-  echo "FAIL: missing executable guest agent at $AGENT_BIN" >&2
-  exit 1
-fi
-if [[ "$MODE" == "two-stream" && ! -x "$ECHO_BIN" ]]; then
-  echo "FAIL: missing executable guest echo service at $ECHO_BIN" >&2
-  exit 1
-fi
 
 ROOT="$WORK/initramfs-root"
 INITRD="$WORK/initramfs.cpio.gz"
@@ -105,7 +157,7 @@ if [[ "$MODE" == "two-stream" ]]; then
   UDS="$WORK/vsock.sock"
   LOG="$WORK/boot.log"
   echo "=== Running signed live two-stream AF_VSOCK bridge test (uds=$UDS port=1025) ==="
-  BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1025 "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1 &
+  BA_VSOCK_DEBUG=1 BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1025 "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1 &
   VM_PID=$!
 
   PY_RC=0
@@ -193,10 +245,11 @@ if len(results) != 2:
     sys.exit(1)
 PY
   if [[ "$PY_RC" -ne 0 ]]; then
-    kill "$VM_PID" 2>/dev/null || true
+    kill -TERM "$VM_PID" 2>/dev/null || true
   fi
-  wait "$VM_PID" || true
-  RC=$?
+  RC=0
+  wait "$VM_PID" || RC=$?
+  VM_PID=""
   echo "boot_exit=$RC py_exit=$PY_RC"
   grep -E "\[vsock-init\]|\[vsock-echo\]|VSOCK_BRIDGE|VSOCK_STATS" "$LOG" || true
   if [[ "$PY_RC" -ne 0 ]]; then
@@ -215,7 +268,7 @@ if [[ "$MODE" == "exec" ]]; then
   UDS="$WORK/vsock-exec.sock"
   LOG="$WORK/boot.log"
   echo "=== Running signed live BAV1 EXEC regression (uds=$UDS port=1024) ==="
-  BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1024 "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1 &
+  BA_VSOCK_DEBUG=1 BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1024 "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1 &
   VM_PID=$!
 
   PY_RC=0
@@ -347,10 +400,11 @@ wait_for(lambda: any("OK poweroff" in ln for ln in ctrl_lines))
 s.close()
 PY
   if [[ "$PY_RC" -ne 0 ]]; then
-    kill "$VM_PID" 2>/dev/null || true
+    kill -TERM "$VM_PID" 2>/dev/null || true
   fi
-  wait "$VM_PID" || true
-  RC=$?
+  RC=0
+  wait "$VM_PID" || RC=$?
+  VM_PID=""
   echo "boot_exit=$RC py_exit=$PY_RC"
   grep -E "\[vsock-init\]|VSOCK_BRIDGE|VSOCK_STATS" "$LOG" || true
   [[ "$PY_RC" -eq 0 ]] || { echo "FAIL: exec python driver failed ($PY_RC)"; exit 1; }
@@ -363,7 +417,7 @@ if [[ "$MODE" == "supervise" ]]; then
   UDS="$WORK/vsock-bav1.sock"
   LOG="$WORK/boot.log"
   echo "=== Running signed live BAV1 persistent supervision test (uds=$UDS port=1024) ==="
-  BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1024 "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1 &
+  BA_VSOCK_DEBUG=1 BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1024 "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1 &
   VM_PID=$!
 
   PY_RC=0
@@ -497,10 +551,11 @@ wait_for(lambda: any("OK poweroff" in ln for ln in ctrl_lines))
 s.close()
 PY
   if [[ "$PY_RC" -ne 0 ]]; then
-    kill "$VM_PID" 2>/dev/null || true
+    kill -TERM "$VM_PID" 2>/dev/null || true
   fi
-  wait "$VM_PID" || true
-  RC=$?
+  RC=0
+  wait "$VM_PID" || RC=$?
+  VM_PID=""
   echo "boot_exit=$RC py_exit=$PY_RC"
   grep -E "\[vsock-init\]|VSOCK_BRIDGE|VSOCK_STATS" "$LOG" || true
   [[ "$PY_RC" -eq 0 ]] || { echo "FAIL: supervision python driver failed ($PY_RC)"; exit 1; }
@@ -513,8 +568,8 @@ MARKER="BA-VSOCK-LIVE-$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 LOG="$WORK/boot.log"
 
 echo "=== Running signed live AF_VSOCK boot test (marker=$MARKER) ==="
-BA_VSOCK_MARKER="$MARKER" "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1
-RC=$?
+RC=0
+BA_VSOCK_DEBUG=1 BA_VSOCK_MARKER="$MARKER" "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1 || RC=$?
 echo "boot_exit=$RC"
 
 grep -E "\[vsock-init\]|vmw_vsock|VSOCK_HOST|VSOCK_STATS|bloodainer-agent" "$LOG" || true
