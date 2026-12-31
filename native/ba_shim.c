@@ -2162,8 +2162,10 @@ static void ba_vsock_bridge_handle_guest_pkt(ba_vsock_bridge_t *b, ba_vsock_dev_
     if (hdr->op == BA_VSOCK_OP_RESPONSE) {
         c->connected = true;
         wake_poll = true;
-        fprintf(stderr, "VSOCK_BRIDGE connected slot=%d hport=%u gport=%u\n",
-                slot, c->host_port, c->guest_port);
+        if (getenv("BA_VSOCK_DEBUG")) {
+            fprintf(stderr, "VSOCK_BRIDGE connected slot=%d hport=%u gport=%u\n",
+                    slot, c->host_port, c->guest_port);
+        }
     } else if (hdr->op == BA_VSOCK_OP_CREDIT_REQUEST) {
         c->last_credit_fwd_cnt = c->host_fwd_cnt;
         (void)ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_CREDIT_UPDATE, 0, NULL, 0);
@@ -3039,8 +3041,10 @@ cleanup:
                 (unsigned long long)stale_allow);
     }
     if (vsock_bridge.enabled) {
-        fprintf(stderr, "BA_VSOCK_BRIDGE_CLOSE result=%lld reason=%s exits=%lld canceled=%lld\n",
-                (long long)result, break_reason, (long long)exits, (long long)canceled_exits);
+        if (getenv("BA_VSOCK_DEBUG")) {
+            fprintf(stderr, "BA_VSOCK_BRIDGE_CLOSE result=%lld reason=%s exits=%lld canceled=%lld\n",
+                    (long long)result, break_reason, (long long)exits, (long long)canceled_exits);
+        }
         ba_vsock_bridge_dump_stats(&vsock_bridge);
         ba_vsock_bridge_close(&vsock_bridge);
         fflush(stderr);

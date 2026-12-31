@@ -132,8 +132,10 @@ static inline int ba_vsock_bridge_open(ba_vsock_bridge_t *b, const char *uds_pat
     b->listen_fd = fd;
     memcpy(b->uds_path, uds_path, plen + 1);
     b->enabled = true;
-    fprintf(stderr, "VSOCK_BRIDGE listening path=%s mode=0600 guest_port=%u max_conns=%d\n",
-            b->uds_path, b->guest_port, BA_VSOCK_MAX_CONNS);
+    if (getenv("BA_VSOCK_DEBUG")) {
+        fprintf(stderr, "VSOCK_BRIDGE listening path=%s mode=0600 guest_port=%u max_conns=%d\n",
+                b->uds_path, b->guest_port, BA_VSOCK_MAX_CONNS);
+    }
     return 0;
 }
 
@@ -239,6 +241,7 @@ static inline void ba_vsock_bridge_reset_slot(ba_vsock_bridge_t *b, int slot) {
 }
 
 static inline void ba_vsock_bridge_dump_stats(const ba_vsock_bridge_t *b) {
+    if (!getenv("BA_VSOCK_DEBUG")) return;
     fprintf(stderr, "VSOCK_BRIDGE_STATS accepts=%llu peer_rejects=%llu bytes_h2g=%llu bytes_g2h=%llu resets=%llu guest_port=%u\n",
             (unsigned long long)b->accepts,
             (unsigned long long)b->peer_rejects,
