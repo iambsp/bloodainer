@@ -1356,6 +1356,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
 
         if (action == "/start" && method == "POST") {
+            if (st.containers[i].state == "running") {
+                return http_resp("304 Not Modified", "text/plain", "")
+            }
             st.containers[i].state = "running"
             let cid = st.containers[i].id.clone()
             let cname = st.containers[i].name.clone()
@@ -1363,6 +1366,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             return http_resp("204 No Content", "text/plain", "")
         }
         if ((action == "/stop" || action == "/kill") && method == "POST") {
+            if (st.containers[i].state != "running" && st.containers[i].state != "paused") {
+                return http_resp("304 Not Modified", "text/plain", "")
+            }
             st.containers[i].state = "exited"
             let cid = st.containers[i].id.clone()
             let cname = st.containers[i].name.clone()
@@ -2671,6 +2677,13 @@ priv fn poll_active_runs(mut st: EngineState) needs { BaNative, PortChildNative 
 priv fn stop_published_run(mut st: EngineState, i: u64, sig: i32) -> i32 needs { BaNative, PortChildNative } {
     let pid = st.runs[i].child_pid
     if (pid <= 0) { return st.runs[i].status }
+    let cid = st.runs[i].id.clone()
+    let .Some(cidx) = find_container_idx(st, cid) else {
+        return st.runs[i].status
+    }
+    if (st.containers[cidx].state != "running") {
+        return st.runs[i].status
+    }
     let _ = PortChildNative.kill(pid, sig)
     let code: i32 = 0
     let _ = PortChildNative.wait_timeout(pid, 2000, mut code)
@@ -2904,7 +2917,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         return .Some("")
     }
     if (action == "/start" && method == "POST") {
-        if (st.runs[i].child_pid > 0) { return .Some(json_err("409 Conflict", "container is already running")) }
+        if (st.runs[i].child_pid > 0) { return .Some(http_resp("304 Not Modified", "text/plain", "")) }
         if (st.runs[i].status >= 0) { return .Some(json_err("409 Conflict", "one-shot container already executed")) }
         if (st.runs[i].port_spec is .Some(spec)) {
             if (st.runtime_adapter.len() == 0) {
@@ -3127,9 +3140,12 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         if (st.runs[i].child_pid > 0) {
             let sig = if (action == "/kill") { 9 } else { 15 }
             let _ = stop_published_run(mut st, i, sig)
-        } else {
-            st.containers[container].state = "exited"
+            return .Some(http_resp("204 No Content", "text/plain", ""))
         }
+        if (st.containers[container].state != "running") {
+            return .Some(http_resp("304 Not Modified", "text/plain", ""))
+        }
+        st.containers[container].state = "exited"
         return .Some(http_resp("204 No Content", "text/plain", ""))
     }
     if (action == "/logs" && method == "GET") {
@@ -3160,6 +3176,10 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         return .Some(http_resp("200 OK", "application/json", body))
     }
     if (action == "" && method == "DELETE") {
+        let force = is_query_true(raw_path, "force")
+        if (st.runs[i].child_pid > 0 && !force) {
+            return .Some(json_err("409 Conflict", "cannot remove running container without force=1"))
+        }
         if (st.runs[i].child_pid > 0) {
             let _ = stop_published_run(mut st, i, 15)
         }
@@ -3204,6 +3224,9 @@ priv fn try_exec_http(mut st: EngineState, fd: i32, method: str, path: str, body
         let cid_part = path[prefix_len..(path.len() - 5)]
         let .Some(cidx_val) = find_container_idx(st, cid_part) else {
             return .Some(json_err("404 Not Found", "no such container"))
+        }
+        if (st.containers[cidx_val].state != "running") {
+            return .Some(json_err("409 Conflict", "container is not running"))
         }
         let cid = st.containers[cidx_val].id.clone()
         let cfg = std.json.Cursor.new(std.bytes.of_str(body).view_of())
@@ -3252,6 +3275,12 @@ priv fn try_exec_http(mut st: EngineState, fd: i32, method: str, path: str, body
             return .Some(json_err("404 Not Found", "no such exec instance"))
         }
         let cid = st.execs[ei].container_id.clone()
+        let .Some(cidx_exec) = find_container_idx(st, cid) else {
+            return .Some(json_err("404 Not Found", "no such container"))
+        }
+        if (st.containers[cidx_exec].state != "running") {
+            return .Some(json_err("409 Conflict", "container is not running"))
+        }
         let uds_path = ""
         for r in st.runs {
             if (r.id == cid || r.id.starts_with(cid) || cid.starts_with(r.id)) {
