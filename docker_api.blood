@@ -359,6 +359,15 @@ priv fn containers_json(st: EngineState, include_all: bool) -> str {
     out
 }
 
+priv fn filter_has_label(raw_path: str) -> bool {
+    let raw = extract_query_param(raw_path, "filters", "")
+    if (raw == "") {
+        return false
+    }
+    let decoded = api_url_value(raw)
+    decoded.contains("\"label\"")
+}
+
 priv fn networks_json(st: EngineState) -> str {
     let out = "["
     let first = true
@@ -551,6 +560,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     // --- Containers ---
     if (path == "/containers/json" && method == "GET") {
         let include_all = is_query_true(raw_path, "all")
+        if (filter_has_label(raw_path)) {
+            return http_resp("200 OK", "application/json", "[]")
+        }
         return http_resp("200 OK", "application/json", containers_json(st, include_all))
     }
 
@@ -730,6 +742,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     // --- Networks ---
     if (path == "/networks" && method == "GET") {
+        if (filter_has_label(raw_path)) {
+            return http_resp("200 OK", "application/json", "[]")
+        }
         return http_resp("200 OK", "application/json", networks_json(st))
     }
 
@@ -807,6 +822,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     // --- Volumes ---
     if (path == "/volumes" && method == "GET") {
+        if (filter_has_label(raw_path)) {
+            return http_resp("200 OK", "application/json", "{\"Volumes\":[],\"Warnings\":null}")
+        }
         return http_resp("200 OK", "application/json", volumes_json(st))
     }
 
