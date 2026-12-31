@@ -69,6 +69,7 @@ typedef struct {
     int      exited;
     int      exit_code;
     int      eof_sent;
+    int      owns_cgroup;
     uid_t    uid;
     gid_t    gid;
     char     cgroup[64];
@@ -225,7 +226,7 @@ static void maybe_finish_proc(int conn_fd, ba_proc_t *p) {
     }
     if (p->stdin_fd >= 0) { close(p->stdin_fd); p->stdin_fd = -1; }
     if (p->pty_fd >= 0) { close(p->pty_fd); p->pty_fd = -1; }
-    if (p->cgroup[0] != '\0') {
+    if (p->owns_cgroup && p->cgroup[0] != '\0') {
         cleanup_cgroup_v2(p->cgroup);
         p->cgroup[0] = '\0';
     }
@@ -321,6 +322,7 @@ static int start_proc(uint32_t sid, uid_t uid, gid_t gid, const char *cmdline, c
     (void)set_nonblock(out_p[0]);
     (void)set_nonblock(err_p[0]);
     p->pid = pid;
+    p->owns_cgroup = 0;
     p->uid = uid;
     p->gid = gid;
     p->stdin_fd = in_p[1];
@@ -467,6 +469,7 @@ static int exec_into_proc(uint32_t sid, uint32_t target_sid, uid_t uid, gid_t gi
     (void)set_nonblock(out_p[0]);
     (void)set_nonblock(err_p[0]);
     p->pid = pid;
+    p->owns_cgroup = 0;
     p->uid = uid;
     p->gid = gid;
     memcpy(p->cgroup, tcg, sizeof(p->cgroup));
