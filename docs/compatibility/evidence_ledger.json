@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0.0",
+  "ledger_id": "bloodainer-integrated-runtime-evidence",
+  "baseline_commit": "8335945",
+  "integrated_runtime_commit": null,
+  "integration_status": "pending_combined_binary",
+  "pending_task": "task_1ca2161a011e",
+  "platform": "darwin-arm64 (Apple Silicon HVF)",
+  "default_status": "unverified",
+  "upstream_versions": {
+    "docker_engine_api": "v1.47",
+    "docker_cli": "27.x",
+    "docker_compose": "v2.x",
+    "docker_buildx": "v0.x",
+    "podman_api_compat": "v5.x",
+    "podman_api_libpod": "v5.x",
+    "podman_cli": "v6.2.1",
+    "podman_remote_cli": "v6.2.1"
+  },
+  "disallowed_promotion_flags": [
+    "help_only",
+    "empty_list",
+    "missing_layer_content",
+    "fixture_shortcut",
+    "metadata_only",
+    "fallback_builder"
+  ],
+  "allowed_statuses": [
+    "unverified",
+    "live_verified",
+    "unit_verified",
+    "mock_control_plane",
+    "stub",
+    "missing",
+    "failed",
+    "skipped",
+    "platform_only",
+    "hosted_or_licensed"
+  ],
+  "entries": [],
+  "notes": [
+    "All uncovered rows default to unverified.",
+    "Branch-local successes from compose-live, buildkit, buildkit-relay, or guest-* branches are NOT promoted to integrated passes until re-run on the single signed combined binary from task_1ca2161a011e.",
+    "Live HVF validation is explicitly pending until the combined binary is delivered."
+  ]
+}
