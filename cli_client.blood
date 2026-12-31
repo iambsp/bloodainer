@@ -1,0 +1,803 @@
+namespace bloodainer
+
+extern service BuildContextNative {
+    fn pack_build_context_file(root: std.ffi.CStr, out_path: std.ffi.CStr) -> i32 = "ba_pack_build_context_file"
+}
+
+pub struct CliHttpResp {
+    pub status: u32,
+    pub content_type: str,
+    pub body: Vec<u8>,
+}
+
+priv fn join_strs(items: [str], sep: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while (i < items.len()) {
+        if (i > 0) { out = "$out$sep" }
+        out = "$out${items[i]}"
+        i = i + 1
+    }
+    out
+}
+
+priv fn push_str_bytes(mut dst: Vec<u8>, s: str) {
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    while (i < b.len()) {
+        dst.push(b[i])
+        i = i + 1
+    }
+}
+
+priv fn strip_unix_prefix(s: str) -> str {
+    if (s.starts_with("unix://")) {
+        s[7..s.len()].clone()
+    } else {
+        s.clone()
+    }
+}
+
+pub fn resolve_cli_socket(host_flag: str) -> Result<str, str> needs { std.sys.Env } {
+    if (host_flag.len() > 0) {
+        let p = strip_unix_prefix(host_flag)
+        if (p.len() == 0) { return .Err("empty --host socket path") }
+        return .Ok(p)
+    }
+    let bh = std.sys.Env.var("BLOODAINER_HOST") ?? ""
+    if (bh.len() > 0) {
+        return .Ok(strip_unix_prefix(bh))
+    }
+    let dh = std.sys.Env.var("DOCKER_HOST") ?? ""
+    if (dh.starts_with("unix://") || dh.starts_with("/")) {
+        return .Ok(strip_unix_prefix(dh))
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if (home.len() == 0) {
+        return .Err("HOME is not set and no --host / BLOODAINER_HOST / DOCKER_HOST provided")
+    }
+    .Ok("$home/.bloodainer/docker.sock")
+}
+
+priv fn find_sub(hay: str, needle: str) -> i64 {
+    let idx = hay.find(needle) catch { _ => return -1 }
+    idx.to_i64()
+}
+
+priv fn rfind_sub(hay: str, needle: str) -> i64 {
+    let idx = hay.rfind(needle) catch { _ => return -1 }
+    idx.to_i64()
+}
+
+priv fn parse_http_status(header: str) -> u32 {
+    let sp = find_sub(header, " ")
+    if (sp < 0) { return 0 }
+    let start = (sp + 1).to_u64()
+    if (start + 3 > header.len()) { return 0 }
+    let n = std.num.parse_u64(header[start..(start + 3)]) catch { _ => 0 }
+    n.to_u32()
+}
+
+priv fn find_header_end(buf: [u8]) -> i64 {
+    if (buf.len() < 4) { return -1 }
+    let i: u64 = 0
+    while (i + 3 < buf.len()) {
+        if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) {
+            return i.to_i64()
+        }
+        i = i + 1
+    }
+    -1
+}
+
+priv fn header_value_ci(headers: str, name: str) -> str {
+    let lname = name.lower()
+    for line in headers.split("\r\n") {
+        let colon = find_sub(line, ":")
+        if (colon >= 0) {
+            let cu = colon.to_u64()
+            let k = line[0..cu].trim().lower()
+            if (k == lname) {
+                return line[(cu + 1)..line.len()].trim()
+            }
+        }
+    }
+    ""
+}
+
+priv fn decode_chunked_body(raw: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let pos: u64 = 0
+    while (pos < raw.len()) {
+        let crlf: u64 = pos
+        let found = false
+        while (crlf + 1 < raw.len()) {
+            if (raw[crlf] == 13 && raw[crlf + 1] == 10) {
+                found = true
+                break
+            }
+            crlf = crlf + 1
+        }
+        if (!found) { break }
+        let line = std.text.from_utf8_slice(raw[pos..crlf]) catch { _ => break }
+        let semi = find_sub(line, ";")
+        let hex_part = if (semi >= 0) {
+            line[0..semi.to_u64()].trim()
+        } else {
+            line.trim()
+        }
+        let chunk_len: u64 = 0
+        let valid = hex_part.len() > 0
+        let hb = std.bytes.of_str(hex_part)
+        let hi: u64 = 0
+        while (hi < hb.len()) {
+            let b = hb[hi]
+            let d: u64 = if (b >= 48 && b <= 57) { (b - 48).to_u64() }
+                else if (b >= 97 && b <= 102) { (b - 87).to_u64() }
+                else if (b >= 65 && b <= 70) { (b - 55).to_u64() }
+                else { valid = false; 0 }
+            chunk_len = (chunk_len << 4) | d
+            hi = hi + 1
+        }
+        if (!valid) { break }
+        pos = crlf + 2
+        if (chunk_len == 0) { break }
+        let k: u64 = 0
+        while (k < chunk_len && pos < raw.len()) {
+            out.push(raw[pos])
+            pos = pos + 1
+            k = k + 1
+        }
+        if (pos + 1 < raw.len() && raw[pos] == 13 && raw[pos + 1] == 10) {
+            pos = pos + 2
+        }
+    }
+    out
+}
+
+pub fn cli_http_request(sock_path: str, method: str, path: str, content_type: str, body: [u8])
+    -> Result<CliHttpResp, str> needs { std.sys.Unix, std.sys.Net } {
+    let conn = std.sys.Unix.connect(sock_path) catch {
+        _ => return .Err("cannot connect to bloodainer socket at $sock_path (is bloodainer docker-api running?)")
+    }
+    let req = Vec.new<u8>()
+    let head = if (body.len() > 0) {
+        let ct = if (content_type.len() > 0) { content_type } else { "application/json" }
+        "$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: $ct\r\nContent-Length: ${body.len()}\r\n\r\n"
+    } else {
+        "$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    }
+    push_str_bytes(mut req, head)
+    let bi: u64 = 0
+    while (bi < body.len()) { req.push(body[bi]); bi = bi + 1 }
+
+    std.sys.Net.send(conn, req.view_of()) catch {
+        _ => {
+            std.sys.Net.close(conn) catch { _ => () }
+            return .Err("write failed on $sock_path")
+        }
+    }
+
+    let raw = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(conn, mut raw, 8192) catch {
+            _ => 0
+        }
+        if (n == 0) { break }
+    }
+    std.sys.Net.close(conn) catch { _ => () }
+
+    let raw_view = raw.view_of()
+    let hdr_end = find_header_end(raw_view)
+    if (hdr_end < 0) {
+        return .Err("malformed HTTP response from $sock_path")
+    }
+    let he = hdr_end.to_u64()
+    let hdr_str = std.text.from_utf8_slice(raw_view[0..he]) catch {
+        _ => return .Err("non-UTF8 HTTP response headers")
+    }
+    let status = parse_http_status(hdr_str)
+    let ct = header_value_ci(hdr_str, "content-type")
+    let te = header_value_ci(hdr_str, "transfer-encoding").lower()
+    let raw_body = raw_view[(he + 4)..raw.len()]
+    let body_out = if (te.contains("chunked")) {
+        decode_chunked_body(raw_body)
+    } else {
+        let v = Vec.new<u8>()
+        let ri: u64 = 0
+        while (ri < raw_body.len()) { v.push(raw_body[ri]); ri = ri + 1 }
+        v
+    }
+    .Ok(CliHttpResp { status: status, content_type: ct, body: body_out })
+}
+
+pub fn demux_docker_stream(data: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let out = Vec.new<u8>()
+    let err = Vec.new<u8>()
+    if (data.len() == 0) { return (out, err) }
+    let looks_muxed = data.len() >= 8 && (data[0] == 1 || data[0] == 2) && data[1] == 0 && data[2] == 0 && data[3] == 0
+    if (!looks_muxed) {
+        let i: u64 = 0
+        while (i < data.len()) { out.push(data[i]); i = i + 1 }
+        return (out, err)
+    }
+    let pos: u64 = 0
+    while (pos + 8 <= data.len()) {
+        let kind = data[pos]
+        if ((kind != 1 && kind != 2 && kind != 0) || data[pos + 1] != 0 || data[pos + 2] != 0 || data[pos + 3] != 0) {
+            break
+        }
+        let flen = (data[pos + 4].to_u64() << 24)
+            | (data[pos + 5].to_u64() << 16)
+            | (data[pos + 6].to_u64() << 8)
+            | data[pos + 7].to_u64()
+        pos = pos + 8
+        let k: u64 = 0
+        while (k < flen && pos < data.len()) {
+            if (kind == 2) { err.push(data[pos]) } else { out.push(data[pos]) }
+            pos = pos + 1
+            k = k + 1
+        }
+    }
+    (out, err)
+}
+
+priv fn write_demuxed_logs(data: [u8]) needs { std.sys.Stdio } {
+    let (out, err) = demux_docker_stream(data)
+    if (out.len() > 0) {
+        let s = std.text.from_utf8_slice(out.view_of()) catch { _ => "" }
+        if (s.len() > 0) { std.sys.Stdio.write_out(s) catch { _ => () } }
+    }
+    if (err.len() > 0) {
+        let s = std.text.from_utf8_slice(err.view_of()) catch { _ => "" }
+        if (s.len() > 0) { std.sys.Stdio.write_err_bytes(s) catch { _ => () } }
+    }
+}
+
+priv fn resp_body_str(resp: CliHttpResp) -> str {
+    std.text.from_utf8_slice(resp.body.view_of()) catch { _ => "" }
+}
+
+priv fn print_http_error(resp: CliHttpResp) needs { std.sys.Stdio } {
+    let body = resp_body_str(resp)
+    if (body.len() > 0) {
+        std.sys.Stdio.eprintln("bloodainer error (${resp.status}): $body")
+    } else {
+        std.sys.Stdio.eprintln("bloodainer error (${resp.status})")
+    }
+}
+
+priv fn json_find_str(s: str, key: str) -> str {
+    let pat = "\"$key\":\""
+    let i = find_sub(s, pat)
+    if (i < 0) { return "" }
+    let start = i.to_u64() + pat.len()
+    let rest = s[start..s.len()]
+    let e = find_sub(rest, "\"")
+    if (e < 0) { return "" }
+    rest[0..e.to_u64()].clone()
+}
+
+priv fn json_find_u64(s: str, key: str) -> i64 {
+    let pat = "\"$key\":"
+    let i = find_sub(s, pat)
+    if (i < 0) { return -1 }
+    let pos = i.to_u64() + pat.len()
+    let bs = std.bytes.of_str(s)
+    while (pos < bs.len() && (bs[pos] == 32 || bs[pos] == 9)) {
+        pos = pos + 1
+    }
+    let start = pos
+    while (pos < bs.len() && bs[pos] >= 48 && bs[pos] <= 57) {
+        pos = pos + 1
+    }
+    if (pos == start) { return -1 }
+    let n = std.num.parse_u64(s[start..pos]) catch { _ => return -1 }
+    n.to_i64()
+}
+
+priv fn url_encode_minimal(s: str) -> str {
+    let out = Vec.new<u8>()
+    let bs = std.bytes.of_str(s)
+    let hex = std.bytes.of_str("0123456789ABCDEF")
+    let i: u64 = 0
+    while (i < bs.len()) {
+        let b = bs[i]
+        if ((b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) ||
+            b == 45 || b == 95 || b == 46 || b == 126 || b == 47 || b == 58) {
+            out.push(b)
+        } else {
+            out.push(37)
+            out.push(hex[((b >> 4) & 15).to_u64()])
+            out.push(hex[(b & 15).to_u64()])
+        }
+        i = i + 1
+    }
+    std.text.from_utf8_slice(out.view_of()) catch { _ => s }
+}
+
+priv fn split_image_ref(image: str) -> (str, str) {
+    let c = rfind_sub(image, ":")
+    let sl = rfind_sub(image, "/")
+    if (c >= 0 && c > sl) {
+        let cu = c.to_u64()
+        (image[0..cu].clone(), image[(cu + 1)..image.len()].clone())
+    } else {
+        (image.clone(), "latest")
+    }
+}
+
+priv fn print_json_ids(body: str) needs { std.sys.Stdio } {
+    let rest = body.clone()
+    loop {
+        let idx = find_sub(rest, "\"Id\":\"")
+        if (idx < 0) { break }
+        let start = idx.to_u64() + 6
+        let tail = rest[start..rest.len()]
+        let end = find_sub(tail, "\"")
+        if (end < 0) { break }
+        let eu = end.to_u64()
+        let id = tail[0..eu]
+        std.sys.Stdio.write_out("$id\n") catch { _ => () }
+        rest = tail[eu..tail.len()].clone()
+    }
+}
+
+pub fn cli_images(sock_path: str, quiet: bool) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let empty = Vec.new<u8>()
+    let resp = match (cli_http_request(sock_path, "GET", "/images/json", "", empty.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (resp.status >= 400 || resp.status == 0) {
+        print_http_error(resp)
+        return 1
+    }
+    let body = resp_body_str(resp)
+    if (quiet) {
+        print_json_ids(body)
+    } else {
+        std.sys.Stdio.write_out("$body\n") catch { _ => () }
+    }
+    0
+}
+
+pub fn cli_ps(sock_path: str, show_all: bool, quiet: bool) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let q = if (show_all) { "?all=true" } else { "?all=false" }
+    let empty = Vec.new<u8>()
+    let resp = match (cli_http_request(sock_path, "GET", "/containers/json$q", "", empty.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (resp.status >= 400 || resp.status == 0) {
+        print_http_error(resp)
+        return 1
+    }
+    let body = resp_body_str(resp)
+    if (quiet) {
+        print_json_ids(body)
+    } else {
+        std.sys.Stdio.write_out("$body\n") catch { _ => () }
+    }
+    0
+}
+
+pub fn cli_inspect(sock_path: str, targets: [str]) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    if (targets.len() == 0) {
+        std.sys.Stdio.eprintln("usage: bloodainer inspect <container-or-image>...")
+        return 2
+    }
+    let empty = Vec.new<u8>()
+    let rc: u8 = 0
+    for t in targets {
+        let enc = url_encode_minimal(t)
+        let r1 = match (cli_http_request(sock_path, "GET", "/containers/$enc/json", "", empty.view_of())) {
+            .Ok(r) => r,
+            .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+        }
+        if (r1.status == 200) {
+            std.sys.Stdio.write_out("${resp_body_str(r1)}\n") catch { _ => () }
+            continue
+        }
+        if (r1.status == 404) {
+            let r2 = match (cli_http_request(sock_path, "GET", "/images/$enc/json", "", empty.view_of())) {
+                .Ok(r) => r,
+                .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+            }
+            if (r2.status == 200) {
+                std.sys.Stdio.write_out("${resp_body_str(r2)}\n") catch { _ => () }
+                continue
+            }
+            print_http_error(r2)
+            rc = 1
+            continue
+        }
+        print_http_error(r1)
+        rc = 1
+    }
+    rc
+}
+
+pub fn cli_logs(sock_path: str, target: str) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    if (target.len() == 0) {
+        std.sys.Stdio.eprintln("usage: bloodainer logs <container>")
+        return 2
+    }
+    let empty = Vec.new<u8>()
+    let enc = url_encode_minimal(target)
+    let resp = match (cli_http_request(sock_path, "GET", "/containers/$enc/logs?stdout=1&stderr=1", "", empty.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (resp.status >= 400 || resp.status == 0) {
+        print_http_error(resp)
+        return 1
+    }
+    write_demuxed_logs(resp.body.view_of())
+    0
+}
+
+pub fn cli_stop(sock_path: str, targets: [str], timeout_s: str) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    if (targets.len() == 0) {
+        std.sys.Stdio.eprintln("usage: bloodainer stop [-t seconds] <container>...")
+        return 2
+    }
+    let empty = Vec.new<u8>()
+    let q = if (timeout_s.len() > 0) { "?t=$timeout_s" } else { "" }
+    let rc: u8 = 0
+    for t in targets {
+        let enc = url_encode_minimal(t)
+        let resp = match (cli_http_request(sock_path, "POST", "/containers/$enc/stop$q", "", empty.view_of())) {
+            .Ok(r) => r,
+            .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+        }
+        if (resp.status >= 400 || resp.status == 0) {
+            print_http_error(resp)
+            rc = 1
+        } else {
+            std.sys.Stdio.write_out("$t\n") catch { _ => () }
+        }
+    }
+    rc
+}
+
+pub fn cli_wait(sock_path: str, targets: [str]) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    if (targets.len() == 0) {
+        std.sys.Stdio.eprintln("usage: bloodainer wait <container>...")
+        return 2
+    }
+    let empty = Vec.new<u8>()
+    let rc: u8 = 0
+    for t in targets {
+        let enc = url_encode_minimal(t)
+        let resp = match (cli_http_request(sock_path, "POST", "/containers/$enc/wait", "", empty.view_of())) {
+            .Ok(r) => r,
+            .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+        }
+        if (resp.status >= 400 || resp.status == 0) {
+            print_http_error(resp)
+            rc = 1
+        } else {
+            let body = resp_body_str(resp)
+            let code = json_find_u64(body, "StatusCode")
+            if (code >= 0) {
+                std.sys.Stdio.write_out("$code\n") catch { _ => () }
+            } else {
+                std.sys.Stdio.write_out("$body\n") catch { _ => () }
+            }
+        }
+    }
+    rc
+}
+
+pub fn cli_rm(sock_path: str, targets: [str], force: bool) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    if (targets.len() == 0) {
+        std.sys.Stdio.eprintln("usage: bloodainer rm [-f] <container>...")
+        return 2
+    }
+    let empty = Vec.new<u8>()
+    let q = if (force) { "?force=true" } else { "?force=false" }
+    let rc: u8 = 0
+    for t in targets {
+        let enc = url_encode_minimal(t)
+        let resp = match (cli_http_request(sock_path, "DELETE", "/containers/$enc$q", "", empty.view_of())) {
+            .Ok(r) => r,
+            .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+        }
+        if (resp.status >= 400 || resp.status == 0) {
+            print_http_error(resp)
+            rc = 1
+        } else {
+            std.sys.Stdio.write_out("$t\n") catch { _ => () }
+        }
+    }
+    rc
+}
+
+pub fn cli_pull(sock_path: str, image_ref: str) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    if (image_ref.len() == 0) {
+        std.sys.Stdio.eprintln("usage: bloodainer pull <image[:tag]>")
+        return 2
+    }
+    let (repo, tag) = split_image_ref(image_ref)
+    let er = url_encode_minimal(repo)
+    let et = url_encode_minimal(tag)
+    let empty = Vec.new<u8>()
+    let resp = match (cli_http_request(sock_path, "POST", "/images/create?fromImage=$er&tag=$et", "", empty.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (resp.status >= 400 || resp.status == 0) {
+        print_http_error(resp)
+        return 1
+    }
+    let body = resp_body_str(resp)
+    if (body.len() > 0) {
+        std.sys.Stdio.write_out("$body\n") catch { _ => () }
+    }
+    0
+}
+
+pub fn cli_exec(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    if (args.len() < 2) {
+        std.sys.Stdio.eprintln("usage: bloodainer exec <container> <cmd> [args...]")
+        return 2
+    }
+    let target = args[0]
+    let cmd_items = Vec.new<str>()
+    let i: u64 = 1
+    while (i < args.len()) {
+        cmd_items.push("\"${json_escape(args[i])}\"")
+        i = i + 1
+    }
+    let cmd_json = join_strs(cmd_items.view_of(), ",")
+    let payload = "{\"AttachStdout\":true,\"AttachStderr\":true,\"Cmd\":[$cmd_json]}"
+    let pb = Vec.new<u8>()
+    push_str_bytes(mut pb, payload)
+    let enc = url_encode_minimal(target)
+    let create_resp = match (cli_http_request(sock_path, "POST", "/containers/$enc/exec", "application/json", pb.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (create_resp.status == 404) {
+        std.sys.Stdio.eprintln("bloodainer exec: endpoint /containers/$target/exec is not supported by this daemon (one-shot VM execution)")
+        return 1
+    }
+    if (create_resp.status >= 400 || create_resp.status == 0) {
+        print_http_error(create_resp)
+        return 1
+    }
+    let exec_id = json_find_str(resp_body_str(create_resp), "Id")
+    if (exec_id.len() == 0) {
+        std.sys.Stdio.eprintln("bloodainer exec: daemon did not return an exec Id")
+        return 1
+    }
+    let start_payload = "{\"Detach\":false,\"Tty\":false}"
+    let spb = Vec.new<u8>()
+    push_str_bytes(mut spb, start_payload)
+    let start_resp = match (cli_http_request(sock_path, "POST", "/exec/$exec_id/start", "application/json", spb.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (start_resp.status >= 400 || start_resp.status == 0) {
+        print_http_error(start_resp)
+        return 1
+    }
+    write_demuxed_logs(start_resp.body.view_of())
+    0
+}
+
+pub fn cli_run(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let name = ""
+    let detach = false
+    let auto_rm = false
+    let binds = Vec.new<str>()
+    let envs = Vec.new<str>()
+    let ports = Vec.new<str>()
+    let image = ""
+    let cmd = Vec.new<str>()
+    let i: u64 = 0
+    while (i < args.len()) {
+        let a = args[i].clone()
+        if (image.len() > 0) {
+            cmd.push("\"${json_escape(a)}\"")
+            i = i + 1
+            continue
+        }
+        if (a == "-d" || a == "--detach") {
+            detach = true
+            i = i + 1
+        } else if (a == "--rm") {
+            auto_rm = true
+            i = i + 1
+        } else if (a == "--name" && i + 1 < args.len()) {
+            name = args[i + 1]
+            i = i + 2
+        } else if ((a == "-v" || a == "--volume") && i + 1 < args.len()) {
+            binds.push("\"${json_escape(args[i + 1])}\"")
+            i = i + 2
+        } else if ((a == "-e" || a == "--env") && i + 1 < args.len()) {
+            envs.push("\"${json_escape(args[i + 1])}\"")
+            i = i + 2
+        } else if ((a == "-p" || a == "--publish") && i + 1 < args.len()) {
+            ports.push(args[i + 1].clone())
+            i = i + 2
+        } else {
+            image = a
+            i = i + 1
+        }
+    }
+    if (image.len() == 0) {
+        std.sys.Stdio.eprintln("usage: bloodainer run [-d] [--rm] [--name N] [-p host:guest] [-v src:dst[:ro|rw]] [-e K=V] <image> [cmd...]")
+        return 2
+    }
+
+    let exposed_json = ""
+    let bindings_json = ""
+    if (ports.len() > 0) {
+        let exp_parts = Vec.new<str>()
+        let bind_parts = Vec.new<str>()
+        for p in ports.view_of() {
+            let parts = p.split(":")
+            if (parts.len() == 2) {
+                let hp = parts[0]
+                let gp = parts[1]
+                exp_parts.push("\"$gp/tcp\":{}")
+                bind_parts.push("\"$gp/tcp\":[{\"HostPort\":\"$hp\"}]")
+            } else if (parts.len() == 1) {
+                let gp = parts[0]
+                exp_parts.push("\"$gp/tcp\":{}")
+                bind_parts.push("\"$gp/tcp\":[{\"HostPort\":\"0\"}]")
+            }
+        }
+        exposed_json = ",\"ExposedPorts\":{${join_strs(exp_parts.view_of(), ",")}}"
+        bindings_json = ",\"PortBindings\":{${join_strs(bind_parts.view_of(), ",")}}"
+    }
+    let binds_json = if (binds.len() > 0) { "\"Binds\":[${join_strs(binds.view_of(), ",")}]" } else { "\"Binds\":[]" }
+    let env_json = if (envs.len() > 0) { ",\"Env\":[${join_strs(envs.view_of(), ",")}]" } else { "" }
+    let cmd_json = if (cmd.len() > 0) { ",\"Cmd\":[${join_strs(cmd.view_of(), ",")}]" } else { "" }
+    let payload = "{\"Image\":\"${json_escape(image)}\"$env_json$cmd_json$exposed_json,\"HostConfig\":{$binds_json$bindings_json}}"
+    let pb = Vec.new<u8>()
+    push_str_bytes(mut pb, payload)
+
+    let create_path = if (name.len() > 0) {
+        "/containers/create?name=${url_encode_minimal(name)}"
+    } else {
+        "/containers/create"
+    }
+    let cr = match (cli_http_request(sock_path, "POST", create_path, "application/json", pb.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (cr.status >= 400 || cr.status == 0) {
+        print_http_error(cr)
+        return 1
+    }
+    let cid = json_find_str(resp_body_str(cr), "Id")
+    if (cid.len() == 0) {
+        std.sys.Stdio.eprintln("bloodainer run: daemon did not return container Id")
+        return 1
+    }
+    let empty = Vec.new<u8>()
+    let sr = match (cli_http_request(sock_path, "POST", "/containers/$cid/start", "", empty.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (sr.status >= 400 || sr.status == 0) {
+        print_http_error(sr)
+        if (auto_rm) {
+            let _ = cli_http_request(sock_path, "DELETE", "/containers/$cid?force=true", "", empty.view_of())
+        }
+        return 1
+    }
+    if (detach) {
+        std.sys.Stdio.write_out("$cid\n") catch { _ => () }
+        return 0
+    }
+    let lr = cli_http_request(sock_path, "GET", "/containers/$cid/logs?stdout=1&stderr=1", "", empty.view_of())
+    match (lr) {
+        .Ok(r) => {
+            if (r.status < 400 && r.status > 0) {
+                write_demuxed_logs(r.body.view_of())
+            }
+        },
+        .Err(_) => (),
+    }
+    let exit_code: u8 = 0
+    let wr = cli_http_request(sock_path, "POST", "/containers/$cid/wait", "", empty.view_of())
+    match (wr) {
+        .Ok(r) => {
+            if (r.status < 400 && r.status > 0) {
+                let code = json_find_u64(resp_body_str(r), "StatusCode")
+                if (code >= 0) { exit_code = (code.to_u64() & 255).to_u8() }
+            } else {
+                exit_code = 1
+            }
+        },
+        .Err(_) => { exit_code = 1 },
+    }
+    if (auto_rm) {
+        let _ = cli_http_request(sock_path, "DELETE", "/containers/$cid?force=true", "", empty.view_of())
+    }
+    exit_code
+}
+
+pub fn cli_build(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, BaNative, BuildContextNative } {
+    let tag = ""
+    let dockerfile = ""
+    let context = ""
+    let i: u64 = 0
+    while (i < args.len()) {
+        let a = args[i].clone()
+        if ((a == "-t" || a == "--tag") && i + 1 < args.len()) {
+            tag = args[i + 1]
+            i = i + 2
+        } else if ((a == "-f" || a == "--file") && i + 1 < args.len()) {
+            dockerfile = args[i + 1]
+            i = i + 2
+        } else {
+            context = a
+            i = i + 1
+        }
+    }
+    if (context.len() == 0) {
+        std.sys.Stdio.eprintln("usage: bloodainer build [-t tag] [-f Dockerfile] <context>")
+        return 2
+    }
+    let query = ""
+    if (tag.len() > 0) {
+        query = "t=${url_encode_minimal(tag)}"
+    }
+    if (dockerfile.len() > 0) {
+        if (query.len() > 0) { query = "$query&" }
+        query = "${query}dockerfile=${url_encode_minimal(dockerfile)}"
+    }
+    let path = if (query.len() > 0) { "/build?$query" } else { "/build" }
+    let tmp_dir = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let tar_path = "$tmp_dir/bloodainer-ctx-${BaNative.geteuid()}.tar"
+    let rc_pack: i32 = provide { std.mem.Arena } {
+        let c_ctx = std.ffi.CStr.from_str(context) catch { _ => return 2 }
+        let c_tar = std.ffi.CStr.from_str(tar_path) catch { _ => return 2 }
+        BuildContextNative.pack_build_context_file(c_ctx, c_tar)
+    }
+    if (rc_pack != 0) {
+        let msg = if (rc_pack == -1) { "invalid or unreadable build context directory" }
+            else if (rc_pack == -2) { "cannot create temporary context archive" }
+            else if (rc_pack == -3) { "symlinks are not allowed in build context (links are never followed)" }
+            else if (rc_pack == -4) { "unsupported file type in build context (only regular files and directories allowed)" }
+            else if (rc_pack == -5) { "unsafe or overlong relative path in build context (max 99 bytes)" }
+            else if (rc_pack == -6) { "file in build context exceeds 8 MiB limit" }
+            else if (rc_pack == -7) { "build context archive exceeds 48 MiB limit" }
+            else if (rc_pack == -8) { "build context exceeds 4096 entry limit" }
+            else { "I/O error packing build context" }
+        std.sys.Stdio.eprintln("bloodainer build: $msg")
+        return 1
+    }
+    let tar_bytes = std.sys.Fs.read_regular_bounded_nofollow(tar_path, 50331648) catch {
+        _ => {
+            provide { std.mem.Arena } {
+                let c_tar = std.ffi.CStr.from_str(tar_path) catch { _ => return 1 }
+                let _ = BaNative.unlink_path(c_tar)
+            }
+            std.sys.Stdio.eprintln("bloodainer build: failed to read packed context archive")
+            return 1
+        }
+    }
+    provide { std.mem.Arena } {
+        let c_tar = std.ffi.CStr.from_str(tar_path) catch { _ => return 1 }
+        let _ = BaNative.unlink_path(c_tar)
+    }
+    let resp = match (cli_http_request(sock_path, "POST", path, "application/x-tar", tar_bytes.view_of())) {
+        .Ok(r) => r,
+        .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+    }
+    if (resp.status >= 400 || resp.status == 0) {
+        print_http_error(resp)
+        return 1
+    }
+    let body = resp_body_str(resp)
+    if (body.len() > 0) {
+        std.sys.Stdio.write_out("$body\n") catch { _ => () }
+    }
+    0
+}

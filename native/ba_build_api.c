@@ -342,3 +342,291 @@ int32_t ba_api_commit_layout(const char *source, const char *destination) {
     close(dir);
     return rc;
 }
+
+static int ba_glob_match(const char *pat, const char *str) {
+    while (*pat && *str) {
+        if (*pat == '*') {
+            while (*pat == '*') ++pat;
+            if (!*pat) return 1;
+            while (*str) {
+                if (ba_glob_match(pat, str)) return 1;
+                ++str;
+            }
+            return 0;
+        }
+        if (*pat == '?' || *pat == *str) {
+            ++pat;
+            ++str;
+        } else {
+            return 0;
+        }
+    }
+    while (*pat == '*') ++pat;
+    return *pat == 0 && *str == 0;
+}
+
+static int ba_safe_relpath(const char *rel) {
+    if (!rel || !rel[0]) return 0;
+    if (rel[0] == '/' || strchr(rel, '\\')) return 0;
+    size_t len = strlen(rel);
+    if (len >= MAX_PATH) return 0;
+    const char *p = rel;
+    while (*p) {
+        const char *seg = p;
+        while (*p && *p != '/') ++p;
+        size_t slen = (size_t)(p - seg);
+        if (slen == 0 || (slen == 1 && seg[0] == '.') ||
+            (slen == 2 && seg[0] == '.' && seg[1] == '.')) return 0;
+        if (*p == '/') ++p;
+    }
+    return 1;
+}
+
+struct ba_ignore_rules {
+    char *lines[512];
+    int negate[512];
+    size_t count;
+};
+
+static void ba_load_ignore(const char *root, struct ba_ignore_rules *rules) {
+    memset(rules, 0, sizeof(*rules));
+    const char *names[2] = { ".dockerignore", ".containerignore" };
+    char path[PATH_MAX];
+    int fd = -1;
+    for (int i = 0; i < 2; ++i) {
+        int n = snprintf(path, sizeof(path), "%s/%s", root, names[i]);
+        if (n <= 0 || (size_t)n >= sizeof(path)) continue;
+        fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd >= 0) break;
+    }
+    if (fd < 0) return;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > 65536) {
+        close(fd);
+        return;
+    }
+    size_t sz = (size_t)st.st_size;
+    char *buf = malloc(sz + 1);
+    if (!buf) { close(fd); return; }
+    size_t got = 0;
+    while (got < sz) {
+        ssize_t r = read(fd, buf + got, sz - got);
+        if (r <= 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    buf[got] = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\r\n", &save); line && rules->count < 512;
+         line = strtok_r(NULL, "\r\n", &save)) {
+        while (*line == ' ' || *line == '\t') ++line;
+        size_t l = strlen(line);
+        while (l > 0 && (line[l - 1] == ' ' || line[l - 1] == '\t')) line[--l] = 0;
+        if (!l || line[0] == '#') continue;
+        int neg = 0;
+        if (line[0] == '!') { neg = 1; ++line; --l; }
+        while (l > 1 && line[0] == '.' && line[1] == '/') { line += 2; l -= 2; }
+        while (l > 0 && line[0] == '/') { ++line; --l; }
+        while (l > 1 && line[l - 1] == '/') line[--l] = 0;
+        if (!l) continue;
+        rules->lines[rules->count] = strdup(line);
+        rules->negate[rules->count] = neg;
+        rules->count++;
+    }
+    free(buf);
+}
+
+static void ba_free_ignore(struct ba_ignore_rules *rules) {
+    for (size_t i = 0; i < rules->count; ++i) free(rules->lines[i]);
+    rules->count = 0;
+}
+
+static int ba_is_ignored(const struct ba_ignore_rules *rules, const char *rel) {
+    int ignored = 0;
+    for (size_t i = 0; i < rules->count; ++i) {
+        const char *pat = rules->lines[i];
+        size_t plen = strlen(pat);
+        int match = ba_glob_match(pat, rel);
+        if (!match && strncmp(rel, pat, plen) == 0 && rel[plen] == '/') {
+            match = 1;
+        }
+        if (!match) {
+            const char *base = strrchr(rel, '/');
+            base = base ? base + 1 : rel;
+            if (!strchr(pat, '/') && ba_glob_match(pat, base)) match = 1;
+        }
+        if (match) ignored = rules->negate[i] ? 0 : 1;
+    }
+    return ignored;
+}
+
+static void ba_tar_checksum(uint8_t hdr[BLOCK]) {
+    memset(hdr + 148, ' ', 8);
+    unsigned sum = 0;
+    for (size_t i = 0; i < BLOCK; ++i) sum += hdr[i];
+    snprintf((char *)hdr + 148, 8, "%06o", sum);
+    hdr[155] = ' ';
+}
+
+static int ba_write_tar_header(int out, const char *name, uint32_t mode,
+                               uint64_t size, char typeflag) {
+    uint8_t hdr[BLOCK];
+    memset(hdr, 0, sizeof(hdr));
+    size_t nlen = strlen(name);
+    if (nlen >= MAX_PATH) return -1;
+    memcpy(hdr, name, nlen);
+    snprintf((char *)hdr + 100, 8, "%07o", mode & 07777u);
+    snprintf((char *)hdr + 108, 8, "%07o", 0u);
+    snprintf((char *)hdr + 116, 8, "%07o", 0u);
+    snprintf((char *)hdr + 124, 12, "%011llo", (unsigned long long)size);
+    snprintf((char *)hdr + 136, 12, "%011llo", 0ULL);
+    hdr[156] = (uint8_t)typeflag;
+    memcpy(hdr + 257, "ustar", 5);
+    hdr[263] = '0';
+    hdr[264] = '0';
+    ba_tar_checksum(hdr);
+    return write_bytes(out, hdr, BLOCK);
+}
+
+/*
+ * Pack a build context directory into a bounded POSIX ustar tar file.
+ * Return codes:
+ *   0  success
+ *  -1  invalid/unreadable context directory
+ *  -2  cannot create output tar file
+ *  -3  symlink encountered (not followed)
+ *  -4  unsupported file type (FIFO/socket/device)
+ *  -5  unsafe or overlong relative path (>= 100 bytes)
+ *  -6  single file exceeds MAX_FILE (8 MiB)
+ *  -7  archive exceeds MAX_WIRE (48 MiB)
+ *  -8  too many entries (> MAX_ENTRIES = 4096)
+ *  -9  I/O error writing tar
+ */
+int32_t ba_pack_build_context_file(const char *root, const char *out_path) {
+    if (!root || !root[0] || !out_path || !out_path[0]) return -1;
+    int root_fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root_fd < 0) return -1;
+    close(root_fd);
+
+    char root_real[PATH_MAX];
+    if (!realpath(root, root_real)) return -1;
+    size_t root_len = strlen(root_real);
+
+    int out = open(out_path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (out < 0) return -2;
+
+    struct ba_ignore_rules rules;
+    ba_load_ignore(root_real, &rules);
+
+    char *argv[2] = { root_real, NULL };
+    FTS *fts = fts_open(argv, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
+    if (!fts) {
+        ba_free_ignore(&rules);
+        close(out);
+        return -1;
+    }
+
+    int32_t rc = 0;
+    uint64_t total_wire = 0;
+    size_t entries = 0;
+    uint8_t buf[IO_SIZE];
+    uint8_t zero[BLOCK];
+    memset(zero, 0, sizeof(zero));
+
+    FTSENT *ent;
+    while ((ent = fts_read(fts)) != NULL) {
+        if (ent->fts_level == 0) continue;
+        if (ent->fts_info == FTS_DP) continue;
+        if (ent->fts_info == FTS_ERR || ent->fts_info == FTS_DNR || ent->fts_info == FTS_NS) {
+            rc = -1;
+            break;
+        }
+        const char *full = ent->fts_path;
+        if (strncmp(full, root_real, root_len) != 0 || full[root_len] != '/') {
+            rc = -5;
+            break;
+        }
+        const char *rel = full + root_len + 1;
+        if (strcmp(rel, ".dockerignore") == 0 || strcmp(rel, ".containerignore") == 0) continue;
+        if (ba_is_ignored(&rules, rel)) {
+            if (ent->fts_info == FTS_D) fts_set(fts, ent, FTS_SKIP);
+            continue;
+        }
+        if (ent->fts_info == FTS_SL || ent->fts_info == FTS_SLNONE) {
+            rc = -3;
+            break;
+        }
+        if (ent->fts_info != FTS_D && ent->fts_info != FTS_F) {
+            rc = -4;
+            break;
+        }
+        if (!ba_safe_relpath(rel)) {
+            rc = -5;
+            break;
+        }
+        if (++entries > MAX_ENTRIES) {
+            rc = -8;
+            break;
+        }
+        if (ent->fts_info == FTS_D) {
+            if (total_wire + BLOCK > MAX_WIRE) { rc = -7; break; }
+            if (ba_write_tar_header(out, rel, 0755, 0, '5')) { rc = -9; break; }
+            total_wire += BLOCK;
+            continue;
+        }
+        int fd = open(full, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) { rc = -3; break; }
+        struct stat st;
+        if (fstat(fd, &st) || !S_ISREG(st.st_mode)) {
+            close(fd);
+            rc = -4;
+            break;
+        }
+        uint64_t fsize = (uint64_t)st.st_size;
+        if (fsize > MAX_FILE) {
+            close(fd);
+            rc = -6;
+            break;
+        }
+        uint64_t pad = (BLOCK - (fsize % BLOCK)) % BLOCK;
+        if (total_wire + BLOCK + fsize + pad > MAX_WIRE) {
+            close(fd);
+            rc = -7;
+            break;
+        }
+        uint32_t mode = (uint32_t)(st.st_mode & 0777u);
+        if (ba_write_tar_header(out, rel, mode, fsize, '0')) {
+            close(fd);
+            rc = -9;
+            break;
+        }
+        uint64_t rem = fsize;
+        while (rem > 0) {
+            size_t want = rem < sizeof(buf) ? (size_t)rem : sizeof(buf);
+            ssize_t got = read(fd, buf, want);
+            if (got <= 0 || write_bytes(out, buf, (size_t)got)) {
+                close(fd);
+                rc = -9;
+                goto done;
+            }
+            rem -= (uint64_t)got;
+        }
+        close(fd);
+        if (pad && write_bytes(out, zero, (size_t)pad)) {
+            rc = -9;
+            break;
+        }
+        total_wire += BLOCK + fsize + pad;
+    }
+
+    if (rc == 0) {
+        if (write_bytes(out, zero, BLOCK) || write_bytes(out, zero, BLOCK)) rc = -9;
+    }
+
+done:
+    fts_close(fts);
+    ba_free_ignore(&rules);
+    close(out);
+    if (rc != 0) unlink(out_path);
+    return rc;
+}
