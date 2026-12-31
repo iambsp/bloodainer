@@ -2603,7 +2603,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                                 break;
                             }
                         }
-                        } else if (slot == 2 && !serial) {
+                        } else if (slot == 2 && !serial && !report_fixture) {
                         ba_vsock_mmio_write(&vsock_dev, off, (uint32_t)val);
                         vdevs[2].status = vsock_dev.status;
                         if (off == 0x050) {
@@ -2634,7 +2634,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                     }
                 } else if (srt < 31) {
                     const uint32_t rval = slot == 0 && !serial ? ba_balloon_read(&balloon, off)
-                                        : slot == 2 && !serial ? ba_vsock_mmio_read(&vsock_dev, off)
+                                        : slot == 2 && !serial && !report_fixture ? ba_vsock_mmio_read(&vsock_dev, off)
                                                                : ba_virtio_read(&vdevs[slot], off);
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
