@@ -83,6 +83,14 @@ run_case() {
 }
 
 echo "=== Bloodainer Black-Box Conformance Suite (isolated DOCKER_HOST=unix://$SOCK) ==="
+if [[ -n "$KERNEL_IMG" ]]; then
+  EXPECTED_ALPINE_DIGEST="${ALPINE_DIGEST:-sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e}"
+  PULL_OUT="$("$DOCKER" pull alpine:latest 2>&1)"
+  echo "$PULL_OUT" | grep -q "$EXPECTED_ALPINE_DIGEST" || {
+    echo "FAIL: pulled alpine:latest digest mismatch (expected $EXPECTED_ALPINE_DIGEST): $PULL_OUT"
+    exit 1
+  }
+fi
 run_case "discovery-version" 0 "$DOCKER" version
 run_case "discovery-info" 0 "$DOCKER" info
 run_case "network-create" 0 "$DOCKER" network create ba-conf-net
