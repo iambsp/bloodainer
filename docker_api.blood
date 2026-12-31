@@ -169,6 +169,7 @@ pub struct EngineState {
     pub pressure_level: u32
     pub ncpu: u32
     pub reclaim_state: ControllerState
+    pub idle_state: IdleLeaseState
     pub owner_uid: u32
 }
 
@@ -198,6 +199,7 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         pressure_level: 0,
         ncpu: ncpu,
         reclaim_state: ControllerState.initial(.UnmapFree),
+        idle_state: IdleLeaseState.initial(DEFAULT_IDLE_GRACE_SECS),
         owner_uid: owner_uid,
     }
 }
@@ -940,6 +942,12 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         let free_mib = st.mem_free_bytes / (1024 * 1024)
         let comp_mib = st.mem_compressor_bytes / (1024 * 1024)
         let json = "{\"total_mib\":$total_mib,\"free_mib\":$free_mib,\"compressor_mib\":$comp_mib,\"pressure\":\"${std.text.show(p)}\",\"reclaimed_mib\":${st.reclaim_state.total_reclaimed_mib},\"oom_kills_avoided\":${st.reclaim_state.oom_kills_avoided}}"
+        return http_resp("200 OK", "application/json", json)
+    }
+
+    if (path == "/_bloodainer/idle" && method == "GET") {
+        let s = st.idle_state
+        let json = "{\"lifecycle\":\"${std.text.show(s.lifecycle)}\",\"grace_secs\":${s.grace_secs},\"container_leases\":${s.container_leases},\"build_leases\":${s.build_leases},\"pending_io_leases\":${s.pending_io_leases},\"wake_gen\":${s.wake_gen},\"launches\":${s.launches},\"releases\":${s.releases},\"concurrent_wakes_coalesced\":${s.concurrent_wakes_coalesced},\"last_clock_drift_ns\":${s.last_clock_drift_ns},\"clock_steps\":${s.clock_steps},\"missing_telemetry_gates\":${s.missing_telemetry_gates}}"
         return http_resp("200 OK", "application/json", json)
     }
 

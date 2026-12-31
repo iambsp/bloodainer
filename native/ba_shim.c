@@ -37,6 +37,32 @@
 extern char **environ;
 extern uint64_t ba_report_psi_allowance(uint64_t now, uint64_t sample,
                                        uint32_t some, uint32_t full, uint64_t *retry);
+extern uint32_t ba_validate_telemetry_sample(uint64_t now_ns, uint64_t expected_instance,
+                                             uint64_t last_seq, uint64_t guest_instance_id,
+                                             uint64_t seq, uint64_t sample_ns,
+                                             uint32_t quiesced_vcpus, uint32_t dma_idle,
+                                             uint32_t page_poison);
+
+#define BA_TELEMETRY_VSOCK_PORT 1026u
+
+// Dedicated vsock port 1026 telemetry ingestion gate.
+// Validates instance identity, timestamp freshness (<=6 s), monotonic sequence,
+// vCPU quiescence, DMA idle state, and page poison before granting PSI allowance.
+static uint64_t ba_telemetry_ingest_sample(uint64_t now, uint64_t expected_instance,
+                                           uint64_t *last_seq, uint64_t guest_instance_id,
+                                           uint64_t seq, uint64_t sample_ns,
+                                           uint32_t some_bps, uint32_t full_bps,
+                                           uint32_t quiesced_vcpus, uint32_t dma_idle,
+                                           uint32_t page_poison, uint64_t *retry_ns,
+                                           uint32_t *out_reject_code) {
+    uint32_t rc = ba_validate_telemetry_sample(now, expected_instance, *last_seq,
+                                               guest_instance_id, seq, sample_ns,
+                                               quiesced_vcpus, dma_idle, page_poison);
+    if (out_reject_code) *out_reject_code = rc;
+    if (rc != 0) return 0;
+    *last_seq = seq;
+    return ba_report_psi_allowance(now, sample_ns, some_bps, full_bps, retry_ns);
+}
 
 static uint64_t now_ns(void);
 
