@@ -31,6 +31,8 @@
 #include <unistd.h>
 
 #include "ba_balloon_report.h"
+#include "ba_vsock_mmio.h"
+#include "ba_vsock_bridge.h"
 
 extern char **environ;
 extern uint64_t ba_report_psi_allowance(uint64_t now, uint64_t sample,
@@ -424,8 +426,8 @@ static uint32_t ba_virtio_read(const ba_virtio_dev_t *d, uint64_t off) {
         case 0x044: return d->queue_ready;
         case 0x060: return d->interrupt_status;
         case 0x070: return d->status;
-        case 0x100: return (d->device_id == 1u) ? 0x00BA4202u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 0..3
-        case 0x104: return (d->device_id == 1u) ? 0x00000100u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 4..5
+        case 0x100: return (d->device_id == 1u) ? 0x00BA4202u : ((d->device_id == 19u) ? 3u : 0u); // virtio-net MAC / vsock guest CID=3
+        case 0x104: return (d->device_id == 1u) ? 0x00000100u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 4..5 / vsock CID hi=0
         default:    return 0u;
     }
 }
@@ -1920,6 +1922,8 @@ struct ba_boot_watchdog {
     hv_vcpu_t vcpu;
     atomic_bool done;
     atomic_bool expired;
+    atomic_bool vsock_wake_armed;
+    atomic_uint_fast64_t vsock_wake_ns;
 };
 
 static void *ba_boot_watch(void *opaque) {
@@ -1934,9 +1938,355 @@ static void *ba_boot_watch(void *opaque) {
             if (poll(ready, 2, 0) > 0 && ((ready[0].revents | ready[1].revents) & POLLIN))
                 (void)hv_vcpus_exit(&watchdog->vcpu, 1);
         }
-        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) {
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now >= deadline) {
             atomic_store(&watchdog->expired, true);
+            atomic_store(&watchdog->vsock_wake_armed, false);
             (void)hv_vcpus_exit(&watchdog->vcpu, 1);
+        } else if (atomic_load(&watchdog->vsock_wake_armed)) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            uint64_t mono_now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+            if (mono_now >= atomic_load(&watchdog->vsock_wake_ns)) {
+                atomic_store(&watchdog->vsock_wake_armed, false);
+                (void)hv_vcpus_exit(&watchdog->vcpu, 1);
+            }
+        }
+    }
+    return NULL;
+}
+
+struct ba_vsock_poll_ctx {
+    ba_vsock_bridge_t *bridge;
+    hv_vcpu_t vcpu;
+};
+
+static bool ba_vsock_rx_has_avail(const ba_vsock_dev_t *d, uint8_t *hva, uint64_t ram_base, uint64_t ram_sz) {
+    const ba_vsock_vq_t *q = &d->queues[0];
+    if (!ba_vs_vq_valid(q, ram_base, ram_sz)) return false;
+    const uint8_t *avail = hva + (q->avail - ram_base);
+    uint16_t avail_idx = ba_vs_get16(avail + 2);
+    return avail_idx != q->last_avail;
+}
+
+static bool ba_vsock_bridge_send_op(ba_vsock_dev_t *d, uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
+                                    const ba_vsock_conn_t *c, uint16_t op, uint32_t flags,
+                                    const uint8_t *payload, uint32_t plen) {
+    ba_vsock_pkt_hdr_t h;
+    memset(&h, 0, sizeof(h));
+    h.src_cid = BA_VSOCK_HOST_CID;
+    h.dst_cid = BA_VSOCK_GUEST_CID;
+    h.src_port = c->host_port;
+    h.dst_port = c->guest_port;
+    h.len = plen;
+    h.type = BA_VSOCK_TYPE_STREAM;
+    h.op = op;
+    h.flags = flags;
+    h.buf_alloc = BA_VSOCK_G2H_CAP;
+    h.fwd_cnt = c->host_fwd_cnt;
+    return ba_vsock_push_rx(d, hva, ram_base, ram_sz, &h, payload, plen);
+}
+
+static void ba_vsock_bridge_handle_guest_pkt(ba_vsock_bridge_t *b, ba_vsock_dev_t *d,
+                                             uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
+                                             const ba_vsock_pkt_hdr_t *hdr, const uint8_t *payload, uint32_t plen) {
+    bool wake_poll = false;
+    pthread_mutex_lock(&b->mu);
+    ba_vsock_conn_t *c = ba_vsock_bridge_find(b, hdr->dst_port, hdr->src_port);
+    if (!c) {
+        pthread_mutex_unlock(&b->mu);
+        return;
+    }
+    int slot = (int)(c - b->conns);
+    c->peer_buf_alloc = hdr->buf_alloc;
+    c->peer_fwd_cnt = hdr->fwd_cnt;
+
+    if (hdr->op == BA_VSOCK_OP_RESPONSE) {
+        c->connected = true;
+        wake_poll = true;
+        fprintf(stderr, "VSOCK_BRIDGE connected slot=%d hport=%u gport=%u\n",
+                slot, c->host_port, c->guest_port);
+    } else if (hdr->op == BA_VSOCK_OP_CREDIT_REQUEST) {
+        c->last_credit_fwd_cnt = c->host_fwd_cnt;
+        (void)ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_CREDIT_UPDATE, 0, NULL, 0);
+    } else if (hdr->op == BA_VSOCK_OP_RW && plen > 0) {
+        uint32_t space = BA_VSOCK_G2H_CAP - c->g2h_len;
+        if (plen <= space) {
+            uint32_t tail = (c->g2h_head + c->g2h_len) % BA_VSOCK_G2H_CAP;
+            uint32_t first = BA_VSOCK_G2H_CAP - tail;
+            if (first > plen) first = plen;
+            memcpy(c->g2h_buf + tail, payload, first);
+            if (plen > first) {
+                memcpy(c->g2h_buf, payload + first, plen - first);
+            }
+            c->g2h_len += plen;
+            wake_poll = true;
+        } else {
+            // Guest violated advertised credit window; reset stream cleanly.
+            (void)ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_RST, 0, NULL, 0);
+            ba_vsock_bridge_reset_slot(b, slot);
+        }
+    } else if (hdr->op == BA_VSOCK_OP_SHUTDOWN) {
+        if (hdr->flags & BA_VSOCK_SHUT_SEND) {
+            c->guest_eof = true;
+            if (c->g2h_len == 0 && c->uds_fd >= 0) {
+                (void)shutdown(c->uds_fd, SHUT_WR);
+            }
+            wake_poll = true;
+        }
+        if (hdr->flags & BA_VSOCK_SHUT_RCV) {
+            c->host_eof = true;
+        }
+        if (c->guest_eof && c->host_eof && c->g2h_len == 0) {
+            ba_vsock_bridge_reset_slot(b, slot);
+        }
+    } else if (hdr->op == BA_VSOCK_OP_RST) {
+        ba_vsock_bridge_reset_slot(b, slot);
+    }
+    pthread_mutex_unlock(&b->mu);
+    if (wake_poll) ba_vsock_bridge_wake(b);
+}
+
+static void ba_vsock_process_tx_bridge(ba_vsock_bridge_t *b, ba_vsock_dev_t *d,
+                                       uint8_t *hva, uint64_t ram_base, uint64_t ram_sz) {
+    ba_vsock_vq_t *q = &d->queues[1];
+    if (!ba_vs_vq_valid(q, ram_base, ram_sz)) return;
+
+    uint8_t *avail = hva + (q->avail - ram_base);
+    uint16_t avail_idx = ba_vs_get16(avail + 2);
+    uint8_t *desc_tbl = hva + (q->desc - ram_base);
+    uint8_t *used = hva + (q->used - ram_base);
+    bool did_work = false;
+
+    for (unsigned budget = 0; budget < q->count && q->last_avail != avail_idx; ++budget) {
+        uint16_t head = ba_vs_get16(avail + 4 + (uint32_t)(q->last_avail % q->count) * 2u);
+        if (head >= q->count) break;
+        q->last_avail++;
+
+        uint8_t pkt[BA_VSOCK_HDR_LEN + BA_VSOCK_MAX_PAYLOAD];
+        uint32_t total = 0;
+        uint16_t idx = head;
+        for (unsigned step = 0; step < q->count; ++step) {
+            const uint8_t *de = desc_tbl + (uint32_t)idx * 16u;
+            uint64_t addr = (uint64_t)ba_vs_get32(de + 0) | ((uint64_t)ba_vs_get32(de + 4) << 32);
+            uint32_t len  = ba_vs_get32(de + 8);
+            uint16_t flags = ba_vs_get16(de + 12);
+            uint16_t next = ba_vs_get16(de + 14);
+            if (!(flags & BA_VSOCK_DESC_F_WRITE) && len > 0) {
+                if (!ba_vs_range_ok(addr, len, ram_base, ram_sz)) break;
+                if (total + len <= sizeof(pkt)) {
+                    memcpy(pkt + total, hva + (addr - ram_base), len);
+                    total += len;
+                }
+            }
+            if (!(flags & BA_VSOCK_DESC_F_NEXT)) break;
+            if (next >= q->count) break;
+            idx = next;
+        }
+
+        if (total >= BA_VSOCK_HDR_LEN) {
+            ba_vsock_pkt_hdr_t h;
+            h.src_cid = (uint64_t)ba_vs_get32(pkt + 0) | ((uint64_t)ba_vs_get32(pkt + 4) << 32);
+            h.dst_cid = (uint64_t)ba_vs_get32(pkt + 8) | ((uint64_t)ba_vs_get32(pkt + 12) << 32);
+            h.src_port = ba_vs_get32(pkt + 16);
+            h.dst_port = ba_vs_get32(pkt + 20);
+            h.len = ba_vs_get32(pkt + 24);
+            h.type = ba_vs_get16(pkt + 28);
+            h.op = ba_vs_get16(pkt + 30);
+            h.flags = ba_vs_get32(pkt + 32);
+            h.buf_alloc = ba_vs_get32(pkt + 36);
+            h.fwd_cnt = ba_vs_get32(pkt + 40);
+            uint32_t plen = total - BA_VSOCK_HDR_LEN;
+            if (plen > h.len) plen = h.len;
+
+            if (h.dst_port == BA_VSOCK_HOST_PORT && h.src_port == BA_VSOCK_GUEST_PORT) {
+                ba_vsock_handle_guest_pkt(d, hva, ram_base, ram_sz, &h, pkt + BA_VSOCK_HDR_LEN, plen);
+            } else if (b && b->enabled) {
+                d->tx_pkts++;
+                ba_vsock_bridge_handle_guest_pkt(b, d, hva, ram_base, ram_sz, &h, pkt + BA_VSOCK_HDR_LEN, plen);
+            }
+        }
+
+        uint32_t slot = (uint32_t)(q->last_used % q->count);
+        ba_vs_put32(used + 4 + slot * 8u, head);
+        ba_vs_put32(used + 4 + slot * 8u + 4, 0u);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        q->last_used++;
+        ba_vs_put16(used + 2, q->last_used);
+        d->tx_used++;
+        did_work = true;
+    }
+
+    if (did_work) {
+        d->interrupt_status |= 1u;
+        d->irq_pending = true;
+    }
+}
+
+static void ba_vsock_bridge_pump(ba_vsock_bridge_t *b, ba_vsock_dev_t *d,
+                                 uint8_t *hva, uint64_t ram_base, uint64_t ram_sz) {
+    if (!b || !b->enabled) return;
+    if (!(d->queues[0].ready && d->queues[1].ready && (d->status & 4u))) return;
+
+    bool wake_poll = false;
+    pthread_mutex_lock(&b->mu);
+    for (int i = 0; i < BA_VSOCK_MAX_CONNS; i++) {
+        ba_vsock_conn_t *c = &b->conns[i];
+        if (!c->active) continue;
+
+        if (!c->connect_sent) {
+            if (ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_REQUEST, 0, NULL, 0)) {
+                c->connect_sent = true;
+            }
+            continue;
+        }
+        if (!c->connected) continue;
+
+        if (c->host_fwd_cnt - c->last_credit_fwd_cnt >= (BA_VSOCK_G2H_CAP / 2u)) {
+            if (ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_CREDIT_UPDATE, 0, NULL, 0)) {
+                c->last_credit_fwd_cnt = c->host_fwd_cnt;
+            }
+        }
+
+        // Host -> guest bounded pump
+        while (c->rd_ready && !c->host_eof) {
+            if (!ba_vsock_rx_has_avail(d, hva, ram_base, ram_sz)) break;
+            uint32_t in_flight = c->tx_cnt - c->peer_fwd_cnt;
+            uint32_t avail = (c->peer_buf_alloc > in_flight) ? (c->peer_buf_alloc - in_flight) : 0u;
+            if (avail == 0u) break;
+            uint32_t chunk = avail;
+            if (chunk > BA_VSOCK_CHUNK_SIZE) chunk = BA_VSOCK_CHUNK_SIZE;
+
+            uint8_t buf[BA_VSOCK_CHUNK_SIZE];
+            ssize_t n = read(c->uds_fd, buf, chunk);
+            if (n > 0) {
+                if (ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_RW, 0, buf, (uint32_t)n)) {
+                    c->tx_cnt += (uint32_t)n;
+                    b->bytes_h2g += (uint64_t)n;
+                } else {
+                    break;
+                }
+            } else if (n == 0) {
+                uint32_t flags = BA_VSOCK_SHUT_SEND;
+                if (c->guest_eof) flags |= BA_VSOCK_SHUT_RCV;
+                if (ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_SHUTDOWN, flags, NULL, 0)) {
+                    c->host_eof = true;
+                    if (c->guest_eof && c->g2h_len == 0) {
+                        ba_vsock_bridge_reset_slot(b, i);
+                    }
+                }
+                break;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                c->rd_ready = false;
+                wake_poll = true;
+                break;
+            } else if (errno == EINTR) {
+                continue;
+            } else {
+                (void)ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_RST, 0, NULL, 0);
+                ba_vsock_bridge_reset_slot(b, i);
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&b->mu);
+    if (wake_poll) ba_vsock_bridge_wake(b);
+}
+
+static void *ba_vsock_poll_thread(void *opaque) {
+    struct ba_vsock_poll_ctx *ctx = opaque;
+    ba_vsock_bridge_t *b = ctx->bridge;
+
+    while (!atomic_load(&b->stop)) {
+        struct pollfd pfds[2 + BA_VSOCK_MAX_CONNS];
+        int slot_map[2 + BA_VSOCK_MAX_CONNS];
+        nfds_t nfds = 0;
+
+        pfds[nfds].fd = b->wake_pipe[0];
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        slot_map[nfds] = -1;
+        nfds++;
+
+        pfds[nfds].fd = b->listen_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        slot_map[nfds] = -2;
+        nfds++;
+
+        pthread_mutex_lock(&b->mu);
+        for (int i = 0; i < BA_VSOCK_MAX_CONNS; i++) {
+            ba_vsock_conn_t *c = &b->conns[i];
+            if (!c->active || c->uds_fd < 0) continue;
+            short ev = 0;
+            if (c->connected && !c->rd_ready && !c->host_eof) ev |= POLLIN;
+            if (c->g2h_len > 0) ev |= POLLOUT;
+            if (ev != 0) {
+                pfds[nfds].fd = c->uds_fd;
+                pfds[nfds].events = ev;
+                pfds[nfds].revents = 0;
+                slot_map[nfds] = i;
+                nfds++;
+            }
+        }
+        pthread_mutex_unlock(&b->mu);
+
+        int rc = poll(pfds, nfds, -1);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (atomic_load(&b->stop)) break;
+
+        bool wake_vcpu = false;
+        for (nfds_t k = 0; k < nfds; k++) {
+            short rev = pfds[k].revents;
+            if (rev == 0) continue;
+            int id = slot_map[k];
+            if (id == -1) {
+                char drain[64];
+                while (read(b->wake_pipe[0], drain, sizeof(drain)) > 0) {}
+            } else if (id == -2) {
+                while (ba_vsock_bridge_accept(b) >= 0) {
+                    wake_vcpu = true;
+                }
+            } else {
+                pthread_mutex_lock(&b->mu);
+                ba_vsock_conn_t *c = &b->conns[id];
+                if (c->active && c->uds_fd >= 0) {
+                    if (rev & (POLLIN | POLLHUP | POLLERR)) {
+                        c->rd_ready = true;
+                        wake_vcpu = true;
+                    }
+                    if ((rev & POLLOUT) && c->g2h_len > 0) {
+                        uint32_t first = BA_VSOCK_G2H_CAP - c->g2h_head;
+                        if (first > c->g2h_len) first = c->g2h_len;
+                        ssize_t nw = write(c->uds_fd, c->g2h_buf + c->g2h_head, first);
+                        if (nw > 0) {
+                            c->g2h_head = (c->g2h_head + (uint32_t)nw) % BA_VSOCK_G2H_CAP;
+                            c->g2h_len -= (uint32_t)nw;
+                            c->host_fwd_cnt += (uint32_t)nw;
+                            b->bytes_g2h += (uint64_t)nw;
+                            if (c->host_fwd_cnt - c->last_credit_fwd_cnt >= (BA_VSOCK_G2H_CAP / 2u)) {
+                                wake_vcpu = true;
+                            }
+                            if (c->guest_eof && c->g2h_len == 0) {
+                                (void)shutdown(c->uds_fd, SHUT_WR);
+                                if (c->host_eof) {
+                                    ba_vsock_bridge_reset_slot(b, id);
+                                }
+                            }
+                        } else if (nw < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                            ba_vsock_bridge_reset_slot(b, id);
+                        }
+                    }
+                }
+                pthread_mutex_unlock(&b->mu);
+            }
+        }
+        if (wake_vcpu) {
+            atomic_store(&b->event_pending, true);
+            (void)hv_vcpus_exit(&ctx->vcpu, 1);
         }
     }
     return NULL;
@@ -2058,6 +2408,28 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     vdevs[1].device_features = BA_DISK_FEATURES;
     vdevs[2].base_gpa = 0x0A002000ull; vdevs[2].device_id = 19u; // vsock
     vdevs[2].device_features = (1ull << 32);                     // VERSION_1
+    ba_vsock_dev_t vsock_dev;
+    ba_vsock_init(&vsock_dev, getenv("BA_VSOCK_MARKER"));
+    ba_vsock_bridge_t vsock_bridge;
+    memset(&vsock_bridge, 0, sizeof(vsock_bridge));
+    vsock_bridge.listen_fd = -1;
+    vsock_bridge.wake_pipe[0] = -1;
+    vsock_bridge.wake_pipe[1] = -1;
+    pthread_t bridge_thread;
+    bool bridge_started = false;
+    struct ba_vsock_poll_ctx bridge_ctx = { .bridge = &vsock_bridge, .vcpu = vcpu };
+    if (!serial) {
+        uint32_t gport = ba_vsock_parse_guest_port(getenv("BA_VSOCK_GUEST_PORT"));
+        if (ba_vsock_bridge_open(&vsock_bridge, getenv("BA_VSOCK_UDS_PATH"), gport) != 0) {
+            goto cleanup;
+        }
+        if (vsock_bridge.enabled) {
+            if (pthread_create(&bridge_thread, NULL, ba_vsock_poll_thread, &bridge_ctx) != 0) {
+                goto cleanup;
+            }
+            bridge_started = true;
+        }
+    }
     vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
     vdevs[3].device_features = (1ull << 32);                     // VERSION_1
     for (size_t fi = 0; fi < 4; fi++) {
@@ -2156,6 +2528,24 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
             break;
         }
         exits++;
+        if (vsock_dev.probe_enabled && vsock_dev.probe_state == 0) {
+            ba_vsock_probe_tick(&vsock_dev, hva, ram_base, ram_sz);
+            if (vsock_dev.retry_armed) {
+                atomic_store(&watchdog.vsock_wake_ns, vsock_dev.next_retry_ns);
+                atomic_store(&watchdog.vsock_wake_armed, true);
+            } else {
+                atomic_store(&watchdog.vsock_wake_armed, false);
+            }
+        }
+        if (vsock_bridge.enabled && atomic_exchange(&vsock_bridge.event_pending, false)) {
+            ba_vsock_bridge_pump(&vsock_bridge, &vsock_dev, hva, ram_base, ram_sz);
+        }
+        if (vsock_dev.irq_pending) {
+            vsock_dev.irq_pending = false;
+            vsock_dev.irqs++;
+            (void)hv_gic_set_spi(50u, true);
+            (void)hv_gic_set_spi(50u, false);
+        }
         if (exit_info->reason == HV_EXIT_REASON_CANCELED) {
             if (network_enabled && ba_guest_net_service(&net, hva, ram_base, ram_sz) < 0) {
                 result = -17;
@@ -2345,6 +2735,32 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                             result = -20;
                             break;
                         }
+                    } else if (slot == 2 && import_fd < 0 && !serial && !report_fixture) {
+                        ba_vsock_mmio_write(&vsock_dev, off, (uint32_t)val);
+                        vdevs[2].status = vsock_dev.status;
+                        if (off == 0x050) {
+                            if (val == 1u) {
+                                ba_vsock_process_tx_bridge(&vsock_bridge, &vsock_dev, hva, ram_base, ram_sz);
+                            } else if (val == 2u) {
+                                vsock_dev.event_notifies++;
+                            }
+                            if (vsock_bridge.enabled) {
+                                ba_vsock_bridge_pump(&vsock_bridge, &vsock_dev, hva, ram_base, ram_sz);
+                            }
+                            ba_vsock_probe_tick(&vsock_dev, hva, ram_base, ram_sz);
+                            if (vsock_dev.retry_armed) {
+                                atomic_store(&watchdog.vsock_wake_ns, vsock_dev.next_retry_ns);
+                                atomic_store(&watchdog.vsock_wake_armed, true);
+                            } else {
+                                atomic_store(&watchdog.vsock_wake_armed, false);
+                            }
+                            if (vsock_dev.irq_pending) {
+                                vsock_dev.irq_pending = false;
+                                vsock_dev.irqs++;
+                                (void)hv_gic_set_spi(50u, true);
+                                (void)hv_gic_set_spi(50u, false);
+                            }
+                        }
                     } else {
                         ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
                     }
@@ -2359,6 +2775,9 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                         if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
                             if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;
                             if (off >= 0x100) rval = ba_disk_read_config(off, 1u << ((syn >> 22) & 3));
+                        }
+                        if (slot == 2 && import_fd < 0 && !serial && !report_fixture) {
+                            rval = ba_vsock_mmio_read(&vsock_dev, off);
                         }
                     }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
@@ -2412,6 +2831,18 @@ cleanup:
     if (net.fd >= 0 || net.backend_fd >= 0) {
         if (net.fd >= 0) close(net.fd);
         fprintf(stderr, "GUEST_NET tx=%u rx=%u drops=%u\n", net.tx, net.rx, net.drops);
+    }
+    if (bridge_started) {
+        atomic_store(&vsock_bridge.stop, true);
+        ba_vsock_bridge_wake(&vsock_bridge);
+        (void)pthread_join(bridge_thread, NULL);
+    }
+    if (vsock_bridge.enabled) {
+        ba_vsock_bridge_dump_stats(&vsock_bridge);
+        ba_vsock_bridge_close(&vsock_bridge);
+    }
+    if (vsock_dev.probe_enabled || vsock_dev.notifies > 0) {
+        ba_vsock_dump_stats(&vsock_dev);
     }
     if (hv_vcpu_destroy(vcpu) != HV_SUCCESS) result = -15;
     if (hv_vm_unmap(ram_base, ram_sz) != HV_SUCCESS) result = -15;

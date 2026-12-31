@@ -99,3 +99,206 @@ pub fn decode_vsock_hdr(bytes: [u8], off: u64) -> Result<VsockHdr, str> {
         fwd_cnt: vsock_rd_u32_le(bytes, off + 40),
     })
 }
+
+/// Bounded multi-stream frame header layered over virtio-vsock stream payloads.
+/// Keeps control messages distinct from process stdout/stderr/stdin stream data.
+pub const BA_FRAME_HDR_LEN: u64 = 16
+pub const BA_FRAME_MAGIC: u32 = 0x42415631 // "BAV1"
+pub const BA_FRAME_MAX_PAYLOAD: u32 = 65536
+pub const BA_MAX_STREAMS: u64 = 32
+pub const BA_DEFAULT_WINDOW: u32 = 65536
+
+/// Frame kinds separating control plane from multiplexed stream data.
+pub const BA_KIND_CONTROL: u8 = 1
+pub const BA_KIND_STDIN: u8 = 2
+pub const BA_KIND_STDOUT: u8 = 3
+pub const BA_KIND_STDERR: u8 = 4
+pub const BA_KIND_EOF: u8 = 5
+pub const BA_KIND_WINDOW: u8 = 6
+pub const BA_KIND_RESET: u8 = 7
+
+/// Shutdown / half-close flags for vsock streams.
+pub const BA_SHUT_RD: u32 = 1
+pub const BA_SHUT_WR: u32 = 2
+pub const BA_SHUT_RDWR: u32 = 3
+
+/// Decoded 16-byte bounded transport frame header.
+@derive(Copy, std.Eq)
+pub struct BaFrameHdr {
+    pub magic: u32
+    pub stream_id: u32
+    pub kind: u8
+    pub flags: u8
+    pub reserved: u16
+    pub len: u32
+}
+
+pub fn encode_frame_hdr(h: BaFrameHdr) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(BA_FRAME_HDR_LEN)
+    b.push_u32_le(h.magic)
+    b.push_u32_le(h.stream_id)
+    b.push_u16_le(h.kind.to_u16() | (h.flags.to_u16() << 8))
+    b.push_u16_le(h.reserved)
+    b.push_u32_le(h.len)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+pub fn decode_frame_hdr(bytes: [u8], off: u64) -> Result<BaFrameHdr, str> {
+    if (bytes.len() < off || bytes.len() - off < BA_FRAME_HDR_LEN) {
+        return .Err("frame header truncated (< 16 bytes)")
+    }
+    let magic = vsock_rd_u32_le(bytes, off + 0)
+    if (magic != BA_FRAME_MAGIC) {
+        return .Err("frame header bad magic")
+    }
+    let len = vsock_rd_u32_le(bytes, off + 12)
+    if (len > BA_FRAME_MAX_PAYLOAD) {
+        return .Err("frame payload exceeds 64 KiB bound")
+    }
+    .Ok(BaFrameHdr {
+        magic: magic,
+        stream_id: vsock_rd_u32_le(bytes, off + 4),
+        kind: bytes[off + 8],
+        flags: bytes[off + 9],
+        reserved: vsock_rd_u16_le(bytes, off + 10),
+        len: len,
+    })
+}
+
+pub fn is_control_frame(h: BaFrameHdr) -> bool {
+    h.kind == BA_KIND_CONTROL || h.stream_id == 0
+}
+
+pub fn is_data_frame(h: BaFrameHdr) -> bool {
+    h.stream_id != 0 && (h.kind == BA_KIND_STDIN || h.kind == BA_KIND_STDOUT || h.kind == BA_KIND_STDERR)
+}
+
+/// Flow-control credit state for a single bounded stream.
+@derive(Copy, std.Eq)
+pub struct StreamCredit {
+    pub stream_id: u32
+    pub send_window: u32
+    pub recv_window: u32
+    pub bytes_sent: u64
+    pub bytes_recv: u64
+    pub shut_flags: u32
+    pub attached_before_start: bool
+    pub exited: bool
+    pub exit_code: i32
+}
+
+pub fn stream_credit_new(stream_id: u32, window: u32) -> StreamCredit {
+    StreamCredit {
+        stream_id: stream_id,
+        send_window: window,
+        recv_window: window,
+        bytes_sent: 0,
+        bytes_recv: 0,
+        shut_flags: 0,
+        attached_before_start: false,
+        exited: false,
+        exit_code: 0,
+    }
+}
+
+pub fn stream_can_send(s: StreamCredit, n: u32) -> bool {
+    if ((s.shut_flags & BA_SHUT_WR) != 0) {
+        return false
+    }
+    s.send_window >= n
+}
+
+pub fn stream_consume_send(s: StreamCredit, n: u32) -> Result<StreamCredit, str> {
+    if ((s.shut_flags & BA_SHUT_WR) != 0) {
+        return .Err("stream write half is closed")
+    }
+    if (s.send_window < n) {
+        return .Err("stream send window exhausted (backpressure)")
+    }
+    .Ok(StreamCredit {
+        stream_id: s.stream_id,
+        send_window: s.send_window - n,
+        recv_window: s.recv_window,
+        bytes_sent: s.bytes_sent + n.to_u64(),
+        bytes_recv: s.bytes_recv,
+        shut_flags: s.shut_flags,
+        attached_before_start: s.attached_before_start,
+        exited: s.exited,
+        exit_code: s.exit_code,
+    })
+}
+
+pub fn stream_grant_window(s: StreamCredit, delta: u32) -> StreamCredit {
+    let room = BA_DEFAULT_WINDOW - s.send_window
+    let add = if (delta > room) { room } else { delta }
+    StreamCredit {
+        stream_id: s.stream_id,
+        send_window: s.send_window + add,
+        recv_window: s.recv_window,
+        bytes_sent: s.bytes_sent,
+        bytes_recv: s.bytes_recv,
+        shut_flags: s.shut_flags,
+        attached_before_start: s.attached_before_start,
+        exited: s.exited,
+        exit_code: s.exit_code,
+    }
+}
+
+pub fn stream_half_close(s: StreamCredit, how: u32) -> StreamCredit {
+    StreamCredit {
+        stream_id: s.stream_id,
+        send_window: s.send_window,
+        recv_window: s.recv_window,
+        bytes_sent: s.bytes_sent,
+        bytes_recv: s.bytes_recv,
+        shut_flags: s.shut_flags | (how & BA_SHUT_RDWR),
+        attached_before_start: s.attached_before_start,
+        exited: s.exited,
+        exit_code: s.exit_code,
+    }
+}
+
+pub fn stream_mark_exit(s: StreamCredit, code: i32) -> StreamCredit {
+    StreamCredit {
+        stream_id: s.stream_id,
+        send_window: s.send_window,
+        recv_window: s.recv_window,
+        bytes_sent: s.bytes_sent,
+        bytes_recv: s.bytes_recv,
+        shut_flags: s.shut_flags | BA_SHUT_RDWR,
+        attached_before_start: s.attached_before_start,
+        exited: true,
+        exit_code: code,
+    }
+}
+
+/// Lifecycle event kind exposed to the API worker without coupling unrelated routes.
+@derive(Copy, std.Eq)
+pub enum LifecycleEventKind {
+    AttachedBeforeStart
+    Started
+    StdoutChunk
+    StderrChunk
+    Resized
+    Signaled
+    Cancelled
+    Exited
+    Disconnected
+}
+
+@derive(Copy, std.Eq)
+pub struct LifecycleEvent {
+    pub kind: LifecycleEventKind
+    pub stream_id: u32
+    pub code: i32
+    pub byte_count: u64
+}
+
+pub fn lifecycle_event_new(kind: LifecycleEventKind, stream_id: u32, code: i32, byte_count: u64) -> LifecycleEvent {
+    LifecycleEvent {
+        kind: kind,
+        stream_id: stream_id,
+        code: code,
+        byte_count: byte_count,
+    }
+}

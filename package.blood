@@ -6,6 +6,7 @@ Package {
         symbols: [
             "ba_report_psi_allowance",
             "ba_guest_net_classify",
+            "ba_validate_telemetry_sample",
             "ba_api_head",
             "ba_api_lock",
             "ba_api_remove_stale_socket",
