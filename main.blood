@@ -267,7 +267,11 @@ priv fn run_verified_oci_network_binds(image: str, base: [u8], layout: str, refe
     match (prepare_guest_oci_binds(layout, reference, digest, args, base, binds)) {
         .Err(message) => .Err(message),
         .Ok(initrd) => {
-            let cmdline = guest_network_cmdline("console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init", 0, ports)
+            let cmdline = if (adapter.len() > 0) {
+                "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init bloodainer.net=local"
+            } else {
+                guest_network_cmdline("console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init", 0, ports)
+            }
             let dtb = build_arm64_linux_dtb_with_initrd(0x80000000, 268435456, 1,
                 cmdline, 0x84000000, 0x84000000 + initrd.len())
             if (binds.len() > 4) {
