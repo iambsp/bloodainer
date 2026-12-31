@@ -79,8 +79,15 @@ done
 /bin/buildkit-vsock-fwd /run/buildkit/buildkitd.sock 1025 > /tmp/fwd.log 2>&1 &
 FWD_PID=$!
 echo "[guest-e2e] READY buildkitd=$BK_PID fwd=$FWD_PID"
-# Stay alive until host terminates the VM.
+# Supervise both processes; dump logs on exit.
 wait $BK_PID
+BK_RC=$?
+echo "[guest-e2e] buildkitd exited rc=$BK_RC"
+tail -n 30 /tmp/buildkitd.log 2>/dev/null || true
+tail -n 20 /tmp/fwd.log 2>/dev/null || true
+kill $FWD_PID 2>/dev/null || true
+wait $FWD_PID 2>/dev/null || true
+poweroff -f
 STAGE2
 chmod 0755 "$DISK_STAGE/stage2.sh"
 "$MKE2FS" -q -t ext4 -d "$DISK_STAGE" "$DISK_IMG" "${DISK_MB}M"
@@ -121,14 +128,42 @@ BA_VSOCK_UDS_PATH="$VSOCK_SOCK" BA_VSOCK_GUEST_PORT=1025 \
   "$BIN" guest-disk "$K_DIR/Image" "$INITRD" "$DISK_IMG" open > "$R/vm.log" 2>&1 &
 VM_PID=$!
 for _ in {1..100}; do
-  [[ -S "$VSOCK_SOCK" ]] && break
-  kill -0 "$VM_PID"
+  if ! kill -0 "$VM_PID" 2>/dev/null; then
+    wait "$VM_PID" || vm_rc=$?
+    echo "VM EXITED EARLY rc=${vm_rc:-0}" >&2
+    cat "$R/vm.log" >&2 || true
+    exit 1
+  fi
+  if [[ -S "$VSOCK_SOCK" ]]; then
+    if python3 - "$VSOCK_SOCK" <<'PROBE' 2>/dev/null
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(0.5)
+try:
+    s.connect(sys.argv[1])
+    s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    data = s.recv(9)
+    # HTTP/2 SETTINGS frame has type=0x04 at byte 3
+    if len(data) >= 9 and data[3] == 0x04:
+        sys.exit(0)
+finally:
+    s.close()
+sys.exit(1)
+PROBE
+    then
+      break
+    fi
+  fi
   sleep 0.1
 done
+if ! kill -0 "$VM_PID" 2>/dev/null; then
+  wait "$VM_PID" || vm_rc=$?
+  echo "VM EXITED DURING READINESS rc=${vm_rc:-0}" >&2
+  cat "$R/vm.log" >&2 || true
+  exit 1
+fi
 [[ -S "$VSOCK_SOCK" ]]
-# guest-disk buffers serial output until VM exit; give buildkitd + fwd time to start.
-sleep 2.5
-echo "VM READY (vsock_sock=$VSOCK_SOCK)"
+echo "VM READY (vsock_sock=$VSOCK_SOCK, h2 SETTINGS verified)"
 
 # 4. Start Bloodainer docker-api with BuildKit relay wired to $VSOCK_SOCK.
 API_SOCK="$R/engine.sock"
