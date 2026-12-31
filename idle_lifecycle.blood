@@ -16,6 +16,7 @@ pub enum LeaseKind {
     Container
     Build
     PendingIo
+    Listener
 }
 
 @derive(Copy, std.Eq)
@@ -25,6 +26,7 @@ pub struct IdleLeaseState {
     pub container_leases: u64
     pub build_leases: u64
     pub pending_io_leases: u64
+    pub listener_leases: u64
     pub idle_since_ns: u64
     pub wake_gen: u64
     pub launches: u64
@@ -43,6 +45,7 @@ pub fn IdleLeaseState.initial(grace_secs: u64) -> IdleLeaseState {
         container_leases: 0,
         build_leases: 0,
         pending_io_leases: 0,
+        listener_leases: 0,
         idle_since_ns: 0,
         wake_gen: 0,
         launches: 0,
@@ -55,7 +58,7 @@ pub fn IdleLeaseState.initial(grace_secs: u64) -> IdleLeaseState {
 }
 
 pub fn IdleLeaseState.total_leases(st: IdleLeaseState) -> u64 {
-    st.container_leases + st.build_leases + st.pending_io_leases
+    st.container_leases + st.build_leases + st.pending_io_leases + st.listener_leases
 }
 
 @derive(std.Eq)
@@ -76,6 +79,7 @@ pub fn acquire_lease(prev: IdleLeaseState, kind: LeaseKind, now_ns: u64) -> (Idl
         .Container => next.container_leases = next.container_leases + 1
         .Build => next.build_leases = next.build_leases + 1
         .PendingIo => next.pending_io_leases = next.pending_io_leases + 1
+        .Listener => next.listener_leases = next.listener_leases + 1
     }
     next.idle_since_ns = 0
 
@@ -152,6 +156,7 @@ pub fn release_lease(prev: IdleLeaseState, kind: LeaseKind, now_ns: u64) -> (Idl
         .Container => if (next.container_leases > 0) { next.container_leases = next.container_leases - 1 }
         .Build => if (next.build_leases > 0) { next.build_leases = next.build_leases - 1 }
         .PendingIo => if (next.pending_io_leases > 0) { next.pending_io_leases = next.pending_io_leases - 1 }
+        .Listener => if (next.listener_leases > 0) { next.listener_leases = next.listener_leases - 1 }
     }
     if (next.total_leases() == 0 && next.lifecycle == .Running) {
         next.lifecycle = .Draining

@@ -53,10 +53,20 @@ class Contract(unittest.TestCase):
         # 4. Balloon reporting refuses remap when page poison is negotiated.
         self.assertIn("if (b->features & BA_BALLOON_POISON) allowance = 0;", balloon)
 
-        # 5. Idle lifecycle: monotonic wake_gen on Stopped -> Starting and clock reconciliation on ready.
+        # 5. Idle lifecycle: monotonic wake_gen on Stopped -> Starting, clock reconciliation, and Listener lease.
         self.assertIn("next.wake_gen = next.wake_gen + 1", idle)
         self.assertIn("let delta = compute_clock_sync(host_wall_ns, guest_wall_ns)", idle)
         self.assertIn("let step_threshold_ns: u64 = 500000000", clock)
+        self.assertIn("Listener", idle)
+        self.assertIn("pub listener_leases: u64", idle)
+
+        # 5b. Reclaim controller: monotonic generation guard, configured vs effective limit, observed OOMs.
+        self.assertIn("pub generation: u64", reclaim)
+        self.assertIn("pub fn step_reclaim_gen(", reclaim)
+        self.assertIn("pub configured_limit_mib: u64", reclaim)
+        self.assertIn("pub effective_limit_mib: u64", reclaim)
+        self.assertIn("pub oom_events_observed: u64", reclaim)
+        self.assertIn("pub killed_groups_observed: u64", reclaim)
 
         # 6. Collector records separate footprint vs mapped bytes and computes deterministic CI.
         collector = TrialCollector(experiment_id="e2_stale_wake", prng_seed=20270101)
