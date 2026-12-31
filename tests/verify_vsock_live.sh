@@ -7,6 +7,8 @@ set -euo pipefail
 MODE="marker"
 if [[ "${1:-}" == "--two-stream" ]]; then
   MODE="two-stream"
+elif [[ "${1:-}" == "--supervise" ]]; then
+  MODE="supervise"
 fi
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,7 +35,7 @@ INITRD="$WORK/initramfs.cpio.gz"
 mkdir -p "$ROOT"/{bin,dev,etc,lib/modules,proc,sys,tmp}
 
 tar -xzf "$WORK/busybox-static.apk" -C "$ROOT" bin/busybox.static
-for cmd in sh mount ls cat poweroff echo uname tr insmod gunzip grep sleep; do
+for cmd in sh mount ls cat poweroff echo uname tr insmod gunzip grep sleep id; do
   ln -sf busybox.static "$ROOT/bin/$cmd"
 done
 
@@ -203,6 +205,156 @@ PY
   grep -q "VSOCK_BRIDGE_STATS" "$LOG" || { echo "FAIL: missing VSOCK_BRIDGE_STATS"; exit 1; }
   grep -q "bytes_h2g=393216 bytes_g2h=393216" "$LOG" || { echo "FAIL: unexpected bridge byte counts"; exit 1; }
   echo "PASS: live two-stream AF_VSOCK bridge verified (2x192 KiB random binary + half-close)"
+  exit 0
+fi
+
+if [[ "$MODE" == "supervise" ]]; then
+  UDS="$WORK/vsock-bav1.sock"
+  LOG="$WORK/boot.log"
+  echo "=== Running signed live BAV1 persistent supervision test (uds=$UDS port=1024) ==="
+  BA_VSOCK_UDS_PATH="$UDS" BA_VSOCK_GUEST_PORT=1024 "$BA" boot "$WORK/Image" 256 "$INITRD" > "$LOG" 2>&1 &
+  VM_PID=$!
+
+  PY_RC=0
+  python3 - "$UDS" "$VM_PID" "$LOG" <<'PY' || PY_RC=$?
+import os, socket, struct, sys, time
+
+MAGIC = 0x42415631
+HDR_FMT = "<IIBBHI"
+HDR_LEN = 16
+KIND_CONTROL = 1
+KIND_STDOUT = 3
+KIND_STDERR = 4
+KIND_EOF = 5
+
+uds_path = sys.argv[1]
+vm_pid = int(sys.argv[2])
+log_path = sys.argv[3]
+
+deadline = time.monotonic() + 15.0
+while True:
+    if os.path.exists(uds_path) and os.path.exists(log_path):
+        with open(log_path, "r", errors="replace") as f:
+            if "[vsock-init] starting bloodainer-agent" in f.read():
+                break
+    if time.monotonic() > deadline:
+        print("FAIL: UDS socket or agent not ready within 15s", file=sys.stderr)
+        sys.exit(1)
+    try:
+        os.kill(vm_pid, 0)
+    except ProcessLookupError:
+        print("FAIL: VM exited before agent was ready", file=sys.stderr)
+        sys.exit(1)
+    time.sleep(0.05)
+
+# Brief idle check before connecting
+time.sleep(0.5)
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(15.0)
+s.connect(uds_path)
+
+buf = bytearray()
+def send_ctrl(text):
+    data = text.encode("utf-8")
+    s.sendall(struct.pack(HDR_FMT, MAGIC, 0, KIND_CONTROL, 0, 0, len(data)) + data)
+
+def recv_frame():
+    while True:
+        if len(buf) >= HDR_LEN:
+            magic, sid, kind, flags, _res, length = struct.unpack(HDR_FMT, buf[:HDR_LEN])
+            if magic != MAGIC:
+                raise RuntimeError(f"bad BAV1 magic: {hex(magic)}")
+            if len(buf) >= HDR_LEN + length:
+                payload = bytes(buf[HDR_LEN:HDR_LEN + length])
+                del buf[:HDR_LEN + length]
+                return sid, kind, payload
+        chunk = s.recv(4096)
+        if not chunk:
+            raise RuntimeError("unexpected EOF on BAV1 stream")
+        buf.extend(chunk)
+
+def wait_for(predicate, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        sid, kind, payload = recv_frame()
+        if kind == KIND_CONTROL:
+            text = payload.decode("utf-8", errors="replace")
+            ctrl_lines.append(text.strip())
+            if text.startswith("EVENT EXIT "):
+                parts = dict(tok.split("=", 1) for tok in text.strip().split()[2:] if "=" in tok)
+                exits[int(parts["stream"])] = int(parts["code"])
+        elif kind == KIND_STDOUT:
+            stdout_buf[sid] = stdout_buf.get(sid, b"") + payload
+        elif kind == KIND_STDERR:
+            stderr_buf[sid] = stderr_buf.get(sid, b"") + payload
+        elif kind == KIND_EOF:
+            eofs.add(sid)
+        if predicate():
+            return
+    raise TimeoutError("timed out waiting for predicate")
+
+ctrl_lines = []
+exits = {}
+stdout_buf = {}
+stderr_buf = {}
+eofs = set()
+
+# 1. STATS
+send_ctrl("STATS")
+wait_for(lambda: any("OK agent=bloodainer-pid1" in ln for ln in ctrl_lines))
+
+# 2. Start two overlapping unprivileged processes (uid=65534, gid=65534)
+send_ctrl("START 1 65534 65534 echo p1-out; echo p1-err >&2; sleep 5")
+wait_for(lambda: any("OK started stream=1" in ln for ln in ctrl_lines))
+
+send_ctrl("START 2 65534 65534 echo p2-out; echo p2-err >&2; sleep 0.3; exit 7")
+wait_for(lambda: any("OK started stream=2" in ln for ln in ctrl_lines))
+
+# 3. Verify live stdout & stderr for BOTH arrive BEFORE exit
+wait_for(lambda: (
+    b"p1-out" in stdout_buf.get(1, b"") and
+    b"p1-err" in stderr_buf.get(1, b"") and
+    b"p2-out" in stdout_buf.get(2, b"") and
+    b"p2-err" in stderr_buf.get(2, b"")
+))
+if 1 in exits:
+    print("FAIL: stream 1 exited before live output check", file=sys.stderr)
+    sys.exit(1)
+print("live_io_before_exit=ok s1_exited=False s2_exited=%s" % (2 in exits))
+
+# 4. Signal stream 1 with SIGTERM (15) and reap both with expected statuses
+send_ctrl("SIGNAL 1 15")
+wait_for(lambda: 1 in exits and 2 in exits and 1 in eofs and 2 in eofs)
+print(f"reaped s1_code={exits[1]} s2_code={exits[2]}")
+if exits[1] != 143 or exits[2] != 7:
+    print(f"FAIL: unexpected exit codes: s1={exits[1]} (exp 143) s2={exits[2]} (exp 7)", file=sys.stderr)
+    sys.exit(1)
+
+# 5. Launch a third unprivileged process without reboot
+send_ctrl("START 3 65534 65534 id -u; echo p3-done")
+wait_for(lambda: 3 in exits and 3 in eofs)
+s3_out = stdout_buf.get(3, b"").decode("utf-8", errors="replace").strip()
+print(f"s3_code={exits[3]} s3_out={s3_out!r}")
+if exits[3] != 0 or "65534" not in s3_out or "p3-done" not in s3_out:
+    print(f"FAIL: stream 3 unexpected result: code={exits[3]} out={s3_out!r}", file=sys.stderr)
+    sys.exit(1)
+
+# 6. Clean POWEROFF
+send_ctrl("POWEROFF")
+wait_for(lambda: any("OK poweroff" in ln for ln in ctrl_lines))
+s.close()
+PY
+  if [[ "$PY_RC" -ne 0 ]]; then
+    kill "$VM_PID" 2>/dev/null || true
+  fi
+  wait "$VM_PID" || true
+  RC=$?
+  echo "boot_exit=$RC py_exit=$PY_RC"
+  grep -E "\[vsock-init\]|VSOCK_BRIDGE|VSOCK_STATS" "$LOG" || true
+  [[ "$PY_RC" -eq 0 ]] || { echo "FAIL: supervision python driver failed ($PY_RC)"; exit 1; }
+  [[ "$RC" -eq 0 ]] || { echo "FAIL: non-zero boot exit $RC"; exit 1; }
+  echo "PASS: live BAV1 persistent supervision verified (overlapping unprivileged procs + live IO + signal + reap + 3rd proc + poweroff)"
   exit 0
 fi
 
