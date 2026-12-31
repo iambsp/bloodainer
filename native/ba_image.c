@@ -487,7 +487,9 @@ done:
 // ============================================================================
 
 #define BA_TAR_MAX_ENTRIES 128
-#define BA_TAR_MAX_TOTAL (16ull * 1024 * 1024)
+#define BA_TAR_MAX_TOTAL (64ull * 1024 * 1024)
+#define BA_MAX_REPO_TAGS 16
+#define BA_MAX_LAYERS 64
 
 typedef struct {
     char name[256];
@@ -882,27 +884,42 @@ int32_t ba_image_load_tar(const uint8_t *tar, uint64_t tar_len, const char *imag
             free(mstr);
             return -EINVAL;
         }
-        // Extract first RepoTags entry if present
+        // Extract all RepoTags entries (up to BA_MAX_REPO_TAGS)
+        char repo_tags[BA_MAX_REPO_TAGS][256];
+        size_t tag_count = 0;
         const char *rt = strstr(mstr, "\"RepoTags\"");
         if (rt) {
-            const char *q1 = strchr(rt + 10, '"');
-            if (q1) {
-                const char *q2 = strchr(q1 + 1, '"');
-                if (q2 && (size_t)(q2 - q1 - 1) < sizeof(tag_buf)) {
-                    memcpy(tag_buf, q1 + 1, (size_t)(q2 - q1 - 1));
-                    tag_buf[q2 - q1 - 1] = '\0';
+            const char *arr = strchr(rt + 10, '[');
+            if (arr) {
+                const char *tp = arr + 1;
+                const char *endb = strchr(tp, ']');
+                while (*tp && (!endb || tp < endb) && tag_count < BA_MAX_REPO_TAGS) {
+                    const char *q1 = strchr(tp, '"');
+                    if (!q1 || (endb && q1 > endb)) break;
+                    const char *q2 = strchr(q1 + 1, '"');
+                    if (!q2 || (endb && q2 > endb)) break;
+                    size_t tlen = (size_t)(q2 - q1 - 1);
+                    if (tlen > 0 && tlen < 256) {
+                        memcpy(repo_tags[tag_count], q1 + 1, tlen);
+                        repo_tags[tag_count][tlen] = '\0';
+                        tag_count++;
+                    }
+                    tp = q2 + 1;
                 }
             }
         }
-        // Extract Layers array entries (up to 16)
-        char layer_names[16][256];
+        if (tag_count > 0) {
+            snprintf(tag_buf, sizeof(tag_buf), "%s", repo_tags[0]);
+        }
+        // Extract Layers array entries (up to BA_MAX_LAYERS)
+        char layer_names[BA_MAX_LAYERS][256];
         size_t layer_count = 0;
         const char *lp = strstr(mstr, "\"Layers\"");
         if (lp) {
             lp = strchr(lp + 8, '[');
             if (lp) {
                 lp++;
-                while (*lp && *lp != ']' && layer_count < 16) {
+                while (*lp && *lp != ']' && layer_count < BA_MAX_LAYERS) {
                     const char *q1 = strchr(lp, '"');
                     const char *endb = strchr(lp, ']');
                     if (!q1 || (endb && q1 > endb)) break;
@@ -944,15 +961,21 @@ int32_t ba_image_load_tar(const uint8_t *tar, uint64_t tar_len, const char *imag
         publish_count++;
         total_size += cfg_e->size;
 
-        // Build OCI manifest layers JSON and verify each layer exists
-        char layers_json[4096];
+        // Build OCI manifest layers JSON and verify each layer exists.
+        // Preserve gzip-compressed layers (.tar.gz / magic 0x1f 0x8b) intact and verify raw blob SHA-256.
+        char *layers_json = (char *)malloc(16384);
+        if (!layers_json) return -ENOMEM;
         size_t lpos = 0;
         layers_json[0] = '\0';
         for (size_t i = 0; i < layer_count; i++) {
             const ba_tar_entry_t *le = ba_find_entry(entries, entry_count, layer_names[i]);
-            if (!le) return -EINVAL;
+            if (!le) {
+                free(layers_json);
+                return -EINVAL;
+            }
             char lhex[65];
             if (ba_image_hash(le->data, le->size, (uint8_t *)lhex, sizeof(lhex)) != 0) {
+                free(layers_json);
                 return -EINVAL;
             }
             total_size += le->size;
@@ -962,24 +985,33 @@ int32_t ba_image_load_tar(const uint8_t *tar, uint64_t tar_len, const char *imag
                 publish_blobs[publish_count].size = le->size;
                 publish_count++;
             }
-            int w = snprintf(layers_json + lpos, sizeof(layers_json) - lpos,
-                             "%s{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"digest\":\"sha256:%s\",\"size\":%llu}",
-                             i > 0 ? "," : "", lhex, (unsigned long long)le->size);
-            if (w <= 0 || (size_t)w >= sizeof(layers_json) - lpos) return -ENOSPC;
+            bool is_gzip = (le->size >= 2 && le->data[0] == 0x1f && le->data[1] == 0x8b);
+            const char *mtype = is_gzip
+                ? "application/vnd.oci.image.layer.v1.tar+gzip"
+                : "application/vnd.oci.image.layer.v1.tar";
+            int w = snprintf(layers_json + lpos, 16384 - lpos,
+                             "%s{\"mediaType\":\"%s\",\"digest\":\"sha256:%s\",\"size\":%llu}",
+                             i > 0 ? "," : "", mtype, lhex, (unsigned long long)le->size);
+            if (w <= 0 || (size_t)w >= 16384 - lpos) {
+                free(layers_json);
+                return -ENOSPC;
+            }
             lpos += (size_t)w;
         }
 
-        gen_manifest = (uint8_t *)malloc(8192);
-        gen_index = (uint8_t *)malloc(4096);
+        gen_manifest = (uint8_t *)malloc(20480);
+        gen_index = (uint8_t *)malloc(8192);
         if (!gen_manifest || !gen_index) {
+            free(layers_json);
             free(gen_manifest);
             free(gen_index);
             return -ENOMEM;
         }
-        int mw = snprintf((char *)gen_manifest, 8192,
+        int mw = snprintf((char *)gen_manifest, 20480,
                           "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"sha256:%s\",\"size\":%llu},\"layers\":[%s]}",
                           cfg_hex, (unsigned long long)cfg_e->size, layers_json);
-        if (mw <= 0 || mw >= 8192) {
+        free(layers_json);
+        if (mw <= 0 || mw >= 20480) {
             free(gen_manifest);
             free(gen_index);
             return -ENOSPC;
@@ -998,15 +1030,36 @@ int32_t ba_image_load_tar(const uint8_t *tar, uint64_t tar_len, const char *imag
         const char *layout_lit = "{\"imageLayoutVersion\":\"1.0.0\"}\n";
         gen_layout = (uint8_t *)layout_lit;
         gen_layout_len = strlen(layout_lit);
-        int iw = snprintf((char *)gen_index, 4096,
-                          "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha256:%s\",\"size\":%llu,\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\"},\"annotations\":{\"org.opencontainers.image.ref.name\":\"%s\"}}]}",
-                          manifest_hex, (unsigned long long)gen_manifest_len, tag_buf[0] ? tag_buf : "localhost/loaded:latest");
-        if (iw <= 0 || iw >= 4096) {
+        // Emit one OCI index manifest descriptor per RepoTag
+        size_t ipos = 0;
+        int ihdr = snprintf((char *)gen_index, 8192,
+                            "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[");
+        if (ihdr <= 0 || ihdr >= 8192) {
             free(gen_manifest);
             free(gen_index);
             return -ENOSPC;
         }
-        gen_index_len = (uint64_t)iw;
+        ipos = (size_t)ihdr;
+        size_t emit_tags = tag_count > 0 ? tag_count : 1;
+        for (size_t ti = 0; ti < emit_tags; ti++) {
+            const char *tstr = tag_count > 0 ? repo_tags[ti] : "localhost/loaded:latest";
+            int iw = snprintf((char *)gen_index + ipos, 8192 - ipos,
+                              "%s{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"sha256:%s\",\"size\":%llu,\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\"},\"annotations\":{\"org.opencontainers.image.ref.name\":\"%s\"}}",
+                              ti > 0 ? "," : "", manifest_hex, (unsigned long long)gen_manifest_len, tstr);
+            if (iw <= 0 || (size_t)iw >= 8192 - ipos) {
+                free(gen_manifest);
+                free(gen_index);
+                return -ENOSPC;
+            }
+            ipos += (size_t)iw;
+        }
+        int itrl = snprintf((char *)gen_index + ipos, 8192 - ipos, "]}");
+        if (itrl <= 0 || (size_t)itrl >= 8192 - ipos) {
+            free(gen_manifest);
+            free(gen_index);
+            return -ENOSPC;
+        }
+        gen_index_len = (uint64_t)(ipos + (size_t)itrl);
 
         rc = ba_publish_oci_blobs(image_root, manifest_hex,
                                   gen_layout, gen_layout_len,
