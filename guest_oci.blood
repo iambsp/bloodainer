@@ -276,8 +276,14 @@ priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, expected_mani
     let config_fields = process
     while (true) {
         let .Some(field) = config_fields.next_field() catch { _ => return .Err("invalid OCI process config") } else { break }
-        if (!field.key_eq("Entrypoint") && !field.key_eq("Cmd") && !field.key_eq("Env")) {
+        if (!field.key_eq("Entrypoint") && !field.key_eq("Cmd") && !field.key_eq("Env") && !field.key_eq("WorkingDir")) {
             return .Err("unsupported OCI process config field")
+        }
+    }
+    if (process.get_field("WorkingDir") catch { _ => return .Err("invalid OCI WorkingDir") }) is .Some(wd) {
+        let dir = wd.as_str() catch { _ => return .Err("invalid OCI WorkingDir") }
+        if (dir != "" && dir != "/") {
+            return .Err("unsupported OCI WorkingDir")
         }
     }
     if (process.get_field("Env") catch { _ => return .Err("invalid OCI Env") }) is .Some(env) {
