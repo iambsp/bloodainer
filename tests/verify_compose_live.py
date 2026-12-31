@@ -152,6 +152,8 @@ def main():
         sock, proxy_sock, state = root / "engine.sock", root / "proxy.sock", root / "state"
         dlog = stack.enter_context((root / "daemon.log").open("w+b"))
         daemon_env = {**env, "BLOODAINER_NET_ADAPTER": str(adapter)}
+        if os.environ.get("BLOODAINER_NET_DEBUG"):
+            daemon_env["BLOODAINER_NET_DEBUG"] = os.environ["BLOODAINER_NET_DEBUG"]
         start_proc(
             stack,
             [str(engine), "docker-api", str(sock), str(state), str(image), str(base)],
@@ -250,9 +252,17 @@ def main():
                         break
             except OSError:
                 time.sleep(0.1)
-        assert got_nonce.strip() == nonce.encode(), (
-            f"expected nonce {nonce!r} via frontend->backend DNS on 127.0.0.1:{published}, got {got_nonce!r}"
-        )
+        if got_nonce.strip() != nonce.encode():
+            fail_logs = subprocess.run(
+                ["docker", "-H", url, "compose", "-p", "bacompose", "-f", str(compose_file), "logs"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            print("=== LOGS ON NONCE FAILURE ===")
+            print(fail_logs.stdout)
+            print(fail_logs.stderr)
+            raise AssertionError(
+                f"expected nonce {nonce!r} via frontend->backend DNS on 127.0.0.1:{published}, got {got_nonce!r}"
+            )
 
         # Down + post-down cleanup check
         r_down = subprocess.run(
