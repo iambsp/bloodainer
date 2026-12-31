@@ -189,6 +189,9 @@ static bool ba_guest_net_try_dns_reply(ba_guest_net *n, const uint8_t *frame, si
             break;
         }
     }
+    if (getenv("BLOODAINER_NET_DEBUG")) {
+        fprintf(stderr, "[net-debug] dns query=%s matched=%d count=%u\n", qname, matched_ip != NULL, n->dns_count);
+    }
     if (!matched_ip) return false;
     size_t resp_dns_len = question_end + 16;
     size_t total_len = 42 + resp_dns_len;
@@ -297,6 +300,9 @@ static void ba_guest_net_connect_relay(ba_guest_net *n) {
     if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
     (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
     n->relay_fd = fd;
+    if (getenv("BLOODAINER_NET_DEBUG")) {
+        fprintf(stderr, "[net-debug] relay connected sock=%s fd=%d has_self_ip=%d\n", path, fd, n->has_self_ip);
+    }
 }
 
 static bool ba_guest_net_try_relay_tx(ba_guest_net *n, const uint8_t *frame, size_t size) {
@@ -315,6 +321,10 @@ static bool ba_guest_net_try_relay_tx(ba_guest_net *n, const uint8_t *frame, siz
         ba_net_recompute_l3_l4_cksum(pkt + 2, size);
     }
     ssize_t sent = send(n->relay_fd, pkt, size + 2, MSG_NOSIGNAL);
+    if (getenv("BLOODAINER_NET_DEBUG")) {
+        fprintf(stderr, "[net-debug] relay tx dst=%u.%u.%u.%u proto=%u len=%zu sent=%zd\n",
+                pkt[2 + 30], pkt[2 + 31], pkt[2 + 32], pkt[2 + 33], pkt[2 + 23], size, sent);
+    }
     return sent == (ssize_t)(size + 2);
 }
 
@@ -367,6 +377,12 @@ static void ba_guest_net_receive(ba_guest_net *n) {
                 if (tr == 2) {
                     ssize_t br = recv(n->relay_fd, n->pending, flen, MSG_WAITALL);
                     if (br == (ssize_t)flen) {
+                        if (getenv("BLOODAINER_NET_DEBUG") && flen >= 34) {
+                            fprintf(stderr, "[net-debug] relay rx src=%u.%u.%u.%u dst=%u.%u.%u.%u proto=%u len=%u\n",
+                                    n->pending[26], n->pending[27], n->pending[28], n->pending[29],
+                                    n->pending[30], n->pending[31], n->pending[32], n->pending[33],
+                                    n->pending[23], flen);
+                        }
                         if (n->has_self_ip && flen >= 34 && ba_net_word(n->pending + 12) == 0x0800 && n->pending[14] == 0x45) {
                             if (memcmp(n->pending + 30, n->self_ip, 4) != 0) {
                                 return; // not addressed to this guest
