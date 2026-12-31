@@ -79,8 +79,15 @@ done
 /bin/buildkit-vsock-fwd /run/buildkit/buildkitd.sock 1025 > /tmp/fwd.log 2>&1 &
 FWD_PID=$!
 echo "[guest-e2e] READY buildkitd=$BK_PID fwd=$FWD_PID"
-# Stay alive until host terminates the VM.
+# Supervise both processes; dump logs on exit.
 wait $BK_PID
+BK_RC=$?
+echo "[guest-e2e] buildkitd exited rc=$BK_RC"
+tail -n 30 /tmp/buildkitd.log 2>/dev/null || true
+tail -n 20 /tmp/fwd.log 2>/dev/null || true
+kill $FWD_PID 2>/dev/null || true
+wait $FWD_PID 2>/dev/null || true
+poweroff -f
 STAGE2
 chmod 0755 "$DISK_STAGE/stage2.sh"
 "$MKE2FS" -q -t ext4 -d "$DISK_STAGE" "$DISK_IMG" "${DISK_MB}M"
@@ -117,18 +124,76 @@ chmod 0755 "$ROOT/init"
 
 # 3. Start guest VM with vsock-pump bridge on $R/vsock.sock (port 1025).
 VSOCK_SOCK="$R/vsock.sock"
-BA_VSOCK_UDS_PATH="$VSOCK_SOCK" BA_VSOCK_GUEST_PORT=1025 \
+BA_VSOCK_UDS_PATH="$VSOCK_SOCK" BA_VSOCK_GUEST_PORT=1025 BA_BOOT_TIMEOUT_SEC=30 \
   "$BIN" guest-disk "$K_DIR/Image" "$INITRD" "$DISK_IMG" open > "$R/vm.log" 2>&1 &
 VM_PID=$!
-for _ in {1..100}; do
-  [[ -S "$VSOCK_SOCK" ]] && break
-  kill -0 "$VM_PID"
-  sleep 0.1
+python3 - "$VSOCK_SOCK" "$VM_PID" <<'READY'
+import os, socket, sys, time
+path, pid = sys.argv[1], int(sys.argv[2])
+t0 = time.monotonic()
+deadline = t0 + 15.0
+while time.monotonic() < deadline:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        print(f"t={time.monotonic()-t0:.3f}s VM exited early", file=sys.stderr)
+        sys.exit(1)
+    if os.path.exists(path):
+        st_before = os.stat(path)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.5)
+        try:
+            s.connect(path)
+            s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            data = s.recv(9)
+            if len(data) >= 9 and data[3] == 0x04:
+                s.close()
+                try:
+                    st_after = os.stat(path)
+                    print(f"t={time.monotonic()-t0:.3f}s PROBE_OK ino_before={st_before.st_ino} ino_after={st_after.st_ino} path={path}")
+                except FileNotFoundError:
+                    print(f"t={time.monotonic()-t0:.3f}s PROBE_OK_THEN_GONE ino_before={st_before.st_ino} path={path}")
+                sys.exit(0)
+        except Exception as e:
+            print(f"t={time.monotonic()-t0:.3f}s PROBE_ERR {e!r}", file=sys.stderr, flush=True)
+        finally:
+            s.close()
+    time.sleep(0.1)
+print(f"t={time.monotonic()-t0:.3f}s PROBE_TIMEOUT", file=sys.stderr)
+sys.exit(1)
+READY
+echo "VM READY (vsock_sock=$VSOCK_SOCK, h2 SETTINGS verified)"
+# Verify 3 sequential SETTINGS exchanges survive client disconnect
+for n in 1 2 3; do
+  if ! kill -0 "$VM_PID" 2>/dev/null; then
+    wait "$VM_PID" || vm_rc=$?
+    echo "VM EXITED BEFORE SETTINGS #$n rc=${vm_rc:-0}" >&2
+    cat "$R/vm.log" >&2 || true
+    exit 1
+  fi
+  if ! python3 - "$VSOCK_SOCK" "$n" <<'PROBE3'
+import os, socket, sys, time
+path, n = sys.argv[1], sys.argv[2]
+t0 = time.monotonic()
+print(f"SETTINGS #{n} pre-stat exists={os.path.exists(path)} path={path}", flush=True)
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.0)
+s.connect(path)
+s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+data = s.recv(9)
+assert len(data) >= 9 and data[3] == 0x04, f"SETTINGS #{n} bad frame: {data!r}"
+s.close()
+print(f"SETTINGS_SEQ_{n}=OK dt={time.monotonic()-t0:.3f}s", flush=True)
+PROBE3
+  then
+    kill -0 "$VM_PID" 2>/dev/null && echo "VM STILL ALIVE ON SETTINGS #$n FAIL" >&2 || echo "VM DEAD ON SETTINGS #$n FAIL" >&2
+    wait "$VM_PID" || echo "VM EXIT CODE=$?" >&2
+    echo "=== VM LOG AFTER SETTINGS #$n FAIL ===" >&2
+    tail -n 30 "$R/vm.log" >&2 || true
+    exit 1
+  fi
+  sleep 0.2
 done
-[[ -S "$VSOCK_SOCK" ]]
-# guest-disk buffers serial output until VM exit; give buildkitd + fwd time to start.
-sleep 2.5
-echo "VM READY (vsock_sock=$VSOCK_SOCK)"
 
 # 4. Start Bloodainer docker-api with BuildKit relay wired to $VSOCK_SOCK.
 API_SOCK="$R/engine.sock"

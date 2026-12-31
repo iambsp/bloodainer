@@ -1995,7 +1995,14 @@ struct ba_boot_watchdog {
 
 static void *ba_boot_watch(void *opaque) {
     struct ba_boot_watchdog *watchdog = opaque;
-    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 30ull * NSEC_PER_SEC;
+    uint64_t timeout_sec = 30ull;
+    const char *env_t = getenv("BA_BOOT_TIMEOUT_SEC");
+    if (env_t && env_t[0]) {
+        char *end = NULL;
+        unsigned long v = strtoul(env_t, &end, 10);
+        if (end != env_t && *end == '\0' && v >= 1ul && v <= 300ul) timeout_sec = (uint64_t)v;
+    }
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + timeout_sec * NSEC_PER_SEC;
     while (!atomic_load(&watchdog->done)) {
         usleep(10000);
         if (atomic_load(&watchdog->done)) break;
@@ -2578,9 +2585,11 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     pthread_t bridge_thread;
     bool bridge_started = false;
     struct ba_vsock_poll_ctx bridge_ctx = { .bridge = &vsock_bridge, .vcpu = vcpu };
-    if (!serial) {
+    const char *vsock_uds_env = getenv("BA_VSOCK_UDS_PATH");
+    bool vsock_allowed = (import_fd < 0) && (!serial || (vsock_uds_env && vsock_uds_env[0]));
+    if (vsock_allowed) {
         uint32_t gport = ba_vsock_parse_guest_port(getenv("BA_VSOCK_GUEST_PORT"));
-        if (ba_vsock_bridge_open(&vsock_bridge, getenv("BA_VSOCK_UDS_PATH"), gport) != 0) {
+        if (ba_vsock_bridge_open(&vsock_bridge, vsock_uds_env, gport) != 0) {
             goto cleanup;
         }
     if (vsock_bridge.enabled) {
@@ -2672,6 +2681,8 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     }
     bool network_enabled = net.fd >= 0 || net.backend_fd >= 0;
     int64_t exits = 0;
+    int64_t canceled_exits = 0;
+    const char *break_reason = "loop_cap";
     uint64_t serial_len = 0;
     uint32_t uart_imsc = 0;
     struct ba_boot_watchdog watchdog = { .vcpu = vcpu, .net_fd = net.fd, .backend_fd = net.backend_fd };
@@ -2681,9 +2692,11 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     for (int i = 0; i < 2000000; i++) {
         if (atomic_load(&watchdog.expired)) {
             result = -13;
+            break_reason = "watchdog";
             break;
         }
         if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info) {
+            break_reason = "hv_vcpu_run_err";
             fprintf(stderr, "ba_hvf_boot_kernel: hv_vcpu_run failed at exit %lld\n", (long long)exits);
             break;
         }
@@ -2711,6 +2724,8 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                 result = -17;
                 break;
             }
+            canceled_exits++;
+            if (i > 0) i--;
             continue;
         }
         // With Apple's hardware GIC the virtual timer is routed directly to
@@ -2895,7 +2910,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                             result = -20;
                             break;
                         }
-                    } else if (slot == 2 && import_fd < 0 && !serial && !report_fixture) {
+                    } else if (slot == 2 && vsock_allowed && !report_fixture) {
                         ba_vsock_mmio_write(&vsock_dev, off, (uint32_t)val);
                         vdevs[2].status = vsock_dev.status;
                         if (off == 0x050) {
@@ -2936,7 +2951,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                             if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;
                             if (off >= 0x100) rval = ba_disk_read_config(off, 1u << ((syn >> 22) & 3));
                         }
-                        if (slot == 2 && import_fd < 0 && !serial && !report_fixture) {
+                        if (slot == 2 && vsock_allowed && !report_fixture) {
                             rval = ba_vsock_mmio_read(&vsock_dev, off);
                         }
                     }
@@ -3015,8 +3030,11 @@ cleanup:
                 (unsigned long long)stale_allow);
     }
     if (vsock_bridge.enabled) {
+        fprintf(stderr, "BA_VSOCK_BRIDGE_CLOSE result=%lld reason=%s exits=%lld canceled=%lld\n",
+                (long long)result, break_reason, (long long)exits, (long long)canceled_exits);
         ba_vsock_bridge_dump_stats(&vsock_bridge);
         ba_vsock_bridge_close(&vsock_bridge);
+        fflush(stderr);
     }
     if (vsock_dev.probe_enabled || vsock_dev.notifies > 0) {
         ba_vsock_dump_stats(&vsock_dev);

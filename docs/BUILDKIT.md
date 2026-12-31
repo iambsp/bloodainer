@@ -77,6 +77,36 @@ Session establishment, Solve and Status, context transfer, cancellation, guest
 RUN, export, and build resource reclamation remain open. The transport
 validation does not advertise BuildKit support.
 
+## Verified live integration status (`b194074`)
+
+The full live path is operational and verified on Apple Silicon HVF:
+
+1. `guest-storage` (`99419cc`) `virtio-blk` (slot 1, bounded `512 MiB` ext4 disk)
+   + `vsock-pump` (`d407dc7`, slot 2, `AF_VSOCK` port `1025`, monotonic
+   `next_host_port`) coexist in `native/ba_shim.c` (`7fc5a83`, `2ba15ba`,
+   `f97c3e0`, `b194074`).
+2. All 3 sequential HTTP/2 `SETTINGS` probes pass in `0.001s` each.
+3. Stock macOS `docker buildx build` connects through the **`docker` driver**
+   (zero `docker-container` fallback) to live `buildkitd` v0.35.2 inside the
+   Linux `6.18.71-0-virt` guest (`c2g=25145 g2c=25876`) and reaches
+   `[internal] load build definition from Dockerfile`.
+
+### Two exact remaining upstream protocol gaps
+
+- **`no active session for <id>: context deadline exceeded` (`POST /session`)**:
+  Buildx opens `POST /session` (`Upgrade: h2c`) expecting `moby/moby`'s
+  in-process `session.Manager.HandleHTTPRequest` to register the reverse gRPC
+  connection keyed by `X-Docker-Expose-Session-Uuid`. Standalone `buildkitd`
+  only accepts sessions via the `moby.buildkit.v1.Control/Session` RPC over
+  `/grpc` (with `x-docker-expose-session-*` gRPC metadata). Translating
+  `POST /session` into a `Control/Session` HTTP/2 stream (or adding a small
+  Go-based `Control/Session` shim when a Go toolchain is available) resolves
+  this gap.
+- **`exporter "moby" could not be found` (`docker build -t`)**:
+  Stock `docker build -t` requests the `moby` exporter (only registered inside
+  `moby/moby`), whereas standalone `buildkitd` provides `oci`, `docker`, `tar`,
+  and `local` exporters.
+
 ## Regression
 
 Run `tests/compatibility/verify_buildkit.sh /absolute/path/to/signed/bloodainer`

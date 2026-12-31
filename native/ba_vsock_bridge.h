@@ -60,6 +60,7 @@ typedef struct {
     int             wake_pipe[2];
     char            uds_path[256];
     uint32_t        guest_port;
+    uint32_t        next_host_port;
     bool            enabled;
     atomic_bool     stop;
     atomic_bool     event_pending;
@@ -181,6 +182,12 @@ static inline int ba_vsock_bridge_accept(ba_vsock_bridge_t *b) {
         return -1;
     }
     (void)fcntl(cfd, F_SETFL, O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    {
+        int one = 1;
+        (void)setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    }
+#endif
 
     pthread_mutex_lock(&b->mu);
     int slot = -1;
@@ -190,7 +197,7 @@ static inline int ba_vsock_bridge_accept(ba_vsock_bridge_t *b) {
             memset(&b->conns[i], 0, sizeof(b->conns[i]));
             b->conns[i].active = true;
             b->conns[i].uds_fd = cfd;
-            b->conns[i].host_port = BA_VSOCK_BASE_HPORT + (uint32_t)i;
+            b->conns[i].host_port = BA_VSOCK_BASE_HPORT + (b->next_host_port++ & 0xFFFFu);
             b->conns[i].guest_port = b->guest_port;
             b->conns[i].peer_buf_alloc = 65536u;
             b->accepts++;
