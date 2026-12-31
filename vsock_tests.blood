@@ -40,3 +40,95 @@ test "vsock header round-trips 44-byte little-endian layout and enforces payload
     let enc_bad = encode_vsock_hdr(bad)
     assert(decode_vsock_hdr(enc_bad.view_of(), 0).is_err())
 }
+
+test "BAV1 frame header round-trips, separates control from data, and enforces bounds" {
+    let ctrl = BaFrameHdr {
+        magic: BA_FRAME_MAGIC,
+        stream_id: 0,
+        kind: BA_KIND_CONTROL,
+        flags: 0,
+        reserved: 0,
+        len: 12,
+    }
+    let enc = encode_frame_hdr(ctrl)
+    assert(enc.len() == BA_FRAME_HDR_LEN)
+    let .Ok(dec) = decode_frame_hdr(enc.view_of(), 0) else {
+        assert(false)
+        return
+    }
+    assert(dec == ctrl)
+    assert(is_control_frame(dec))
+    assert(!is_data_frame(dec))
+
+    let data = BaFrameHdr {
+        magic: BA_FRAME_MAGIC,
+        stream_id: 7,
+        kind: BA_KIND_STDOUT,
+        flags: 0,
+        reserved: 0,
+        len: 4096,
+    }
+    assert(!is_control_frame(data))
+    assert(is_data_frame(data))
+
+    // Bad magic rejected
+    let bad_magic = BaFrameHdr {
+        magic: 0xDEADBEEF,
+        stream_id: 1,
+        kind: BA_KIND_STDOUT,
+        flags: 0,
+        reserved: 0,
+        len: 1,
+    }
+    assert(decode_frame_hdr(encode_frame_hdr(bad_magic).view_of(), 0).is_err())
+
+    // Oversized payload (> 64 KiB) rejected
+    let too_big = BaFrameHdr {
+        magic: BA_FRAME_MAGIC,
+        stream_id: 1,
+        kind: BA_KIND_STDERR,
+        flags: 0,
+        reserved: 0,
+        len: BA_FRAME_MAX_PAYLOAD + 1,
+    }
+    assert(decode_frame_hdr(encode_frame_hdr(too_big).view_of(), 0).is_err())
+
+    // Truncated header rejected
+    assert(decode_frame_hdr(enc.view_of(), 4).is_err())
+}
+
+test "bounded stream credits enforce backpressure, half-close, and overlapping exits" {
+    let s1 = stream_credit_new(1, 1024)
+    let s2 = stream_credit_new(2, 512)
+    assert(stream_can_send(s1, 1024))
+    assert(!stream_can_send(s1, 1025))
+
+    let .Ok(s1_after) = stream_consume_send(s1, 1024) else {
+        assert(false)
+        return
+    }
+    assert(s1_after.send_window == 0)
+    assert(s1_after.bytes_sent == 1024)
+    // Stalled reader backpressure: zero window rejects further sends
+    assert(stream_consume_send(s1_after, 1).is_err())
+
+    // Granting window resumes sending and caps at BA_DEFAULT_WINDOW
+    let s1_resumed = stream_grant_window(s1_after, 200000)
+    assert(s1_resumed.send_window == BA_DEFAULT_WINDOW)
+
+    // Half-close write side rejects further sends while read side stays open
+    let s1_shut_wr = stream_half_close(s1_resumed, BA_SHUT_WR)
+    assert(!stream_can_send(s1_shut_wr, 1))
+    assert(stream_consume_send(s1_shut_wr, 1).is_err())
+
+    // Overlapping independent streams exit with distinct codes (0 and 42)
+    let s1_done = stream_mark_exit(s1_shut_wr, 0)
+    let s2_done = stream_mark_exit(s2, 42)
+    assert(s1_done.exited && s1_done.exit_code == 0)
+    assert(s2_done.exited && s2_done.exit_code == 42)
+
+    let ev1 = lifecycle_event_new(.Exited, 1, 0, s1_done.bytes_sent)
+    let ev2 = lifecycle_event_new(.Exited, 2, 42, s2_done.bytes_sent)
+    assert(ev1.stream_id == 1 && ev1.code == 0 && ev1.byte_count == 1024)
+    assert(ev2.stream_id == 2 && ev2.code == 42 && ev2.byte_count == 0)
+}
