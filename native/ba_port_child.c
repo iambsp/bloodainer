@@ -275,6 +275,7 @@ int32_t ba_port_child_exec_bav1(
     }
     memcpy(addr.sun_path, uds_path, strlen(uds_path) + 1);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        fprintf(stderr, "ba_port_child_exec_bav1: connect(%s) failed errno=%d (%s)\n", uds_path, errno, strerror(errno));
         close(fd);
         return -4;
     }
@@ -324,6 +325,7 @@ int32_t ba_port_child_exec_bav1(
         if (hdr.kind == 1u) { // CONTROL
             payload[hdr.len < sizeof(payload) - 1 ? hdr.len : sizeof(payload) - 1] = '\0';
             if (strncmp((const char *)payload, "ERR ", 4) == 0) {
+                fprintf(stderr, "ba_port_child_exec_bav1: guest error: %s", (const char *)payload);
                 close(fd);
                 return -7;
             }
@@ -356,6 +358,10 @@ int32_t ba_port_child_exec_bav1(
     *out_stdout_len = out_len;
     *out_stderr_len = err_len;
     *out_exit_code = exit_code;
+    if (!got_exit) {
+        fprintf(stderr, "ba_port_child_exec_bav1: stream ended without EVENT EXIT (got_eof=%d out=%llu err=%llu)\n",
+                got_eof, (unsigned long long)out_len, (unsigned long long)err_len);
+    }
     return got_exit ? 0 : -8;
 }
 

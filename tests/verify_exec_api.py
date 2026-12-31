@@ -266,6 +266,8 @@ def main():
                     print(f"podman exec rc=0 -> got={px_ok.returncode} out={px_ok.stdout!r} err={px_ok.stderr!r}")
                 st_ins, ins_c = api_json(sock, "GET", f"/containers/{cid}/json")
                 print(f"container inspect after exec: status={st_ins} state={ins_c.get('State') if isinstance(ins_c, dict) else ins_c}")
+                if ex_ok.returncode != 0:
+                    print(f"daemon.log tail:\n{log_path.read_text(errors='replace')[-1500:]}")
                 subprocess.run([docker, "-H", url, "rm", "-f", cid], capture_output=True, timeout=15, env=env)
             else:
                 print(f"daemon.log tail:\n{log_path.read_text(errors='replace')[-1000:]}")
