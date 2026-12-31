@@ -35,6 +35,8 @@ pub struct NetworkRec {
     pub driver: str
     pub builtin: bool
     pub labels: str
+    pub relay_pid: i32
+    pub relay_sock: str
 }
 
 pub struct VolumeRec {
@@ -182,9 +184,9 @@ pub struct EngineState {
 
 pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> EngineState {
     let nets = Vec.new<NetworkRec>()
-    nets.push(NetworkRec { id: "ba-net-bridge", name: "bridge", driver: "bridge", builtin: true, labels: "{}" })
-    nets.push(NetworkRec { id: "ba-net-host", name: "host", driver: "host", builtin: true, labels: "{}" })
-    nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true, labels: "{}" })
+    nets.push(NetworkRec { id: "ba-net-bridge", name: "bridge", driver: "bridge", builtin: true, labels: "{}", relay_pid: -1, relay_sock: "" })
+    nets.push(NetworkRec { id: "ba-net-host", name: "host", driver: "host", builtin: true, labels: "{}", relay_pid: -1, relay_sock: "" })
+    nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true, labels: "{}", relay_pid: -1, relay_sock: "" })
     EngineState {
         runtime_kernel: "",
         runtime_base_path: "",
@@ -287,6 +289,47 @@ priv fn register_compose_endpoints_from_labels(mut st: EngineState, cid: str, cn
             let _ = register_network_endpoint(mut st, net_name, cid, svc)
         }
     }
+}
+
+priv fn ensure_network_relay(mut st: EngineState, exe_path: str, cid: str) -> str needs { BuildApiNative, PortChildNative, std.mem.Arena } {
+    if (st.runtime_state_path.len() == 0) {
+        return ""
+    }
+    let net_name = ""
+    for ep in st.endpoints {
+        if (ep.container_id == cid) {
+            net_name = ep.network_id.clone()
+            break
+        }
+    }
+    if (net_name.len() == 0) {
+        return ""
+    }
+    let .Some(ni) = find_network_idx(st, net_name) else {
+        return ""
+    }
+    if (st.networks[ni].builtin) {
+        return ""
+    }
+    if (st.networks[ni].relay_pid > 0 && st.networks[ni].relay_sock.len() > 0) {
+        return st.networks[ni].relay_sock.clone()
+    }
+    let relay_dir = "${st.runtime_state_path}.nets"
+    let c_dir = std.ffi.CStr.from_str(relay_dir.clone()) catch { _ => return "" }
+    if (BuildApiNative.private_dir(c_dir) != 0) {
+        return ""
+    }
+    let sock_path = "$relay_dir/${st.networks[ni].id}.sock"
+    let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return "" }
+    let c_sock = std.ffi.CStr.from_str(sock_path.clone()) catch { _ => return "" }
+    let pid = PortChildNative.spawn_relay(c_exe, c_sock)
+    if (pid <= 0) {
+        return ""
+    }
+    PortChildNative.ms_sleep(40)
+    st.networks[ni].relay_pid = pid
+    st.networks[ni].relay_sock = sock_path.clone()
+    sock_path
 }
 
 priv fn build_container_dns_env(st: EngineState, cid: str) -> str {
@@ -414,6 +457,8 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
                     driver: parts[3].clone(),
                     builtin: false,
                     labels: lbls,
+                    relay_pid: -1,
+                    relay_sock: "",
                 })
             }
         } else if (parts.len() >= 3 && parts[0] == "V") {
@@ -1331,7 +1376,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         st.next_seq += 1
         let id = "ba-net-$seq"
         let labels = extract_json_labels(body)
-        st.networks.push(NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false, labels: labels })
+        st.networks.push(NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false, labels: labels, relay_pid: -1, relay_sock: "" })
         push_event(mut st, "network", "create", id.clone(), name)
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warning\":\"\"}")
     }
@@ -1348,6 +1393,8 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                     driver: n.driver.clone(),
                     builtin: n.builtin,
                     labels: n.labels.clone(),
+                    relay_pid: n.relay_pid,
+                    relay_sock: n.relay_sock.clone(),
                 })
             } else {
                 if (!first) {
@@ -2634,6 +2681,9 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let dns_str = build_container_dns_env(st, id.clone())
             let c_dns = std.ffi.CStr.from_str(dns_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid dns env")) }
             let _ = PortChildNative.setenv_dns(c_dns)
+            let relay_sock = ensure_network_relay(mut st, exe_path.clone(), id.clone())
+            let c_relay = std.ffi.CStr.from_str(relay_sock) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid relay socket path")) }
+            let _ = PortChildNative.setenv_net_sock(c_relay)
             let pid: i32 = -1
             let out_fd: i32 = -1
             let err_fd: i32 = -1
@@ -2713,6 +2763,9 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let dns_str = build_container_dns_env(st, id.clone())
             let c_dns = std.ffi.CStr.from_str(dns_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid dns env")) }
             let _ = PortChildNative.setenv_dns(c_dns)
+            let relay_sock = ensure_network_relay(mut st, exe_path.clone(), id.clone())
+            let c_relay = std.ffi.CStr.from_str(relay_sock) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid relay socket path")) }
+            let _ = PortChildNative.setenv_net_sock(c_relay)
                 let pid: i32 = -1
                 let out_fd: i32 = -1
                 let err_fd: i32 = -1
