@@ -49,6 +49,7 @@ Package {
             "ba_port_child_setenv_binds",
             "ba_port_child_setenv_dns",
             "ba_port_child_setenv_net_sock",
+            "ba_port_child_setenv_self_ip",
             "ba_port_child_spawn_relay",
             "ba_port_child_getenv_binds",
             "ba_port_child_spawn",

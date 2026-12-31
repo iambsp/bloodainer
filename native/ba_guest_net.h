@@ -29,6 +29,8 @@ typedef struct {
     bool dns_loaded;
     int relay_fd;
     bool relay_tried;
+    uint8_t self_ip[4];
+    bool has_self_ip;
 } ba_guest_net;
 
 static uint32_t ba_guest_net_read(const ba_guest_net *n, uint64_t off) {
@@ -228,10 +230,57 @@ static bool ba_guest_net_try_dns_reply(ba_guest_net *n, const uint8_t *frame, si
     return true;
 }
 
+static void ba_net_recompute_l3_l4_cksum(uint8_t *frame, size_t size) {
+    if (size < 34 || frame[14] != 0x45) return;
+    uint16_t ip_len = ba_net_word(frame + 16);
+    if (ip_len < 20 || (size_t)(14 + ip_len) > size) return;
+    // IPv4 header checksum
+    frame[24] = 0; frame[25] = 0;
+    uint32_t sum = 0;
+    for (unsigned i = 14; i < 34; i += 2) sum += ba_net_word(frame + i);
+    while (sum >> 16) sum = (sum & 0xffffu) + (sum >> 16);
+    ba_net_word_set(frame + 24, (uint16_t)(~sum));
+
+    uint8_t proto = frame[23];
+    uint16_t l4_len = (uint16_t)(ip_len - 20);
+    if (proto == 17 && l4_len >= 8) {
+        // UDP checksum 0 is valid in IPv4
+        frame[40] = 0; frame[41] = 0;
+    } else if (proto == 6 && l4_len >= 20) {
+        frame[50] = 0; frame[51] = 0;
+        uint32_t tsum = 0;
+        tsum += ba_net_word(frame + 26) + ba_net_word(frame + 28); // src IP
+        tsum += ba_net_word(frame + 30) + ba_net_word(frame + 32); // dst IP
+        tsum += 6u + (uint32_t)l4_len;
+        const uint8_t *l4 = frame + 34;
+        for (uint16_t i = 0; i + 1 < l4_len; i += 2) {
+            tsum += ba_net_word(l4 + i);
+        }
+        if (l4_len & 1u) {
+            tsum += (uint32_t)l4[l4_len - 1] << 8;
+        }
+        while (tsum >> 16) tsum = (tsum & 0xffffu) + (tsum >> 16);
+        ba_net_word_set(frame + 50, (uint16_t)(~tsum));
+    }
+}
+
 static void ba_guest_net_connect_relay(ba_guest_net *n) {
     if (n->relay_tried) return;
     n->relay_tried = true;
     n->relay_fd = -1;
+    n->has_self_ip = false;
+    const char *sip = getenv("BLOODAINER_SELF_IP");
+    if (sip && sip[0] != '\0') {
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (sscanf(sip, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 &&
+            a <= 255 && b <= 255 && c <= 255 && d <= 255) {
+            n->self_ip[0] = (uint8_t)a;
+            n->self_ip[1] = (uint8_t)b;
+            n->self_ip[2] = (uint8_t)c;
+            n->self_ip[3] = (uint8_t)d;
+            n->has_self_ip = true;
+        }
+    }
     const char *path = getenv("BLOODAINER_NET_SOCK");
     if (!path || path[0] == '\0' || strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) return;
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -261,6 +310,10 @@ static bool ba_guest_net_try_relay_tx(ba_guest_net *n, const uint8_t *frame, siz
     pkt[0] = (uint8_t)(size >> 8);
     pkt[1] = (uint8_t)(size & 0xff);
     memcpy(pkt + 2, frame, size);
+    if (n->has_self_ip) {
+        memcpy(pkt + 2 + 26, n->self_ip, 4);
+        ba_net_recompute_l3_l4_cksum(pkt + 2, size);
+    }
     ssize_t sent = send(n->relay_fd, pkt, size + 2, MSG_NOSIGNAL);
     return sent == (ssize_t)(size + 2);
 }
@@ -314,6 +367,18 @@ static void ba_guest_net_receive(ba_guest_net *n) {
                 if (tr == 2) {
                     ssize_t br = recv(n->relay_fd, n->pending, flen, MSG_WAITALL);
                     if (br == (ssize_t)flen) {
+                        if (n->has_self_ip && flen >= 34 && ba_net_word(n->pending + 12) == 0x0800 && n->pending[14] == 0x45) {
+                            if (memcmp(n->pending + 30, n->self_ip, 4) != 0) {
+                                return; // not addressed to this guest
+                            }
+                            static const uint8_t guest_mac[6] = {0x02, 0x42, 0xba, 0x00, 0x00, 0x01};
+                            static const uint8_t gw_mac[6] = {0x02, 0x42, 0xba, 0x00, 0x00, 0x02};
+                            static const uint8_t guest_ip[4] = {10, 0, 2, 15};
+                            memcpy(n->pending, guest_mac, 6);
+                            memcpy(n->pending + 6, gw_mac, 6);
+                            memcpy(n->pending + 30, guest_ip, 4);
+                            ba_net_recompute_l3_l4_cksum(n->pending, flen);
+                        }
                         n->pending_len = flen;
                         return;
                     }

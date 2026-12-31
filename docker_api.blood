@@ -332,6 +332,15 @@ priv fn ensure_network_relay(mut st: EngineState, exe_path: str, cid: str) -> st
     sock_path
 }
 
+priv fn container_self_ip(st: EngineState, cid: str) -> str {
+    for ep in st.endpoints {
+        if (ep.container_id == cid) {
+            return ep.ipv4.clone()
+        }
+    }
+    ""
+}
+
 priv fn build_container_dns_env(st: EngineState, cid: str) -> str {
     let net_ids = Vec.new<str>()
     for ep in st.endpoints {
@@ -2684,6 +2693,9 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let relay_sock = ensure_network_relay(mut st, exe_path.clone(), id.clone())
             let c_relay = std.ffi.CStr.from_str(relay_sock) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid relay socket path")) }
             let _ = PortChildNative.setenv_net_sock(c_relay)
+            let self_ip = container_self_ip(st, id.clone())
+            let c_self_ip = std.ffi.CStr.from_str(self_ip) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid self IP")) }
+            let _ = PortChildNative.setenv_self_ip(c_self_ip)
             let pid: i32 = -1
             let out_fd: i32 = -1
             let err_fd: i32 = -1
@@ -2766,6 +2778,9 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let relay_sock = ensure_network_relay(mut st, exe_path.clone(), id.clone())
             let c_relay = std.ffi.CStr.from_str(relay_sock) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid relay socket path")) }
             let _ = PortChildNative.setenv_net_sock(c_relay)
+            let self_ip = container_self_ip(st, id.clone())
+            let c_self_ip = std.ffi.CStr.from_str(self_ip) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid self IP")) }
+            let _ = PortChildNative.setenv_self_ip(c_self_ip)
                 let pid: i32 = -1
                 let out_fd: i32 = -1
                 let err_fd: i32 = -1

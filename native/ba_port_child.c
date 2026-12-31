@@ -67,6 +67,14 @@ int32_t ba_port_child_setenv_net_sock(const char *val) {
     return setenv("BLOODAINER_NET_SOCK", val, 1);
 }
 
+int32_t ba_port_child_setenv_self_ip(const char *val) {
+    if (!val || val[0] == '\0') {
+        unsetenv("BLOODAINER_SELF_IP");
+        return 0;
+    }
+    return setenv("BLOODAINER_SELF_IP", val, 1);
+}
+
 int32_t ba_port_child_spawn_relay(const char *exe, const char *sock_path) {
     if (!exe || !sock_path || sock_path[0] == '\0') return -1;
     pid_t pid = fork();
