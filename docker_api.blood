@@ -2547,6 +2547,74 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let _ = stop_published_run(mut st, i, 15)
             return .Some(json_err("500 Internal Server Error", "timed out waiting for GUEST_NET_LISTEN"))
         }
+        // Detached containers without a published port launch asynchronously so the daemon
+        // stays responsive for `compose up -d`, `ps`, `logs`, `stop`, and `wait`.
+        if (st.runs[i].attach_fd < 0 && st.runtime_adapter.len() > 0 && st.runtime_kernel.len() > 0 && st.runtime_base_path.len() > 0) {
+            let exe_buf = Vec.filled<u8>(4096, 0)
+            let exe_len = PortChildNative.self_exe(mut exe_buf.items.slice_mut(0, 4096))
+            if (exe_len > 0) {
+                let exe_path = std.text.from_utf8_slice(exe_buf.items.slice(0, exe_len.to_u64())) catch { _ => "" }
+                let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid executable path")) }
+                let c_img = std.ffi.CStr.from_str(st.runtime_kernel) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid kernel path")) }
+                let c_base = std.ffi.CStr.from_str(st.runtime_base_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid base path")) }
+                let c_state = std.ffi.CStr.from_str(st.runtime_state_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid state path")) }
+                let c_ref = std.ffi.CStr.from_str(st.runs[i].image.digest) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid image digest")) }
+                let c_adapter = std.ffi.CStr.from_str(st.runtime_adapter) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid adapter path")) }
+                let arg_count = st.runs[i].args.len().to_u32()
+                let args_encoded = encode_null_args(st.runs[i].args.clone())
+                let binds_buf = std.bytes.Bytes.with_capacity(256)
+                for bi in 0..st.runs[i].binds.len() {
+                    let b = st.runs[i].binds[bi]
+                    let mode = if (b.read_only) { "ro" } else { "rw" }
+                    binds_buf.push_str("${b.tag}|${b.source}|${b.target}|$mode\n")
+                }
+                let binds_str = binds_buf.to_str() catch { _ => "" }
+                let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
+                let _ = PortChildNative.setenv_binds(c_binds)
+                let pid: i32 = -1
+                let out_fd: i32 = -1
+                let err_fd: i32 = -1
+                let rc = PortChildNative.spawn(
+                    c_exe, c_img, c_base, c_state, c_ref, c_adapter,
+                    0, 0,
+                    args_encoded.view_of(), arg_count,
+                    mut pid, mut out_fd, mut err_fd,
+                )
+                if (rc != 0 || pid <= 0) {
+                    return .Some(json_err("500 Internal Server Error", "failed to launch detached guest child"))
+                }
+                st.runs[i].child_pid = pid
+                st.runs[i].child_stdout_fd = out_fd
+                st.runs[i].child_stderr_fd = err_fd
+                st.runs[i].child_stderr_text = ""
+                st.runs[i].published_port = 0
+                st.containers[container].state = "running"
+                let attempts: u32 = 0
+                while (attempts < 5) {
+                    let (eof_o, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+                    if (eof_o && st.runs[i].child_stdout_fd >= 0) {
+                        let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+                        st.runs[i].child_stdout_fd = -1
+                    }
+                    let (eof_e, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+                    if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+                    if (eof_e && st.runs[i].child_stderr_fd >= 0) {
+                        let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+                        st.runs[i].child_stderr_fd = -1
+                    }
+                    let code: i32 = 0
+                    let w = PortChildNative.wait_nb(pid, mut code)
+                    if (w == 1 || w < 0) {
+                        let final_code = if (w == 1) { code } else { 125 }
+                        finish_published_run(mut st, i, final_code)
+                        return .Some(http_resp("204 No Content", "text/plain", ""))
+                    }
+                    PortChildNative.ms_sleep(40)
+                    attempts += 1
+                }
+                return .Some(http_resp("204 No Content", "text/plain", ""))
+            }
+        }
         let execution = {
             let image = st.runs[i].image.clone()
             let args = st.runs[i].args.clone()
