@@ -1925,6 +1925,45 @@ priv fn api_inspect(st: EngineState, target: str, libpod: bool) -> str
     http_resp("200 OK", "application/json", json)
 }
 
+priv fn api_image_load(data: [u8]) -> str needs { ImageNative, std.mem.Arena } {
+    if (data.len() < 1024) {
+        return json_err("400 Bad Request", "truncated image archive")
+    }
+    // Verify ustar magic at offset 257..262
+    let ustar = data[257] == 117 && data[258] == 115 && data[259] == 116 && data[260] == 97 && data[261] == 114
+    if (!ustar) {
+        return json_err("400 Bad Request", "invalid tar archive header")
+    }
+    // Check first tar entry name (bytes 0..100) for path traversal
+    let name_end: u64 = 0
+    while (name_end < 100 && data[name_end] != 0) {
+        name_end = name_end + 1
+    }
+    let entry_name = std.text.from_utf8_slice(data[0..name_end]) catch {
+        _ => return json_err("400 Bad Request", "invalid tar entry name")
+    }
+    if (entry_name.len() == 0 || entry_name.starts_with("/") || entry_name.contains("..") || entry_name.contains("\\")) {
+        return json_err("400 Bad Request", "path traversal rejected in image archive")
+    }
+    let digest = ""
+    match (image_digest(data)) {
+        .Ok(value) => { digest = value }
+        .Err(message) => return json_err("500 Internal Server Error", message)
+    }
+    json_err("501 Not Implemented", "streaming image load not yet enabled (verified archive $digest)")
+}
+
+priv fn api_image_get(st: EngineState, target: str) -> str {
+    let name = api_url_value(target)
+    if (name.len() == 0 || name.starts_with("/") || name.contains("..") || name.contains("\\")) {
+        return json_err("400 Bad Request", "invalid image name")
+    }
+    let .Some(_) = resolve_stored_image(st, name) else {
+        return json_err("404 Not Found", "no such local image: $name")
+    }
+    json_err("501 Not Implemented", "image export streaming not yet implemented for $name")
+}
+
 priv fn api_tag_layout(mut st: EngineState, state_path: str, layout: str, digest: str, tag: str, registry_digest: str) -> Result<str, str>
     needs { ImageNative, std.mem.Arena, std.sys.Fs } {
     let image = StoredImage { layout: layout.clone(), reference: "image", digest: digest.clone() }
@@ -2234,6 +2273,16 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         if (length != 0) { return json_err("501 Not Implemented", "image import is unsupported") }
         return api_pull(mut st, state_path, raw_path, path.starts_with("/libpod/"))
     }
+    if (method == "POST" && (path == "/images/load" || path == "/libpod/images/load")) {
+        if (has_te) { return json_err("400 Bad Request", "chunked image load is not supported") }
+        if (length == 0) { return json_err("400 Bad Request", "empty image archive") }
+        let load_buf = std.bytes.Bytes.with_capacity(length)
+        while (load_buf.len() < length) {
+            let count = std.sys.Net.recv_upto(conn, mut load_buf, length - load_buf.len()) catch { _ => 0 }
+            if (count == 0) { return json_err("400 Bad Request", "incomplete HTTP request body") }
+        }
+        return api_image_load(load_buf.view_of())
+    }
     let buf = std.bytes.Bytes.with_capacity(length)
     while (buf.len() < length) {
         let count = std.sys.Net.recv_upto(conn, mut buf, length - buf.len()) catch { _ => 0 }
@@ -2251,6 +2300,14 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
         if (path.starts_with("/libpod/images/")) {
             return api_inspect(st, path[15..(path.len() - 5)], true)
+        }
+    }
+    if (method == "GET" && path.ends_with("/get")) {
+        if (path.starts_with("/images/")) {
+            return api_image_get(st, path[8..(path.len() - 4)])
+        }
+        if (path.starts_with("/libpod/images/")) {
+            return api_image_get(st, path[15..(path.len() - 4)])
         }
     }
     if (st.runtime_kernel.len() > 0) {

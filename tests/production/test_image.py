@@ -308,6 +308,86 @@ class Contract(unittest.TestCase):
                 _import_archive_atomic(amd64_tar, store, "localhost/demo:amd64")
             self.assertFalse((store / "tags" / "localhost_demo_amd64").exists())
 
+    def test_image_load_and_get_routes(self) -> None:
+        bin_path = os.environ.get("BLOODAINER_BIN", "")
+        if not bin_path or not Path(bin_path).is_file():
+            self.skipTest("BLOODAINER_BIN not set")
+
+        import socket
+        import subprocess
+        import time
+
+        def _http_unix(sock_path: Path, method: str, path: str, body: bytes = b"") -> tuple[int, bytes]:
+            req = (
+                f"{method} {path} HTTP/1.1\r\n"
+                f"Host: localhost\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                f"Connection: close\r\n\r\n"
+            ).encode("ascii") + body
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(5.0)
+                s.connect(str(sock_path))
+                s.sendall(req)
+                chunks: list[bytes] = []
+                while True:
+                    data = s.recv(65536)
+                    if not data:
+                        break
+                    chunks.append(data)
+            raw = b"".join(chunks)
+            header, _, payload = raw.partition(b"\r\n\r\n")
+            status_line = header.split(b"\r\n", 1)[0].decode("ascii", errors="replace")
+            code = int(status_line.split(" ", 2)[1])
+            return code, payload
+
+        with tempfile.TemporaryDirectory(prefix="ba-img-api-") as tmp:
+            os.chmod(tmp, 0o700)
+            root = Path(tmp)
+            sock_path = root / "api.sock"
+            state_path = root / "state.tsv"
+            proc = subprocess.Popen(
+                [bin_path, "docker-api", str(sock_path), str(state_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and not sock_path.exists():
+                    time.sleep(0.05)
+                self.assertTrue(sock_path.exists(), "daemon socket did not appear")
+
+                # Existing image list baseline
+                code, before = _http_unix(sock_path, "GET", "/images/json")
+                self.assertEqual(code, 200)
+
+                # Truncated archive refused cleanly
+                code, _ = _http_unix(sock_path, "POST", "/images/load", b"not-a-tar")
+                self.assertEqual(code, 400)
+
+                # Bad header (>= 1024 bytes, non-ustar) refused cleanly
+                code, _ = _http_unix(sock_path, "POST", "/images/load", b"\x00" * 1024)
+                self.assertEqual(code, 400)
+
+                # Existing state untouched
+                code, after = _http_unix(sock_path, "GET", "/images/json")
+                self.assertEqual(code, 200)
+                self.assertEqual(after, before)
+
+                # Missing image returns 404
+                code, _ = _http_unix(sock_path, "GET", "/images/does-not-exist:latest/get")
+                self.assertEqual(code, 404)
+
+                # Traversal attempt rejected
+                code, _ = _http_unix(sock_path, "GET", "/images/..%2Fsecret/get")
+                self.assertEqual(code, 400)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=3.0)
+
 
 if __name__ == "__main__":
     unittest.main()
