@@ -50,6 +50,17 @@ The installer verifies macOS `arm64`, downloads the release tarball and `SHA256S
 | `bloodainer simulate` | Simulate the zero-alloc 3-tier memory reclaim controller |
 | `bloodainer docker-api <sock> [state.tsv]` | Run the hardened rootless Docker Engine API v1.45+ daemon |
 | `bloodainer serve <sock>` | Run the `kqueue` + `writev` framed JSON RPC UDS reactor |
+| `bloodainer images [-q]` | List local images from the private service (`BLOODAINER_HOST`, `DOCKER_HOST`, or `$HOME/.bloodainer/docker.sock`) |
+| `bloodainer ps [-a] [-q]` | List containers from the private service |
+| `bloodainer run [-d] [--rm] [--name N] [-p host:guest] [-v src:dst[:ro\|rw]] [-e K=V] <image> [cmd...]` | Create, start, stream demultiplexed stdout/stderr, and wait on a container |
+| `bloodainer inspect <container-or-image>...` | Inspect container or image JSON from the private service |
+| `bloodainer logs <container>` | Fetch and demultiplex container stdout and stderr |
+| `bloodainer exec <container> <cmd> [args...]` | Execute a command via `/containers/{id}/exec` (returns clear error on one-shot VM daemons without exec) |
+| `bloodainer stop [-t seconds] <container>...` | Stop one or more containers |
+| `bloodainer wait <container>...` | Wait for containers and print exit status code |
+| `bloodainer rm [-f] <container>...` | Remove one or more containers |
+| `bloodainer pull <image[:tag]>` | Pull an image via the private service (legacy 7-arg direct pull also preserved) |
+| `bloodainer build [-t tag] [-f Dockerfile] <context>` | Build via the private service (legacy 5-arg scratch OCI build also preserved) |
 
 ---
 
