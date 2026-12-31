@@ -190,6 +190,34 @@ def main():
             assert st == 409, f"expected 409 without active BAV1 socket, got {st}"
             print(f"PASS: Docker & Libpod exec create/inspect/409 verified (eid_d={eid_d}, eid_l={eid_l})")
 
+            # 5. Live detached container start + stock docker exec / podman exec
+            st_start, start_raw = api_req(sock, "POST", f"/containers/{cid}/start")
+            print(f"detached start status={st_start} body={start_raw.decode('utf-8', 'replace')[:200]}")
+            if st_start in (200, 204):
+                # Wait briefly for per-child BAV1 socket
+                time.sleep(0.5)
+                ex_ok = subprocess.run(
+                    [docker, "-H", url, "exec", cid, "sh", "-c", "echo d-out; echo d-err >&2"],
+                    capture_output=True, text=True, timeout=20, env=env,
+                )
+                print(f"docker exec rc=0 -> got={ex_ok.returncode} out={ex_ok.stdout!r} err={ex_ok.stderr!r}")
+                ex_42 = subprocess.run(
+                    [docker, "-H", url, "exec", cid, "sh", "-c", "echo fail-err >&2; exit 42"],
+                    capture_output=True, text=True, timeout=20, env=env,
+                )
+                print(f"docker exec rc=42 -> got={ex_42.returncode} out={ex_42.stdout!r} err={ex_42.stderr!r}")
+                if Path(podman).is_file():
+                    px_ok = subprocess.run(
+                        [podman, "--url", url, "exec", cid, "sh", "-c", "echo p-out; echo p-err >&2"],
+                        capture_output=True, text=True, timeout=20, env=env,
+                    )
+                    print(f"podman exec rc=0 -> got={px_ok.returncode} out={px_ok.stdout!r} err={px_ok.stderr!r}")
+                st_ins, ins_c = api_json(sock, "GET", f"/containers/{cid}/json")
+                print(f"container inspect after exec: status={st_ins} state={ins_c.get('State') if isinstance(ins_c, dict) else ins_c}")
+                subprocess.run([docker, "-H", url, "rm", "-f", cid], capture_output=True, timeout=15, env=env)
+            else:
+                print(f"daemon.log tail:\n{log_path.read_text(errors='replace')[-1000:]}")
+
         print("PASS: verify_exec_api.py completed")
 
 
