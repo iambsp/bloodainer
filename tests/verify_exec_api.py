@@ -100,8 +100,10 @@ def build_agent_initramfs(repo: Path, kernel_dir: Path, agent_bin: Path, out_pat
     kernel_apk = kernel_dir / "linux-virt-6.18.71-r0.apk"
     with tempfile.TemporaryDirectory(prefix="ba-agent-rd-", dir="/tmp") as td:
         stage = Path(td)
+        stage.chmod(0o755)
         for sub in ("bin", "dev", "proc", "sys", "rootfs", "modules", "tmp"):
             (stage / sub).mkdir(exist_ok=True)
+            (stage / sub).chmod(0o755)
         (stage / "tmp").chmod(0o1777)
         bb = subprocess.check_output(["tar", "-xOzf", str(busybox_apk), "bin/busybox.static"])
         bb_path = stage / "bin" / "busybox"

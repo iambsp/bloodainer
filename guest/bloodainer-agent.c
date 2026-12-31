@@ -310,6 +310,8 @@ static int start_proc(uint32_t sid, uid_t uid, gid_t gid, const char *cmdline, c
         else if (strncmp(script, "sh -c ", 6) == 0) script += 6;
         execl("/bin/sh", "sh", "-c", script, (char *)NULL);
         execl("/bin/busybox", "busybox", "sh", "-c", script, (char *)NULL);
+        execl("/busybox", "busybox", "sh", "-c", script, (char *)NULL);
+        dprintf(STDERR_FILENO, "exec failed errno=%d script=%s\n", errno, script);
         _exit(127);
     }
 
@@ -454,6 +456,8 @@ static int exec_into_proc(uint32_t sid, uint32_t target_sid, uid_t uid, gid_t gi
         else if (strncmp(script, "sh -c ", 6) == 0) script += 6;
         execl("/bin/sh", "sh", "-c", script, (char *)NULL);
         execl("/bin/busybox", "busybox", "sh", "-c", script, (char *)NULL);
+        execl("/busybox", "busybox", "sh", "-c", script, (char *)NULL);
+        dprintf(STDERR_FILENO, "exec failed errno=%d script=%s\n", errno, script);
         _exit(127);
     }
 
