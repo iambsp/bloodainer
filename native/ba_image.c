@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -391,4 +392,92 @@ int32_t ba_image_cache_store(int32_t dir, const uint8_t *data, uint64_t size) {
 done:
     flock(dir, LOCK_UN);
     return rc;
+}
+
+// Unlinked immutable-by-construction transport for verified layer bytes.
+#include <zlib.h>
+
+int32_t ba_storage_stage(void) {
+    char path[] = "/tmp/bloodainer-layer.XXXXXXXX";
+    int fd = mkstemp(path);
+    if (fd < 0) return -1;
+    if (unlink(path) || fcntl(fd, F_SETFD, FD_CLOEXEC) || ftruncate(fd, 512ull * 1024 * 1024)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int32_t ba_storage_read(int32_t fd, uint64_t off, uint8_t *out, uint64_t size) {
+    return pread(fd, out, size, off) == (ssize_t)size ? 0 : -1;
+}
+
+int64_t ba_storage_stage_layer(int32_t root, int32_t stage, uint64_t off,
+                               const char *digest, const char *diffid, uint64_t size, uint32_t gzip) {
+    if (strlen(digest) != 64 || strlen(diffid) != 64 || !size || size > 128ull * 1024 * 1024 ||
+        off >= 256ull * 1024 * 1024) return -1;
+    for (const char *p = digest; *p; p++) {
+        if (!strchr("0123456789abcdef", *p)) return -1;
+    }
+    int blobs = openat(root, "blobs", O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+    if (blobs < 0) return -1;
+    int sha = openat(blobs, "sha256", O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+    close(blobs);
+    if (sha < 0) return -1;
+    int fd = openat(sha, digest, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    close(sha);
+    if (fd < 0) return -1;
+    int64_t result = -1;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size != (off_t)size) goto done;
+    CC_SHA256_CTX input, output;
+    CC_SHA256_Init(&input);
+    CC_SHA256_Init(&output);
+    z_stream stream = {0};
+    if (gzip && inflateInit2(&stream, 15 + 16) != Z_OK) goto done;
+    uint8_t in[65536], out[65536], sum[32];
+    uint64_t remaining = size, written = 0;
+    bool finished = false;
+    while (remaining && !finished) {
+        size_t want = remaining < sizeof(in) ? remaining : sizeof(in);
+        ssize_t got = read(fd, in, want);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) goto inflate_done;
+        remaining -= (uint64_t)got;
+        CC_SHA256_Update(&input, in, (CC_LONG)got);
+        stream.avail_in = (unsigned)got;
+        stream.next_in = in;
+        do {
+            uint8_t *chunk = in;
+            size_t count = (size_t)got;
+            if (gzip) {
+                stream.next_out = out;
+                stream.avail_out = sizeof(out);
+                int code = inflate(&stream, Z_NO_FLUSH);
+                if (code != Z_OK && code != Z_STREAM_END) goto inflate_done;
+                finished = code == Z_STREAM_END;
+                chunk = out;
+                count = sizeof(out) - stream.avail_out;
+            }
+            if (count > 256ull * 1024 * 1024 - off - written ||
+                (count && pwrite(stage, chunk, count, off + written) != (ssize_t)count)) goto inflate_done;
+            CC_SHA256_Update(&output, chunk, (CC_LONG)count);
+            written += count;
+        } while (gzip && !finished && (stream.avail_in || !stream.avail_out));
+    }
+    if (remaining || (gzip && (!finished || stream.avail_in)) || read(fd, in, 1) != 0 ||
+        written < 1024 || written % 512) goto inflate_done;
+    char hex[65];
+    CC_SHA256_Final(sum, &input);
+    hex_digest(sum, hex);
+    if (strcmp(hex, digest)) goto inflate_done;
+    CC_SHA256_Final(sum, &output);
+    hex_digest(sum, hex);
+    if (strcmp(hex, diffid)) goto inflate_done;
+    result = (int64_t)written;
+inflate_done:
+    if (gzip) inflateEnd(&stream);
+done:
+    close(fd);
+    return result;
 }

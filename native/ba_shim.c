@@ -853,6 +853,8 @@ static inline uint8_t *ba_gpa_to_hva(uint8_t *hva, uint64_t ram_base, size_t ram
     return hva + off;
 }
 
+#include "ba_guest_disk.h"
+
 // Handles a single virtio-blk v2 QUEUE_NOTIFY using the descriptor chain at vdev->desc_addr.
 // Strictly validates guest RAM bounds, disk sector bounds, and 16 KiB inward alignment for F_PUNCHHOLE.
 static int ba_virtio_blk_handle_notify(ba_virtio_dev_t *vdev,
@@ -2279,11 +2281,11 @@ static void *ba_vsock_poll_thread(void *opaque) {
 
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
-int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
-                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap) {
+static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
+                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap, int disk_fd, int import_fd) {
     if (serial_cap == 0) serial = NULL;
     const char *fixture = getenv("BLOODAINER_REPORT_FIXTURE");
-    const bool report_fixture = !serial && fixture && strcmp(fixture, "1") == 0 &&
+    const bool report_fixture = disk_fd < 0 && !serial && fixture && strcmp(fixture, "1") == 0 &&
                                 ba_pressure_init() == 0;
     if (report_fixture) {
         fprintf(stderr, "BALLOON_PHASE HOST_BASELINE footprint=%llu\n",
@@ -2383,8 +2385,8 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
     vdevs[0].base_gpa = 0x0A000000ull; vdevs[0].device_id = 5u;  // balloon
     ba_balloon_report balloon = {0};
     ba_boot_report_context report = {.ram = hva, .base = ram_base};
-    vdevs[1].base_gpa = 0x0A001000ull; vdevs[1].device_id = 2u;  // blk
-    vdevs[1].device_features = (1ull << 13) | (1ull << 32);      // DISCARD | VERSION_1
+    vdevs[1].base_gpa = 0x0A001000ull; vdevs[1].device_id = 0;   // present only with an explicit disk
+    vdevs[1].device_features = BA_DISK_FEATURES;
     vdevs[2].base_gpa = 0x0A002000ull; vdevs[2].device_id = 19u; // vsock
     vdevs[2].device_features = (1ull << 32);                     // VERSION_1
     ba_vsock_dev_t vsock_dev;
@@ -2436,6 +2438,19 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
     if (serial || report_fixture) {
         for (size_t i = serial ? 0 : 1; i < 4; i++) vdevs[i].device_id = 0;
     }
+    if (disk_fd >= 0) {
+        vdevs[0].device_id = vdevs[2].device_id = vdevs[3].device_id = 0;
+        vdevs[1].device_id = 2;
+    }
+    if (import_fd >= 0) {
+        vdevs[2].device_id = 2;
+        vdevs[2].device_features = (1ull << 32) | (1ull << 5); // VERSION_1 | RO
+    }
+    const ba_disk_memory disk_memory[2] = {
+        { .ram = hva, .base = ram_base, .size = ram_sz, .dev = &vdevs[1] },
+        { .ram = hva, .base = ram_base, .size = ram_sz, .dev = &vdevs[2], .read_only = true }
+    };
+    uint16_t disk_last[2] = {0};
     int64_t exits = 0;
     uint64_t serial_len = 0;
     uint32_t uart_imsc = 0;
@@ -2565,7 +2580,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                 if (wnr) {
                     uint64_t val = 0;
                     if (srt < 31) (void)hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val);
-                    if (slot == 0 && !serial) {
+                    if (slot == 0 && !serial && disk_fd < 0) {
                         ba_balloon_write(&balloon, off, (uint32_t)val);
                         if (off == 0x050) {
                             if (report_fixture && !balloon.reports && (val == 2 || val == 4)) {
@@ -2603,7 +2618,34 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                                 break;
                             }
                         }
-                        } else if (slot == 2 && !serial) {
+                    } else if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
+                        ba_virtio_dev_t *disk = &vdevs[slot];
+                        if (off == 0x050 && val == 0 && disk->queue_ready &&
+                            (disk->status & 15) == 15 && !(disk->status & 0xc0)) {
+                            int io = ba_disk_notify(slot == 1 ? disk_fd : import_fd, &disk_memory[slot - 1], &disk_last[slot - 1]);
+                            if (io < 0) {
+                                fprintf(stderr, "boot: invalid block queue\n");
+                                result = -17;
+                                break;
+                            }
+                            if (io > 0) disk->interrupt_status |= 1;
+                        } else if (off < 0x100 && off != 0x050 &&
+                                   (disk->queue_sel == 0 || (off != 0x038 && off != 0x044 &&
+                                                            (off < 0x080 || off > 0x0a4)))) {
+                            ba_virtio_write(disk, off, (uint32_t)val);
+                            if (off == 0x070 && val == 0) {
+                                disk_last[slot - 1] = 0;
+                                disk->queue_sel = disk->queue_num = 0;
+                            }
+                            if (off == 0x070 && (val & 8) &&
+                                ((disk->driver_features & ~disk->device_features) ||
+                                 !(disk->driver_features & (1ull << 32)))) disk->status &= ~8u;
+                        }
+                        if (hv_gic_set_spi(48 + (uint32_t)slot, disk->interrupt_status != 0) != HV_SUCCESS) {
+                            result = -17;
+                            break;
+                        }
+                    } else if (slot == 2 && !serial && import_fd < 0) {
                         ba_vsock_mmio_write(&vsock_dev, off, (uint32_t)val);
                         vdevs[2].status = vsock_dev.status;
                         if (off == 0x050) {
@@ -2633,9 +2675,14 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                         ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
                     }
                 } else if (srt < 31) {
-                    const uint32_t rval = slot == 0 && !serial ? ba_balloon_read(&balloon, off)
-                                        : slot == 2 && !serial ? ba_vsock_mmio_read(&vsock_dev, off)
-                                                               : ba_virtio_read(&vdevs[slot], off);
+                    const ba_virtio_dev_t *device = &vdevs[slot];
+                    uint32_t rval = ba_virtio_read(device, off);
+                    if (slot == 0 && !serial && disk_fd < 0) rval = ba_balloon_read(&balloon, off);
+                    if (slot == 2 && !serial && import_fd < 0) rval = ba_vsock_mmio_read(&vsock_dev, off);
+                    if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
+                        if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;
+                        if (off >= 0x100) rval = ba_disk_read_config(off, 1u << ((syn >> 22) & 3));
+                    }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
             } else if (ipa >= 0x080A0000ull && ipa < 0x080A0000ull + 0x00F60000ull) {
@@ -2677,6 +2724,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
         fprintf(stderr, "BALLOON_TOTAL reports=%llu remapped=%llu\n",
                 (unsigned long long)balloon.reports, (unsigned long long)balloon.bytes);
     }
+    if (disk_fd >= 0 && result < 0 && serial_len) fwrite(serial, 1, serial_len, stderr);
     atomic_store(&watchdog.done, true);
     (void)pthread_join(watchdog_thread, NULL);
 cleanup:
@@ -2700,6 +2748,22 @@ cleanup:
         fprintf(stderr, "BALLOON_PHASE SHUTDOWN footprint=%llu\n",
                 (unsigned long long)ba_boot_report_footprint());
     }
+    return result;
+}
+
+int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
+                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap) {
+    return ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, -1, -1);
+}
+
+int64_t ba_hvf_boot_disk(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
+                        uint64_t ram_mb, const uint8_t *dtb, uint64_t dlen,
+                        uint8_t *serial, uint64_t serial_cap, const char *path, uint32_t create, int32_t import_fd) {
+    int fd = ba_disk_open(path, create != 0);
+    if (fd < 0) return -18;
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap, fd, import_fd);
+    if (fsync(fd) != 0) result = -19;
+    if (close(fd) != 0) result = -19;
     return result;
 }
 

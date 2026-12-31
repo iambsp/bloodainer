@@ -25,6 +25,7 @@ extern service BaNative {
     fn runtime_send(fd: i32, data: [u8]) -> i32 = "ba_runtime_send"
     fn runtime_close(fd: i32) -> i32 = "ba_runtime_close"
     fn hvf_boot(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8]) -> i64 = "ba_hvf_boot"
+    fn hvf_boot_disk(image: std.ffi.CStr, initrd: [u8], ram_mb: u64, dtb: [u8], mut serial: [u8], disk: std.ffi.CStr, create: u32, import_fd: i32) -> i64 = "ba_hvf_boot_disk"
     fn host_mem_bytes() -> u64 = "ba_host_mem_bytes"
     fn host_free_bytes() -> u64 = "ba_host_free_bytes"
     fn host_compressor_bytes() -> u64 = "ba_host_compressor_bytes"
@@ -582,6 +583,31 @@ pub fn main() -> u8 {
                         },
                     }
                 }
+            } else if (cmd == "guest-disk-import") {
+                if (args.len() < 7) {
+                    std.sys.Stdio.eprintln("usage: bloodainer guest-disk-import <Image> <trusted-initramfs> <private-disk> <layout> <ref> <manifest-digest> [args...]")
+                    return 2
+                }
+                let base = std.sys.Fs.read_regular_bounded_nofollow(args[2], 16777216) catch { _ => return 125 }
+                provide { StorageNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+                    let stage = StorageNative.stage()
+                    if (stage < 0) { return 125 }
+                    let status = match (prepare_storage_oci(args[4], args[5], args[6], args[7..args.len()], base.view_of(), stage)) {
+                        .Ok(initrd) => boot_storage_guest(args[1], initrd.view_of(), args[3], false, stage),
+                        .Err(message) => {
+                            std.sys.Stdio.eprintln(message)
+                            125
+                        },
+                    }
+                    let _ = ImageNative.close(stage)
+                    status
+                }
+            } else if (cmd == "guest-disk") {
+                if (args.len() != 5 || (args[4] != "create" && args[4] != "open")) {
+                    std.sys.Stdio.eprintln("usage: bloodainer guest-disk <Image> <trusted-initramfs> <private-disk> <create|open>")
+                    return 2
+                }
+                run_storage_guest(args[1], args[2], args[3], args[4] == "create")
             } else if (cmd == "run-oci" || cmd == "run-stored") {
                 if (args.len() < 5) {
                     std.sys.Stdio.eprintln("usage: bloodainer $cmd <arm64-Image> <base-initramfs> <layout-or-state-path> <reference> [args...]")
