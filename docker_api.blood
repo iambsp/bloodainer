@@ -2782,7 +2782,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let binds_str = binds_buf.to_str() catch { _ => "" }
             let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
             let _ = PortChildNative.setenv_binds(c_binds)
-            let uds_path = "${st.runtime_state_path}.ba-${st.runs[i].id[0..12]}.vsock.sock"
+            let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = "${st.runtime_state_path}.ba-${id_tag}.vsock.sock"
             let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
             let _ = PortChildNative.setenv_vsock_uds(c_uds)
             let dns_str = build_container_dns_env(st, id.clone())
@@ -2871,7 +2871,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                 let binds_str = binds_buf.to_str() catch { _ => "" }
                 let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
                 let _ = PortChildNative.setenv_binds(c_binds)
-                let uds_path = "${st.runtime_state_path}.ba-${st.runs[i].id[0..12]}.vsock.sock"
+                let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = "${st.runtime_state_path}.ba-${id_tag}.vsock.sock"
                 let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
                 let _ = PortChildNative.setenv_vsock_uds(c_uds)
                 let dns_str = build_container_dns_env(st, id.clone())
