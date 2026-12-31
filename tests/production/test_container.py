@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+import http.client
+import json
 import os
+import socket
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -128,6 +133,96 @@ class Contract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             os.chmod(tmp, 0o700)
             self.assertEqual(os.stat(tmp).st_mode & 0o777, 0o700)
+
+    def test_live_http_lifecycle_guards(self) -> None:
+        bin_path = os.environ.get("BLOODAINER_BIN")
+        if not bin_path:
+            self.skipTest("BLOODAINER_BIN not set")
+
+        with tempfile.TemporaryDirectory(prefix="ba-life-") as tmp:
+            os.chmod(tmp, 0o700)
+            sock_path = os.path.join(tmp, "api.sock")
+            state_path = os.path.join(tmp, "state.tsv")
+            proc = subprocess.Popen(
+                [bin_path, "docker-api", sock_path, state_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline and not os.path.exists(sock_path):
+                    time.sleep(0.05)
+                self.assertTrue(os.path.exists(sock_path), "daemon socket did not appear")
+
+                def req(method: str, path: str, body: dict | None = None) -> tuple[int, str]:
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    try:
+                        s.settimeout(5.0)
+                        s.connect(sock_path)
+                        payload = json.dumps(body).encode("utf-8") if body is not None else b""
+                        hdrs = [
+                            f"{method} {path} HTTP/1.1",
+                            "Host: localhost",
+                            "Connection: close",
+                            "Content-Type: application/json",
+                            f"Content-Length: {len(payload)}",
+                            "",
+                            "",
+                        ]
+                        s.sendall("\r\n".join(hdrs).encode("ascii") + payload)
+                        chunks: list[bytes] = []
+                        while True:
+                            data = s.recv(65536)
+                            if not data:
+                                break
+                            chunks.append(data)
+                        raw = b"".join(chunks).decode("utf-8", errors="replace")
+                        head, _, resp_body = raw.partition("\r\n\r\n")
+                        status_line = head.splitlines()[0] if head else "HTTP/1.1 0"
+                        code = int(status_line.split()[1])
+                        return code, resp_body
+                    finally:
+                        s.close()
+
+                # Create a container (in-memory/metadata record)
+                code, body = req("POST", "/containers/create?name=wave7-life", {"Image": "alpine:latest"})
+                self.assertEqual(code, 201, f"create failed: {code} {body}")
+                cid = json.loads(body)["Id"]
+
+                # Exec on created (not running) container must fail cleanly with 409 or 404
+                code, body = req("POST", f"/containers/{cid}/exec", {"Cmd": ["true"]})
+                self.assertIn(code, (409, 404), f"exec on stopped should be 409/404, got {code} {body}")
+
+                # Start -> 204, second start -> 304 idempotent
+                code, body = req("POST", f"/containers/{cid}/start")
+                self.assertEqual(code, 204, f"first start failed: {code} {body}")
+                code, body = req("POST", f"/containers/{cid}/start")
+                self.assertEqual(code, 304, f"second start should be 304, got {code} {body}")
+
+                # Remove while running without force -> 409
+                code, body = req("DELETE", f"/containers/{cid}")
+                self.assertEqual(code, 409, f"delete while running should be 409, got {code} {body}")
+
+                # Stop -> 204, second stop -> 304 idempotent
+                code, body = req("POST", f"/containers/{cid}/stop")
+                self.assertEqual(code, 204, f"first stop failed: {code} {body}")
+                code, body = req("POST", f"/containers/{cid}/stop")
+                self.assertEqual(code, 304, f"second stop should be 304, got {code} {body}")
+
+                # Exec on stopped container must fail cleanly with 409 or 404
+                code, body = req("POST", f"/containers/{cid}/exec", {"Cmd": ["true"]})
+                self.assertIn(code, (409, 404), f"exec after stop should be 409/404, got {code} {body}")
+
+                # Remove stopped container -> 204
+                code, body = req("DELETE", f"/containers/{cid}")
+                self.assertEqual(code, 204, f"delete stopped failed: {code} {body}")
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5.0)
 
 
 if __name__ == "__main__":
