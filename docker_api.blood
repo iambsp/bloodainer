@@ -1047,6 +1047,27 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         if (!is_safe_image_ref(img)) {
             return json_err("400 Bad Request", "invalid image reference")
         }
+        // Enforce loopback-only port publish policy before any state mutation.
+        let cfg_check = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+        let hc_opt = cfg_check.get_field("HostConfig") catch { _ => .None }
+        if (hc_opt is .Some(hc_val)) {
+            let pb_opt = hc_val.opt_field("PortBindings") catch { _ => .None }
+            if (pb_opt is .Some(pb_val)) {
+                let raw = std.text.from_utf8_slice(pb_val.raw() catch { _ => return json_err("400 Bad Request", "invalid PortBindings") }) catch { _ => return json_err("400 Bad Request", "invalid PortBindings UTF-8") }
+                match (parse_docker_port_bindings(raw)) {
+                    .Ok(_) => (),
+                    .Err(msg) => return json_err("501 Not Implemented", msg),
+                }
+            }
+        }
+        let pm_opt = cfg_check.opt_field("portmappings") catch { _ => .None }
+        if (pm_opt is .Some(pm_val)) {
+            let raw = std.text.from_utf8_slice(pm_val.raw() catch { _ => return json_err("400 Bad Request", "invalid portmappings") }) catch { _ => return json_err("400 Bad Request", "invalid portmappings UTF-8") }
+            match (parse_libpod_port_mappings(raw)) {
+                .Ok(_) => (),
+                .Err(msg) => return json_err("501 Not Implemented", msg),
+            }
+        }
         st.next_seq += 1
         let id = "ba0000000000000000000000000000000000000000000000000000000000$seq"
         let ro = extract_json_bool(body, "ReadonlyRootfs", false)
@@ -1438,7 +1459,7 @@ pub fn serve_docker_api(
     }
     let listener = std.sys.Unix.listen_with_mode(sock_path, 128, 0o600) catch {
         std.sys.IoError { path, .. } => {
-            std.sys.Stdio.eprintln("docker-api listen_with_mode(0600) failed: $path")
+            std.sys.Stdio.eprintln(redact_log_line("docker-api listen_with_mode(0600) failed: $path"))
             let _ = ImageNative.close(socket_lock)
             if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
             return 1
@@ -1868,7 +1889,7 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     let method = parts[0]
     let raw_path = parts[1]
     let path = strip_api_version(raw_path)
-    std.sys.Stdio.eprintln("API $method $path")
+    std.sys.Stdio.eprintln(redact_log_line("API $method $path"))
     if (raw_path.starts_with("/v") && !path.starts_with("/libpod/") && !raw_path.starts_with(path)) {
         let slash = raw_path.find_from("/", 2) catch { NotFound => 0 }
         if (slash > 2) {
@@ -1885,7 +1906,7 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     if (path == "/grpc" || path == "/session") {
         let error = buildkit_upgrade_error(method, parts[2], headers)
         if (error != "") {
-            std.sys.Stdio.eprintln("BUILDKIT_UPGRADE rejected: $error")
+            std.sys.Stdio.eprintln(redact_log_line("BUILDKIT_UPGRADE rejected: $error"))
             return json_err("400 Bad Request", error)
         }
         let rc = BuildKitRelayNative.start(fd, header.items.slice(0, n.to_u64()))

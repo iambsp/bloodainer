@@ -41,6 +41,35 @@ pub fn json_escape(s: str) -> str {
     }
 }
 
+/// Redacts common credential/token key-value pairs and Authorization Bearer headers from log lines.
+pub fn redact_log_line(line: str) -> str {
+    let lower = line.lower()
+    if (lower.contains("authorization: bearer ")) {
+        let idx = lower.find("authorization: bearer ") catch { NotFound => 0 }
+        let prefix = line[0..(idx + 22)].clone()
+        return "${prefix}[REDACTED]"
+    }
+    let keys = ["password=", "secret=", "token=", "api_key=", "apikey=", "private_key="]
+    for k in keys {
+        if (lower.contains(k)) {
+            let idx = lower.find(k) catch { NotFound => 0 }
+            let val_start = idx + k.len()
+            let val_end = val_start
+            while (val_end < line.len()) {
+                let b = line.byte(val_end)
+                if (b == 32 || b == 9 || b == 10 || b == 13 || b == 38 || b == 59 || b == 34 || b == 39) {
+                    break
+                }
+                val_end += 1
+            }
+            let prefix = line[0..val_start].clone()
+            let suffix = line[val_end..line.len()].clone()
+            return "${prefix}[REDACTED]${suffix}"
+        }
+    }
+    line.clone()
+}
+
 /// Validates container, network, and volume names against path traversal and injection.
 pub fn is_safe_name(name: str) -> bool {
     let n = name.len()

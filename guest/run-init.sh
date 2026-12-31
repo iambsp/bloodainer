@@ -11,9 +11,10 @@ fail() {
 "$bb" mount -t proc proc /proc || fail
 "$bb" mount -t sysfs sysfs /sys || fail
 "$bb" mount -t cgroup2 cgroup2 /sys/fs/cgroup || fail
-printf '+memory +pids\n' > /sys/fs/cgroup/cgroup.subtree_control || fail
+printf '+cpu +memory +pids\n' > /sys/fs/cgroup/cgroup.subtree_control || fail
 cg=/sys/fs/cgroup/workload
 "$bb" mkdir "$cg" || fail
+printf '100000 100000\n' > "$cg/cpu.max" || fail
 printf '67108864\n' > "$cg/memory.max" || fail
 printf '16\n' > "$cg/pids.max" || fail
 

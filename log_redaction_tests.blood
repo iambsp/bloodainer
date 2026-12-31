@@ -1,0 +1,9 @@
+namespace bloodainer
+
+test "redact_log_line masks bearer headers and secret key-value pairs" {
+    assert(redact_log_line("GET /v1/info ok") == "GET /v1/info ok")
+    assert(redact_log_line("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc") == "Authorization: Bearer [REDACTED]")
+    assert(redact_log_line("env PASSWORD=supersecret host=localhost") == "env PASSWORD=[REDACTED] host=localhost")
+    assert(redact_log_line("api_key=sk_test_12345&mode=ro") == "api_key=[REDACTED]&mode=ro")
+    assert(redact_log_line("token=abc123") == "token=[REDACTED]")
+}
