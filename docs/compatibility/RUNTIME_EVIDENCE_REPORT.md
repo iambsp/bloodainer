@@ -41,3 +41,13 @@
 ## Scope Caveat
 
 Passing cases above represent **partial case-level coverage** for the pinned Alpine digest and disposable private UDS fixtures—they do **not** claim whole-command parity for `docker`/`podman` `pull`, `run`, `inspect`, or `logs`.
+
+## `97d42cc` Integrated Replay (Latest)
+
+- **Binary commit**: `97d42ccb97995bc488216aacb8fbb8baecff7283` (private copy, original untouched)
+- **Binary SHA256**: `b906002d9c72d9db36169d76fb97169faba635a92b9bc0252ceed21891094c37` (`codesign -v` OK)
+- **`run_conformance.sh` (`063ff3ae...`)**: **PASS=21 FAIL=1 SKIP=0** (only failure: `docker-build-scratch` `rc=1`, default Buildx `docker-container` driver)
+- **`verify_compose_live.py`**: **PASS** (two-service `up -d`, `ps`, `logs`, fresh nonce over frontend->backend DNS on `127.0.0.1:63323`, `down` clean)
+- **`verify_exec_api.py`**: **PASS** (404s, 409, detached start `204`, `docker exec` `rc=0`/`42` clean, `podman exec` `rc=0` with multiplexed frame headers leaked into stdout)
+- **`verify_workload_semantics.py`**: **PASS=3 FAIL=2** (`negative-controls-self-test`, `volume-in-use-refusal-and-prune`, `volume-cold-restart-retention` PASS; `network-traffic-and-discovery` FAIL metadata-only; `compose-ls-running-labeled-project` FAIL empty list `[]`)
+- Strict `evidence_ledger.json` was **not** altered.
