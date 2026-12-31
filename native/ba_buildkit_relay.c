@@ -1,3 +1,4 @@
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -17,8 +18,182 @@ enum {
     BA_RELAY_CONNECT_TIMEOUT_MS = 3000,
     BA_RELAY_DEFAULT_IDLE_TIMEOUT_MS = 30000,
     BA_RELAY_MAX_DURATION_MS = 300000,
-    BA_RELAY_POLL_TICK_MS = 250
+    BA_RELAY_POLL_TICK_MS = 250,
+    BA_SESSION_MAX_HEADERS = 32,
+    BA_SESSION_MAX_KEY = 64,
+    BA_SESSION_MAX_VAL = 256
 };
+
+typedef struct {
+    char key[BA_SESSION_MAX_KEY];
+    char val[BA_SESSION_MAX_VAL];
+} ba_session_kv_t;
+
+typedef struct {
+    ba_session_kv_t items[BA_SESSION_MAX_HEADERS];
+    size_t count;
+    int has_uuid;
+} ba_session_meta_t;
+
+static int ascii_casecmp_n(const char *a, const char *b, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ca = (unsigned char)a[i];
+        unsigned char cb = (unsigned char)b[i];
+        if (tolower(ca) != tolower(cb)) return (int)tolower(ca) - (int)tolower(cb);
+    }
+    return 0;
+}
+
+static int has_ctl_bytes(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) return 1;
+    }
+    return 0;
+}
+
+/* Parse x-docker-expose-session-* headers from an HTTP/1.1 POST /session head.
+ * Returns 0 on success (with meta->has_uuid == 1), -1 on malformed/missing UUID. */
+int ba_buildkit_parse_session_headers(const uint8_t *head, size_t head_len, ba_session_meta_t *meta) {
+    if (!head || head_len == 0 || !meta) return -1;
+    memset(meta, 0, sizeof(*meta));
+
+    static const char k_prefix[] = "x-docker-expose-session-";
+    const size_t prefix_len = sizeof(k_prefix) - 1;
+    static const char k_uuid[] = "x-docker-expose-session-uuid";
+
+    const char *p = (const char *)head;
+    const char *end = p + head_len;
+
+    /* Skip request line. */
+    const char *nl = memchr(p, '\n', (size_t)(end - p));
+    if (!nl) return -1;
+    p = nl + 1;
+
+    while (p < end) {
+        const char *line_end = memchr(p, '\n', (size_t)(end - p));
+        size_t line_len = line_end ? (size_t)(line_end - p) : (size_t)(end - p);
+        size_t raw_len = line_len;
+        if (line_len > 0 && p[line_len - 1] == '\r') line_len--;
+        if (line_len == 0) break;
+
+        const char *colon = memchr(p, ':', line_len);
+        if (colon) {
+            size_t klen = (size_t)(colon - p);
+            while (klen > 0 && (p[klen - 1] == ' ' || p[klen - 1] == '\t')) klen--;
+
+            if (klen >= prefix_len && ascii_casecmp_n(p, k_prefix, prefix_len) == 0) {
+                const char *vp = colon + 1;
+                size_t vlen = line_len - (size_t)(vp - p);
+                while (vlen > 0 && (*vp == ' ' || *vp == '\t')) { vp++; vlen--; }
+                while (vlen > 0 && (vp[vlen - 1] == ' ' || vp[vlen - 1] == '\t')) vlen--;
+
+                if (klen >= BA_SESSION_MAX_KEY || vlen == 0 || vlen >= BA_SESSION_MAX_VAL) return -1;
+                if (has_ctl_bytes(p, klen) || has_ctl_bytes(vp, vlen)) return -1;
+                if (meta->count >= BA_SESSION_MAX_HEADERS) return -1;
+
+                ba_session_kv_t *kv = &meta->items[meta->count++];
+                for (size_t i = 0; i < klen; i++) kv->key[i] = (char)tolower((unsigned char)p[i]);
+                kv->key[klen] = '\0';
+                memcpy(kv->val, vp, vlen);
+                kv->val[vlen] = '\0';
+
+                if (klen == sizeof(k_uuid) - 1 && memcmp(kv->key, k_uuid, klen) == 0) {
+                    meta->has_uuid = 1;
+                }
+            }
+        }
+        p += raw_len + (line_end ? 1 : 0);
+    }
+
+    return meta->has_uuid ? 0 : -1;
+}
+
+static int hpack_write_literal(uint8_t *out, size_t cap, size_t *pos,
+                               const char *name, const char *value) {
+    size_t nlen = strlen(name);
+    size_t vlen = strlen(value);
+    /* RFC 7541 literal without indexing (0x00), 7-bit prefix lengths (<127). */
+    if (nlen >= 127 || vlen >= 127) return -1;
+    if (*pos + 3 + nlen + vlen > cap) return -1;
+    out[(*pos)++] = 0x00;
+    out[(*pos)++] = (uint8_t)nlen;
+    memcpy(out + *pos, name, nlen);
+    *pos += nlen;
+    out[(*pos)++] = (uint8_t)vlen;
+    memcpy(out + *pos, value, vlen);
+    *pos += vlen;
+    return 0;
+}
+
+/* Encode an HTTP/2-prior-knowledge opening sequence for moby.buildkit.v1.Control/Session.
+ * Writes: client preface + empty SETTINGS frame + HEADERS frame on stream 1.
+ * Returns total bytes written, or -1 on error/overflow. */
+int ba_buildkit_encode_control_session_h2(const ba_session_meta_t *meta,
+                                          uint8_t *out, size_t cap) {
+    if (!meta || !meta->has_uuid || !out) return -1;
+
+    static const uint8_t k_preface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    const size_t preface_len = sizeof(k_preface) - 1;
+    /* Empty SETTINGS frame (9-byte header, type=0x4, flags=0x0, stream=0). */
+    static const uint8_t k_settings[9] = {0, 0, 0, 0x04, 0x00, 0, 0, 0, 0};
+
+    size_t pos = 0;
+    if (cap < preface_len + sizeof(k_settings) + 9) return -1;
+    memcpy(out + pos, k_preface, preface_len);
+    pos += preface_len;
+    memcpy(out + pos, k_settings, sizeof(k_settings));
+    pos += sizeof(k_settings);
+
+    size_t hdr_frame_off = pos;
+    pos += 9; /* Reserve 9-byte HTTP/2 frame header. */
+
+    if (hpack_write_literal(out, cap, &pos, ":method", "POST") != 0) return -1;
+    if (hpack_write_literal(out, cap, &pos, ":scheme", "http") != 0) return -1;
+    if (hpack_write_literal(out, cap, &pos, ":path", "/moby.buildkit.v1.Control/Session") != 0) return -1;
+    if (hpack_write_literal(out, cap, &pos, ":authority", "localhost") != 0) return -1;
+    if (hpack_write_literal(out, cap, &pos, "content-type", "application/grpc") != 0) return -1;
+    if (hpack_write_literal(out, cap, &pos, "te", "trailers") != 0) return -1;
+
+    for (size_t i = 0; i < meta->count; i++) {
+        if (hpack_write_literal(out, cap, &pos, meta->items[i].key, meta->items[i].val) != 0) {
+            return -1;
+        }
+    }
+
+    size_t payload_len = pos - (hdr_frame_off + 9);
+    if (payload_len > 0xFFFFFFu) return -1;
+    out[hdr_frame_off + 0] = (uint8_t)((payload_len >> 16) & 0xFFu);
+    out[hdr_frame_off + 1] = (uint8_t)((payload_len >> 8) & 0xFFu);
+    out[hdr_frame_off + 2] = (uint8_t)(payload_len & 0xFFu);
+    out[hdr_frame_off + 3] = 0x01; /* HEADERS */
+    out[hdr_frame_off + 4] = 0x04; /* END_HEADERS */
+    out[hdr_frame_off + 5] = 0x00;
+    out[hdr_frame_off + 6] = 0x00;
+    out[hdr_frame_off + 7] = 0x00;
+    out[hdr_frame_off + 8] = 0x01; /* stream ID 1 */
+
+    return (int)pos;
+}
+
+/* Translate Docker BuildKit exporter name to a standalone buildkitd exporter.
+ * Returns NULL for unsupported exporters. */
+const char *ba_buildkit_exporter_translate(const char *exporter) {
+    if (!exporter || !exporter[0]) return NULL;
+    if (strcmp(exporter, "moby") == 0) return "oci";
+    if (strcmp(exporter, "oci") == 0 ||
+        strcmp(exporter, "docker") == 0 ||
+        strcmp(exporter, "tar") == 0 ||
+        strcmp(exporter, "local") == 0) {
+        return exporter;
+    }
+    return NULL;
+}
+
+/* Guard atomic image store tag publication against partial or canceled exports. */
+int ba_buildkit_can_publish_export(int complete, int canceled, uint64_t byte_count) {
+    return (complete && !canceled && byte_count > 0) ? 1 : 0;
+}
 
 typedef struct {
     uint8_t buf[BA_RELAY_BUF_SIZE];
@@ -389,15 +564,45 @@ int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t
     s->client_fd = dup_client;
     s->guest_fd = guest_fd;
     s->idle_timeout_ms = configured_idle_timeout_ms();
-    const char *strip_head = getenv("BLOODAINER_BUILDKIT_STRIP_HEAD");
-    int should_strip = (strip_head && strip_head[0] == '1' && head &&
-                        ((head_len >= 10 && memcmp(head, "POST /grpc", 10) == 0) ||
-                         (head_len >= 13 && memcmp(head, "POST /session", 13) == 0)));
-    if (!should_strip && head && head_len > 0) {
-        (void)ring_push(&s->c2g, head, (size_t)head_len);
+    const char *session_bridge = getenv("BLOODAINER_BUILDKIT_SESSION_BRIDGE");
+    const int is_session_req = (head && head_len >= 13 && memcmp(head, "POST /session", 13) == 0);
+    if (session_bridge && session_bridge[0] == '1' && is_session_req) {
+        ba_session_meta_t meta;
+        if (ba_buildkit_parse_session_headers(head, (size_t)head_len, &meta) != 0) {
+            close(dup_client);
+            close(guest_fd);
+            free(s);
+            pthread_mutex_lock(&g_relay_mu);
+            if (g_active_relays > 0) g_active_relays--;
+            pthread_mutex_unlock(&g_relay_mu);
+            return -7;
+        }
+        uint8_t h2buf[4096];
+        int h2len = ba_buildkit_encode_control_session_h2(&meta, h2buf, sizeof(h2buf));
+        if (h2len <= 0) {
+            close(dup_client);
+            close(guest_fd);
+            free(s);
+            pthread_mutex_lock(&g_relay_mu);
+            if (g_active_relays > 0) g_active_relays--;
+            pthread_mutex_unlock(&g_relay_mu);
+            return -7;
+        }
+        (void)ring_push(&s->c2g, h2buf, (size_t)h2len);
+        /* Log only header count, never secret header values. */
+        fprintf(stderr, "BUILDKIT_RELAY start status=101 session_bridge=1 meta_count=%zu h2_len=%d\n",
+                meta.count, h2len);
+    } else {
+        const char *strip_head = getenv("BLOODAINER_BUILDKIT_STRIP_HEAD");
+        int should_strip = (strip_head && strip_head[0] == '1' && head &&
+                            ((head_len >= 10 && memcmp(head, "POST /grpc", 10) == 0) ||
+                             is_session_req));
+        if (!should_strip && head && head_len > 0) {
+            (void)ring_push(&s->c2g, head, (size_t)head_len);
+        }
+        fprintf(stderr, "BUILDKIT_RELAY start status=101 strip=%d head_len=%llu\n",
+                should_strip, (unsigned long long)head_len);
     }
-    fprintf(stderr, "BUILDKIT_RELAY start status=101 strip=%d head_len=%llu\n",
-            should_strip, (unsigned long long)head_len);
 
     pthread_attr_t attr;
     pthread_t tid;
