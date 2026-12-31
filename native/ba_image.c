@@ -742,18 +742,21 @@ int32_t ba_image_load_tar(const uint8_t *tar, uint64_t tar_len, const char *imag
         name_part[100] = '\0';
         memcpy(prefix_part, hdr + 345, 155);
         prefix_part[155] = '\0';
+        int name_len;
         if (prefix_part[0]) {
-            snprintf(full_name, sizeof(full_name), "%s/%s", prefix_part, name_part);
+            name_len = snprintf(full_name, sizeof(full_name), "%s/%s", prefix_part, name_part);
         } else {
-            snprintf(full_name, sizeof(full_name), "%s", name_part);
+            name_len = snprintf(full_name, sizeof(full_name), "%s", name_part);
         }
+        if (name_len <= 0 || (size_t)name_len >= sizeof(full_name)) return -EINVAL;
         if (!ba_is_safe_tar_name(full_name)) return -EINVAL;
 
         uint64_t fsize = 0;
         if (!ba_parse_octal(hdr + 124, 12, &fsize)) return -EINVAL;
+        if (fsize > BA_TAR_MAX_TOTAL) return -EINVAL;
         uint64_t data_pos = pos + 512;
         uint64_t padded = (fsize + 511) & ~511ull;
-        if (data_pos + padded > tar_len || fsize > BA_TAR_MAX_TOTAL) return -EINVAL;
+        if (data_pos + padded > tar_len) return -EINVAL;
 
         // Only collect regular files ('0' or '\0')
         if (type == '0' || type == '\0') {
