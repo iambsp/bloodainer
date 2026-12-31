@@ -332,6 +332,9 @@ static bool ba_guest_net_try_relay_tx(ba_guest_net *n, const uint8_t *frame, siz
 }
 
 static void ba_guest_net_tx(ba_guest_net *n, const uint8_t *frame, size_t size) {
+    if (getenv("BLOODAINER_NET_DEBUG") && size >= 14) {
+        fprintf(stderr, "[net-debug] tx eth=0x%04x len=%zu\n", ba_net_word(frame + 12), size);
+    }
     if (ba_guest_net_try_dns_reply(n, frame, size)) {
         return;
     }
