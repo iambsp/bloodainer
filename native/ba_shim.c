@@ -2461,6 +2461,8 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     };
     uint16_t disk_last[2] = {0};
     int64_t exits = 0;
+    int64_t canceled_exits = 0;
+    const char *break_reason = "loop_cap";
     uint64_t serial_len = 0;
     uint32_t uart_imsc = 0;
     struct ba_boot_watchdog watchdog = { .vcpu = vcpu };
@@ -2470,9 +2472,11 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     for (int i = 0; i < 2000000; i++) {
         if (atomic_load(&watchdog.expired)) {
             result = -13;
+            break_reason = "watchdog";
             break;
         }
         if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info) {
+            break_reason = "hv_vcpu_run_err";
             fprintf(stderr, "ba_hvf_boot_kernel: hv_vcpu_run failed at exit %lld\n", (long long)exits);
             break;
         }
@@ -2496,6 +2500,8 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
             (void)hv_gic_set_spi(50u, false);
         }
         if (exit_info->reason == HV_EXIT_REASON_CANCELED) {
+            canceled_exits++;
+            if (i > 0) i--;
             continue;
         }
         // With Apple's hardware GIC the virtual timer is routed directly to
@@ -2743,7 +2749,8 @@ cleanup:
         (void)pthread_join(bridge_thread, NULL);
     }
     if (vsock_bridge.enabled) {
-        fprintf(stderr, "BA_VSOCK_BRIDGE_CLOSE result=%lld\n", (long long)result);
+        fprintf(stderr, "BA_VSOCK_BRIDGE_CLOSE result=%lld reason=%s exits=%lld canceled=%lld\n",
+                (long long)result, break_reason, (long long)exits, (long long)canceled_exits);
         ba_vsock_bridge_dump_stats(&vsock_bridge);
         ba_vsock_bridge_close(&vsock_bridge);
         fflush(stderr);
