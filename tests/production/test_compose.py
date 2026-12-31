@@ -28,21 +28,23 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 
 def api_req(sock: Path, method: str, path: str, body=None):
     conn = UnixHTTPConnection(str(sock), timeout=5.0)
-    headers = {}
-    payload = None
-    if body is not None:
-        payload = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
-    conn.request(method, path, body=payload, headers=headers)
-    resp = conn.getresponse()
-    raw = resp.read()
-    conn.close()
-    text = raw.decode("utf-8", "replace")
     try:
-        parsed = json.loads(text) if text.strip() else None
-    except json.JSONDecodeError:
-        parsed = text
-    return resp.status, parsed
+        headers = {}
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        conn.request(method, path, body=payload, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        text = raw.decode("utf-8", "replace")
+        try:
+            parsed = json.loads(text) if text.strip() else None
+        except json.JSONDecodeError:
+            parsed = text
+        return resp.status, parsed
+    finally:
+        conn.close()
 
 
 def qf(obj) -> str:

@@ -11,7 +11,9 @@ import tarfile
 import tempfile
 import subprocess
 
-BIN = os.path.abspath("./bloodainer")
+BIN = os.path.abspath(
+    sys.argv[1] if len(sys.argv) > 1 else os.environ.get("BLOODAINER_BIN", "./bloodainer")
+)
 KERNEL = "/tmp/bloodainer-kernel/Image"
 INITRD = "/tmp/ba-workload-base.gz"
 BUSYBOX_APK = "/tmp/bloodainer-kernel/busybox-static.apk"

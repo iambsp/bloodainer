@@ -98,8 +98,8 @@ class Contract(unittest.TestCase):
         self.assertIn("application/vnd.docker.raw-stream", bridge_src)
 
         api_src = (REPO_ROOT / "docker_api.blood").read_text(encoding="utf-8")
-        self.assertIn("exec_stream_use_mux(is_libpod, false)", api_src)
-        self.assertIn("exec_stream_content_type(is_libpod, false)", api_src)
+        self.assertIn("exec_stream_use_mux(is_libpod, is_tty)", api_src)
+        self.assertIn("exec_stream_content_type(is_libpod, is_tty)", api_src)
         self.assertIn("HTTP/1.1 101 UPGRADED\\r\\nContent-Type: $content_type", api_src)
 
         header_src = (REPO_ROOT / "native/ba_stream_mode.h").read_text(encoding="utf-8")

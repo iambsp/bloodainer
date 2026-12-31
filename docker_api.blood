@@ -161,6 +161,7 @@ pub struct ExecRec {
     pub container_id: str
     pub stream_id: u32
     pub cmd: str
+    pub tty: bool
     pub running: bool
     pub exit_code: i32
     pub stdout: std.bytes.Bytes
@@ -2253,7 +2254,7 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
     }
     if (st.runtime_kernel.len() > 0) {
-        let exec_route = try_exec_http(mut st, method, path, body)
+        let exec_route = try_exec_http(mut st, fd, method, path, body)
         if (exec_route is .Some(response)) { return response }
         let route = try_one_shot_http(mut st, fd, method, path, raw_path, headers, body)
         if (route is .Some(response)) { return response }
@@ -3099,7 +3100,7 @@ priv fn build_docker_stream_frame(stream_type: u8, data: [u8]) -> Vec<u8> {
     out
 }
 
-priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) -> Option<str> needs { PortChildNative, std.mem.Arena } {
+priv fn try_exec_http(mut st: EngineState, fd: i32, method: str, path: str, body: str) -> Option<str> needs { BaNative, PortChildNative, std.mem.Arena } {
     // POST /containers/{id}/exec or /libpod/containers/{id}/exec
     if (method == "POST" && path.ends_with("/exec") &&
         (path.starts_with("/containers/") || path.starts_with("/libpod/containers/"))) {
@@ -3124,6 +3125,7 @@ priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) ->
         } else {
             "true"
         }
+        let is_tty = (cfg.bool_or("Tty", false) catch { _ => false }) || (cfg.bool_or("terminal", false) catch { _ => false })
         let exec_id = "exec-${st.next_seq}"
         let stream_id = (100 + st.next_seq).to_u32()
         st.next_seq = st.next_seq + 1
@@ -3132,6 +3134,7 @@ priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) ->
             container_id: cid,
             stream_id: stream_id,
             cmd: cmdline,
+            tty: is_tty,
             running: false,
             exit_code: 0,
             stdout: std.bytes.Bytes.new(),
@@ -3192,8 +3195,9 @@ priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) ->
         st.execs[ei].stderr = std.bytes.Bytes.from_vec(move err_vec)
 
         let is_libpod = path.starts_with("/libpod/")
-        let use_mux = exec_stream_use_mux(is_libpod, false)
-        let content_type = exec_stream_content_type(is_libpod, false)
+        let is_tty = st.execs[ei].tty
+        let use_mux = exec_stream_use_mux(is_libpod, is_tty)
+        let content_type = exec_stream_content_type(is_libpod, is_tty)
         let payload = Vec.new<u8>()
         if (use_mux) {
             if (out_len > 0) {
@@ -3212,8 +3216,11 @@ priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) ->
                 for b in err_buf.items.slice(0, err_len) { payload.push(b) }
             }
         }
-        let body_str = std.text.from_utf8_slice(payload.items.slice(0, payload.len())) catch { _ => "" }
-        return .Some("HTTP/1.1 101 UPGRADED\r\nContent-Type: $content_type\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body_str")
+        let header = std.bytes.of_str("HTTP/1.1 101 UPGRADED\r\nContent-Type: $content_type\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+        if (BaNative.runtime_send(fd, header.view_of()) == 0 && payload.len() > 0) {
+            let _ = BaNative.runtime_send(fd, payload.items.slice(0, payload.len()))
+        }
+        return .Some("")
     }
 
     // POST /libpod/exec/{id}/remove
