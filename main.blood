@@ -779,6 +779,10 @@ pub fn main() -> u8 {
                                 })
                             }
                         }
+                        if (args[5].len() == 0 && guest_port == 0 && host_port == 0) {
+                            return write_guest_result(run_verified_oci_capture(args[1], base.view_of(), image.layout,
+                                image.reference, image.digest, args[8..args.len()]))
+                        }
                         return write_guest_result(run_verified_oci_published_binds(args[1], base.view_of(), image.layout,
                             image.reference, image.digest, args[8..args.len()], args[5], guest_port.to_u16(), host_port.to_u16(),
                             binds.view_of()))

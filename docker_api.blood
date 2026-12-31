@@ -2887,7 +2887,10 @@ priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) ->
             for b in f { mux.push(b) }
         }
         let body_str = std.text.from_utf8_slice(mux.items.slice(0, mux.len())) catch { _ => "" }
-        return .Some(http_resp("200 OK", "application/vnd.docker.raw-stream", body_str))
+        if (path.starts_with("/libpod/")) {
+            return .Some(http_resp("200 OK", "application/vnd.docker.raw-stream", body_str))
+        }
+        return .Some("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body_str")
     }
 
     // GET /exec/{id}/json or /libpod/exec/{id}/json
