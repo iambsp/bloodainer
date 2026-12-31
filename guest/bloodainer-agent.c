@@ -68,10 +68,29 @@ typedef struct {
     int      attached_before_start;
     int      exited;
     int      exit_code;
+    int      eof_sent;
     char     cgroup[64];
 } ba_proc_t;
 
 static ba_proc_t g_procs[BA_MAX_PROCS];
+static int g_sigchld_pipe[2] = { -1, -1 };
+
+static void on_sigchld(int sig) {
+    (void)sig;
+    int saved = errno;
+    if (g_sigchld_pipe[1] >= 0) {
+        char c = 1;
+        ssize_t n = write(g_sigchld_pipe[1], &c, 1);
+        (void)n;
+    }
+    errno = saved;
+}
+
+static int set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0) return -1;
+    return fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
 
 static int write_text_file(const char *path, const char *val) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
@@ -193,6 +212,23 @@ static void close_proc_fds(ba_proc_t *p) {
     if (p->pty_fd >= 0)    { close(p->pty_fd);    p->pty_fd = -1; }
 }
 
+static void maybe_finish_proc(int conn_fd, ba_proc_t *p) {
+    if (!p->active || !p->exited) return;
+    if (p->stdout_fd >= 0 || p->stderr_fd >= 0) return;
+    if (!p->eof_sent) {
+        if (conn_fd >= 0) {
+            (void)send_frame(conn_fd, p->stream_id, BA_KIND_EOF, NULL, 0);
+        }
+        p->eof_sent = 1;
+    }
+    if (p->stdin_fd >= 0) { close(p->stdin_fd); p->stdin_fd = -1; }
+    if (p->pty_fd >= 0) { close(p->pty_fd); p->pty_fd = -1; }
+    if (p->cgroup[0] != '\0') {
+        cleanup_cgroup_v2(p->cgroup);
+        p->cgroup[0] = '\0';
+    }
+}
+
 static void reap_children(int conn_fd) {
     int status = 0;
     pid_t pid;
@@ -201,20 +237,88 @@ static void reap_children(int conn_fd) {
             if (g_procs[i].active && g_procs[i].pid == pid) {
                 g_procs[i].exited = 1;
                 g_procs[i].exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : (128 + WTERMSIG(status));
+                if (g_procs[i].stdin_fd >= 0) {
+                    close(g_procs[i].stdin_fd);
+                    g_procs[i].stdin_fd = -1;
+                }
                 char msg[96];
                 int n = snprintf(msg, sizeof(msg), "EVENT EXIT stream=%u code=%d\n",
                                  g_procs[i].stream_id, g_procs[i].exit_code);
                 if (conn_fd >= 0 && n > 0) {
                     (void)send_frame(conn_fd, 0, BA_KIND_CONTROL, msg, (uint32_t)n);
                 }
-                if (g_procs[i].cgroup[0] != '\0') {
-                    cleanup_cgroup_v2(g_procs[i].cgroup);
-                    g_procs[i].cgroup[0] = '\0';
-                }
-                close_proc_fds(&g_procs[i]);
+                maybe_finish_proc(conn_fd, &g_procs[i]);
             }
         }
     }
+}
+
+static int start_proc(uint32_t sid, uid_t uid, gid_t gid, const char *cmdline, char *resp, size_t resp_cap) {
+    ba_proc_t *p = find_proc(sid);
+    if (p && p->pid > 0 && !p->exited) {
+        snprintf(resp, resp_cap, "ERR stream_busy\n");
+        return -1;
+    }
+    if (!p) p = alloc_proc(sid);
+    if (!p) {
+        snprintf(resp, resp_cap, "ERR max_procs\n");
+        return -1;
+    }
+    close_proc_fds(p);
+    p->exited = 0;
+    p->exit_code = 0;
+    p->eof_sent = 0;
+    p->pid = -1;
+
+    int in_p[2] = { -1, -1 };
+    int out_p[2] = { -1, -1 };
+    int err_p[2] = { -1, -1 };
+    if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) {
+        if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); }
+        if (out_p[0] >= 0) { close(out_p[0]); close(out_p[1]); }
+        if (err_p[0] >= 0) { close(err_p[0]); close(err_p[1]); }
+        snprintf(resp, resp_cap, "ERR pipe_failed errno=%d\n", errno);
+        return -1;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_p[0]); close(in_p[1]);
+        close(out_p[0]); close(out_p[1]);
+        close(err_p[0]); close(err_p[1]);
+        snprintf(resp, resp_cap, "ERR fork_failed errno=%d\n", errno);
+        return -1;
+    }
+    if (pid == 0) {
+        close(in_p[1]);
+        close(out_p[0]);
+        close(err_p[0]);
+        (void)dup2(in_p[0], STDIN_FILENO);
+        (void)dup2(out_p[1], STDOUT_FILENO);
+        (void)dup2(err_p[1], STDERR_FILENO);
+        if (in_p[0] > 2) close(in_p[0]);
+        if (out_p[1] > 2) close(out_p[1]);
+        if (err_p[1] > 2) close(err_p[1]);
+
+        (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        if (gid > 0 && setgid(gid) != 0) _exit(126);
+        if (uid > 0 && setuid(uid) != 0) _exit(126);
+        execl("/bin/sh", "sh", "-c", cmdline, (char *)NULL);
+        _exit(127);
+    }
+
+    close(in_p[0]);
+    close(out_p[1]);
+    close(err_p[1]);
+    (void)set_nonblock(out_p[0]);
+    (void)set_nonblock(err_p[0]);
+    p->pid = pid;
+    p->stdin_fd = in_p[1];
+    p->stdout_fd = out_p[0];
+    p->stderr_fd = err_p[0];
+    snprintf(resp, resp_cap, "OK started stream=%u pid=%d uid=%u gid=%u\n",
+             sid, (int)pid, (unsigned)uid, (unsigned)gid);
+    return 0;
 }
 
 static int handle_control_cmd(int conn_fd, const char *cmd, char *resp, size_t resp_cap) {
@@ -241,6 +345,20 @@ static int handle_control_cmd(int conn_fd, const char *cmd, char *resp, size_t r
         }
         snprintf(resp, resp_cap, "ERR reclaim_failed\n");
         return -1;
+    }
+    if (strncmp(cmd, "START ", 6) == 0) {
+        unsigned int sid = 0, uid = 0, gid = 0;
+        int consumed = 0;
+        if (sscanf(cmd + 6, "%u %u %u %n", &sid, &uid, &gid, &consumed) < 3 || sid == 0 || consumed <= 0) {
+            snprintf(resp, resp_cap, "ERR bad_start_args\n");
+            return -1;
+        }
+        const char *cmdline = cmd + 6 + consumed;
+        if (cmdline[0] == '\0') {
+            snprintf(resp, resp_cap, "ERR empty_cmd\n");
+            return -1;
+        }
+        return start_proc((uint32_t)sid, (uid_t)uid, (gid_t)gid, cmdline, resp, resp_cap);
     }
     if (strncmp(cmd, "ATTACH ", 7) == 0) {
         uint32_t sid = (uint32_t)strtoul(cmd + 7, NULL, 10);
@@ -330,6 +448,16 @@ static int handle_control_cmd(int conn_fd, const char *cmd, char *resp, size_t r
 
 static int serve_vsock_loop(void) {
 #ifdef __linux__
+    if (pipe(g_sigchld_pipe) == 0) {
+        (void)set_nonblock(g_sigchld_pipe[0]);
+        (void)set_nonblock(g_sigchld_pipe[1]);
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_sigchld;
+        sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+        (void)sigaction(SIGCHLD, &sa, NULL);
+    }
+
     int listen_fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (listen_fd < 0) return -1;
 
@@ -351,35 +479,154 @@ static int serve_vsock_loop(void) {
             if (errno == EINTR) continue;
             break;
         }
-        uint8_t buf[BA_FRAME_MAX_PAY + 1];
+        (void)set_nonblock(conn_fd);
+
+        uint8_t rxbuf[BA_FRAME_MAX_PAY + BA_FRAME_HDR_LEN + 1];
+        size_t rxlen = 0;
+
         for (;;) {
-            reap_children(conn_fd);
-            ba_frame_hdr_t h;
-            ssize_t r = recv(conn_fd, &h, sizeof(h), MSG_WAITALL);
-            if (r <= 0) break;
-            if (h.magic != BA_FRAME_MAGIC || h.len > BA_FRAME_MAX_PAY) break;
-            if (h.len > 0) {
-                r = recv(conn_fd, buf, h.len, MSG_WAITALL);
-                if (r != (ssize_t)h.len) break;
+            struct pollfd pfds[2 + BA_MAX_PROCS * 2];
+            int proc_idx[2 + BA_MAX_PROCS * 2];
+            int fd_kind[2 + BA_MAX_PROCS * 2]; // -2=sigchld, -1=conn, 1=stdout, 2=stderr
+            nfds_t nfds = 0;
+
+            if (g_sigchld_pipe[0] >= 0) {
+                pfds[nfds].fd = g_sigchld_pipe[0];
+                pfds[nfds].events = POLLIN;
+                pfds[nfds].revents = 0;
+                proc_idx[nfds] = -1;
+                fd_kind[nfds] = -2;
+                nfds++;
             }
-            buf[h.len] = '\0';
-            if (h.kind == BA_KIND_CONTROL) {
-                char resp[1024];
-                int rc = handle_control_cmd(conn_fd, (const char *)buf, resp, sizeof(resp));
-                (void)send_frame(conn_fd, 0, BA_KIND_CONTROL, resp, (uint32_t)strlen(resp));
-                if (rc == 1) { poweroff = 1; break; }
-            } else if (h.kind == BA_KIND_STDIN && h.stream_id > 0) {
-                ba_proc_t *p = find_proc(h.stream_id);
-                if (p && p->stdin_fd >= 0 && h.len > 0) {
-                    (void)write_all(p->stdin_fd, buf, h.len);
+
+            pfds[nfds].fd = conn_fd;
+            pfds[nfds].events = POLLIN;
+            pfds[nfds].revents = 0;
+            proc_idx[nfds] = -1;
+            fd_kind[nfds] = -1;
+            nfds++;
+
+            for (int i = 0; i < BA_MAX_PROCS; i++) {
+                if (!g_procs[i].active) continue;
+                if (g_procs[i].stdout_fd >= 0) {
+                    pfds[nfds].fd = g_procs[i].stdout_fd;
+                    pfds[nfds].events = POLLIN;
+                    pfds[nfds].revents = 0;
+                    proc_idx[nfds] = i;
+                    fd_kind[nfds] = 1;
+                    nfds++;
                 }
-            } else if (h.kind == BA_KIND_EOF && h.stream_id > 0) {
-                ba_proc_t *p = find_proc(h.stream_id);
-                if (p && p->stdin_fd >= 0) {
-                    close(p->stdin_fd);
-                    p->stdin_fd = -1;
+                if (g_procs[i].stderr_fd >= 0) {
+                    pfds[nfds].fd = g_procs[i].stderr_fd;
+                    pfds[nfds].events = POLLIN;
+                    pfds[nfds].revents = 0;
+                    proc_idx[nfds] = i;
+                    fd_kind[nfds] = 2;
+                    nfds++;
                 }
             }
+
+            int prc = poll(pfds, nfds, -1);
+            if (prc < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+
+            int conn_closed = 0;
+            for (nfds_t k = 0; k < nfds; k++) {
+                short rev = pfds[k].revents;
+                if (rev == 0) continue;
+
+                if (fd_kind[k] == -2) {
+                    char drain[64];
+                    while (read(g_sigchld_pipe[0], drain, sizeof(drain)) > 0) {}
+                    reap_children(conn_fd);
+                } else if (fd_kind[k] == 1 || fd_kind[k] == 2) {
+                    int idx = proc_idx[k];
+                    ba_proc_t *p = &g_procs[idx];
+                    int fd = (fd_kind[k] == 1) ? p->stdout_fd : p->stderr_fd;
+                    uint8_t kind = (fd_kind[k] == 1) ? BA_KIND_STDOUT : BA_KIND_STDERR;
+                    if (fd < 0) continue;
+                    uint8_t outbuf[4096];
+                    for (;;) {
+                        ssize_t nr = read(fd, outbuf, sizeof(outbuf));
+                        if (nr > 0) {
+                            (void)send_frame(conn_fd, p->stream_id, kind, outbuf, (uint32_t)nr);
+                        } else if (nr == 0) {
+                            close(fd);
+                            if (fd_kind[k] == 1) p->stdout_fd = -1;
+                            else p->stderr_fd = -1;
+                            maybe_finish_proc(conn_fd, p);
+                            break;
+                        } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                            break;
+                        } else if (errno == EINTR) {
+                            continue;
+                        } else {
+                            close(fd);
+                            if (fd_kind[k] == 1) p->stdout_fd = -1;
+                            else p->stderr_fd = -1;
+                            maybe_finish_proc(conn_fd, p);
+                            break;
+                        }
+                    }
+                } else if (fd_kind[k] == -1) {
+                    if (rev & (POLLIN | POLLHUP | POLLERR)) {
+                        for (;;) {
+                            size_t space = (sizeof(rxbuf) - 1) - rxlen;
+                            if (space == 0) { conn_closed = 1; break; }
+                            ssize_t nr = read(conn_fd, rxbuf + rxlen, space);
+                            if (nr > 0) {
+                                rxlen += (size_t)nr;
+                            } else if (nr == 0) {
+                                conn_closed = 1;
+                                break;
+                            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                                break;
+                            } else if (errno == EINTR) {
+                                continue;
+                            } else {
+                                conn_closed = 1;
+                                break;
+                            }
+                        }
+                        while (rxlen >= BA_FRAME_HDR_LEN) {
+                            ba_frame_hdr_t h;
+                            memcpy(&h, rxbuf, sizeof(h));
+                            if (h.magic != BA_FRAME_MAGIC || h.len > BA_FRAME_MAX_PAY) {
+                                conn_closed = 1;
+                                break;
+                            }
+                            size_t total = BA_FRAME_HDR_LEN + h.len;
+                            if (rxlen < total) break;
+                            uint8_t payload[BA_FRAME_MAX_PAY + 1];
+                            if (h.len > 0) memcpy(payload, rxbuf + BA_FRAME_HDR_LEN, h.len);
+                            payload[h.len] = '\0';
+                            rxlen -= total;
+                            if (rxlen > 0) memmove(rxbuf, rxbuf + total, rxlen);
+
+                            if (h.kind == BA_KIND_CONTROL) {
+                                char resp[1024];
+                                int rc = handle_control_cmd(conn_fd, (const char *)payload, resp, sizeof(resp));
+                                (void)send_frame(conn_fd, 0, BA_KIND_CONTROL, resp, (uint32_t)strlen(resp));
+                                if (rc == 1) { poweroff = 1; conn_closed = 1; break; }
+                            } else if (h.kind == BA_KIND_STDIN && h.stream_id > 0) {
+                                ba_proc_t *p = find_proc(h.stream_id);
+                                if (p && p->stdin_fd >= 0 && h.len > 0) {
+                                    (void)write_all(p->stdin_fd, payload, h.len);
+                                }
+                            } else if (h.kind == BA_KIND_EOF && h.stream_id > 0) {
+                                ba_proc_t *p = find_proc(h.stream_id);
+                                if (p && p->stdin_fd >= 0) {
+                                    close(p->stdin_fd);
+                                    p->stdin_fd = -1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (conn_closed) break;
         }
         close(conn_fd);
     }
@@ -391,6 +638,8 @@ static int serve_vsock_loop(void) {
         }
     }
     close(listen_fd);
+    if (g_sigchld_pipe[0] >= 0) { close(g_sigchld_pipe[0]); g_sigchld_pipe[0] = -1; }
+    if (g_sigchld_pipe[1] >= 0) { close(g_sigchld_pipe[1]); g_sigchld_pipe[1] = -1; }
     return poweroff ? 0 : -1;
 #else
     return -1;

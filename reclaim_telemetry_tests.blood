@@ -1,0 +1,141 @@
+namespace bloodainer
+
+test "trusted telemetry rejects wrong instance, stale sample, replay, and unsafe device state" {
+    let inst: u64 = 0xba0123456789abcd
+    let now: u64 = 20000000000
+
+    let good = GuestTelemetrySample {
+        guest_instance_id: inst,
+        seq: 10,
+        sample_ns: now,
+        psi_some_bps: 50,
+        psi_full_bps: 0,
+        cgroup_oom_kills: 0,
+        quiesced_vcpus: true,
+        dma_idle: true,
+        page_poison: false,
+    }
+    assert(validate_guest_telemetry(now, inst, 9, good) == 0)
+
+    // Wrong or zero instance ID
+    assert(validate_guest_telemetry(now, 0, 9, good) == 1)
+    assert(validate_guest_telemetry(now, inst + 1, 9, good) == 1)
+
+    // Missing, future, or stale (>6 s) timestamp
+    let stale = GuestTelemetrySample {
+        guest_instance_id: inst,
+        seq: 10,
+        sample_ns: now - 6000000001,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        cgroup_oom_kills: 0,
+        quiesced_vcpus: true,
+        dma_idle: true,
+        page_poison: false,
+    }
+    assert(validate_guest_telemetry(now, inst, 9, stale) == 2)
+    let future = GuestTelemetrySample {
+        guest_instance_id: inst,
+        seq: 10,
+        sample_ns: now + 1,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        cgroup_oom_kills: 0,
+        quiesced_vcpus: true,
+        dma_idle: true,
+        page_poison: false,
+    }
+    assert(validate_guest_telemetry(now, inst, 9, future) == 2)
+
+    // Replayed sequence number
+    assert(validate_guest_telemetry(now, inst, 10, good) == 3)
+    assert(validate_guest_telemetry(now, inst, 11, good) == 3)
+
+    // Unquiesced vCPUs
+    let unquiesced = GuestTelemetrySample {
+        guest_instance_id: inst,
+        seq: 10,
+        sample_ns: now,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        cgroup_oom_kills: 0,
+        quiesced_vcpus: false,
+        dma_idle: true,
+        page_poison: false,
+    }
+    assert(validate_guest_telemetry(now, inst, 9, unquiesced) == 4)
+
+    // Pending device DMA
+    let dma_busy = GuestTelemetrySample {
+        guest_instance_id: inst,
+        seq: 10,
+        sample_ns: now,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        cgroup_oom_kills: 0,
+        quiesced_vcpus: true,
+        dma_idle: false,
+        page_poison: false,
+    }
+    assert(validate_guest_telemetry(now, inst, 9, dma_busy) == 5)
+
+    // Negotiated page poison
+    let poisoned = GuestTelemetrySample {
+        guest_instance_id: inst,
+        seq: 10,
+        sample_ns: now,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        cgroup_oom_kills: 0,
+        quiesced_vcpus: true,
+        dma_idle: true,
+        page_poison: true,
+    }
+    assert(validate_guest_telemetry(now, inst, 9, poisoned) == 6)
+}
+
+test "active-but-quiet workload stays awake and repeated idle/wake cycles reset state" {
+    let st = ControllerState.initial(.RemapZero)
+
+    // Active-but-quiet container with 0 PSI and 120s idle must NOT sleep VM
+    let quiet_active = Telemetry {
+        host_pressure: .Normal,
+        guest_total_mib: 2048,
+        guest_active_anon_mib: 64,
+        guest_inactive_file_mib: 32,
+        guest_slab_reclaim_mib: 16,
+        guest_balloon_mib: 0,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 120,
+        running_containers: 1,
+    }
+    let (s1, a1) = step_reclaim(st, quiet_active)
+    assert(a1.sleep_vm == false)
+
+    // Once container stops and idle >= 60s, VM sleeps and resets transient state
+    let idle_stop = Telemetry {
+        host_pressure: .Normal,
+        guest_total_mib: 2048,
+        guest_active_anon_mib: 0,
+        guest_inactive_file_mib: 32,
+        guest_slab_reclaim_mib: 16,
+        guest_balloon_mib: 64,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 60,
+        running_containers: 0,
+    }
+    let (s2, a2) = step_reclaim(s1, idle_stop)
+    assert(a2.sleep_vm == true)
+    assert(s2.warn_streak == 0)
+    assert(s2.backoff_ticks == 0)
+    assert(s2.total_balloon_mib == 0)
+    assert(s2.mode == .UnmapFree)
+
+    // Single-flight wake: container starts again
+    let (s3, a3) = step_reclaim(s2, quiet_active)
+    assert(a3.sleep_vm == false)
+    assert(s3.warn_streak == 0)
+    assert(s3.backoff_ticks == 0)
+}
