@@ -64,6 +64,26 @@ static uint64_t ba_telemetry_ingest_sample(uint64_t now, uint64_t expected_insta
     return ba_report_psi_allowance(now, sample_ns, some_bps, full_bps, retry_ns);
 }
 
+static uint64_t ba_telemetry_ingest_line(const char *line, uint64_t now, uint64_t sample_ns,
+                                         uint64_t expected_instance, uint64_t *last_seq,
+                                         uint32_t quiesced_vcpus, uint32_t dma_idle,
+                                         uint32_t page_poison, uint64_t *retry_ns,
+                                         uint32_t *out_reject_code) {
+    unsigned long long inst = 0, seq = 0;
+    unsigned int some_bps = 0, full_bps = 0;
+    char trailing;
+    if (!line || sscanf(line, "PSI_SAMPLE inst=%llu seq=%llu some_bps=%5u full_bps=%5u %c",
+                        &inst, &seq, &some_bps, &full_bps, &trailing) != 4 ||
+        some_bps > 10000 || full_bps > some_bps) {
+        if (out_reject_code) *out_reject_code = 2u;
+        return 0;
+    }
+    return ba_telemetry_ingest_sample(now, expected_instance, last_seq, (uint64_t)inst,
+                                      (uint64_t)seq, sample_ns, some_bps, full_bps,
+                                      quiesced_vcpus, dma_idle, page_poison,
+                                      retry_ns, out_reject_code);
+}
+
 static uint64_t now_ns(void);
 
 int32_t ba_pressure_init(void);
