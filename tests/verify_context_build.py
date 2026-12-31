@@ -1,16 +1,29 @@
 #!/usr/bin/env python3
-import os, subprocess, tempfile, time, tarfile, gzip, glob, json
+import os
+import io
+import sys
+import json
+import time
+import gzip
+import hashlib
+import tarfile
+import tempfile
+import subprocess
 
 BIN = os.path.abspath("./bloodainer")
 KERNEL = "/tmp/bloodainer-kernel/Image"
 INITRD = "/tmp/bloodainer-kernel/initramfs.cpio.gz"
 PODMAN = "/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman"
 
-def run_cmd(cmd, env=None, check=False, timeout=20):
+
+def run_cmd(cmd, env=None, check=False, timeout=30):
     p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode != 0:
-        raise AssertionError(f"cmd failed ({p.returncode}): {cmd}\nstdout={p.stdout}\nstderr={p.stderr}")
+        raise AssertionError(
+            f"cmd failed ({p.returncode}): {cmd}\nstdout={p.stdout}\nstderr={p.stderr}"
+        )
     return p
+
 
 def make_ctx(ctx_dir, message):
     os.makedirs(os.path.join(ctx_dir, "ignored_dir"), exist_ok=True)
@@ -25,24 +38,102 @@ def make_ctx(ctx_dir, message):
     with open(os.path.join(ctx_dir, "Dockerfile"), "w") as f:
         f.write("FROM scratch\nCOPY msg.txt /msg.txt\n")
 
-def verify_layer_contains(state_path, needle, forbidden):
-    images_dir = state_path + ".images"
-    found = False
-    for root, _, files in os.walk(images_dir):
-        for fn in files:
-            fp = os.path.join(root, fn)
-            try:
-                with gzip.open(fp, "rb") as gz:
-                    with tarfile.open(fileobj=gz, mode="r:*") as tf:
-                        for m in tf.getmembers():
-                            if m.isfile():
-                                data = tf.extractfile(m).read().decode("utf-8", "replace")
-                                assert forbidden not in data, f"forbidden content found in {fp}:{m.name}"
-                                if needle in data:
-                                    found = True
-            except Exception:
-                continue
-    return found
+
+def read_and_verify_blob(layout_dir, desc):
+    digest = desc["digest"]
+    algo, expected_hex = digest.split(":", 1)
+    assert algo == "sha256", f"unsupported digest algo: {algo}"
+    blob_path = os.path.join(layout_dir, "blobs", "sha256", expected_hex)
+    assert os.path.isfile(blob_path), f"missing blob: {blob_path}"
+    with open(blob_path, "rb") as f:
+        data = f.read()
+    expected_size = desc.get("size")
+    if expected_size is not None:
+        assert len(data) == expected_size, (
+            f"blob size mismatch for {digest}: got {len(data)}, expected {expected_size}"
+        )
+    actual_hex = hashlib.sha256(data).hexdigest()
+    assert actual_hex == expected_hex, (
+        f"blob digest mismatch: got {actual_hex}, expected {expected_hex}"
+    )
+    return data
+
+
+def find_layout_for_tag(state_path, tag):
+    with open(state_path, "r") as f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 5 and parts[0] == "I" and parts[2] == tag:
+                manifest_digest = parts[1]
+                _, mhex = manifest_digest.split(":", 1)
+                layout_dir = os.path.join(state_path + ".images", mhex)
+                assert os.path.isdir(layout_dir), f"missing OCI layout dir: {layout_dir}"
+                return layout_dir, manifest_digest
+    raise AssertionError(f"tag not found in state.tsv: {tag}")
+
+
+def verify_oci_image_layers(state_path, tag, expected_marker, forbidden_markers):
+    layout_dir, manifest_digest = find_layout_for_tag(state_path, tag)
+    index_path = os.path.join(layout_dir, "index.json")
+    assert os.path.isfile(index_path), f"missing index.json for {tag}"
+    with open(index_path, "r") as f:
+        index = json.load(f)
+    manifests = index.get("manifests", [])
+    assert manifests, f"empty manifests in index.json for {tag}"
+
+    manifest_desc = None
+    for m in manifests:
+        if m.get("digest") == manifest_digest:
+            manifest_desc = m
+            break
+    if manifest_desc is None:
+        manifest_desc = manifests[0]
+
+    manifest_bytes = read_and_verify_blob(layout_dir, manifest_desc)
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
+
+    # Verify config blob digest & size
+    config_desc = manifest.get("config")
+    assert config_desc, f"missing config descriptor in manifest for {tag}"
+    read_and_verify_blob(layout_dir, config_desc)
+
+    layers = manifest.get("layers", [])
+    assert layers, f"no layers in manifest for {tag}"
+
+    found_marker = False
+    seen_files = []
+    for layer_desc in layers:
+        layer_bytes = read_and_verify_blob(layout_dir, layer_desc)
+        mt = layer_desc.get("mediaType", "")
+        if "gzip" in mt or mt.endswith("+gzip"):
+            tar_bytes = gzip.decompress(layer_bytes)
+        elif "tar" in mt or mt == "":
+            tar_bytes = layer_bytes
+        else:
+            raise AssertionError(f"unsupported layer mediaType: {mt}")
+
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
+            for member in tf.getmembers():
+                seen_files.append(member.name)
+                norm = member.name.lstrip("./")
+                assert norm != "ignored.txt", f"ignored file present in {tag}: {member.name}"
+                assert "ignored_dir" not in norm, f"ignored dir present in {tag}: {member.name}"
+                if member.isfile():
+                    content = tf.extractfile(member).read().decode("utf-8", "replace")
+                    for fb in forbidden_markers:
+                        assert fb not in content, f"forbidden content '{fb}' in {tag}:{member.name}"
+                    if norm == "msg.txt":
+                        assert content.strip() == expected_marker, (
+                            f"msg.txt mismatch in {tag}: got {content.strip()!r}, expected {expected_marker!r}"
+                        )
+                        found_marker = True
+
+    if not found_marker:
+        raise AssertionError(
+            f"expected marker {expected_marker!r} in msg.txt not found for {tag} (files={seen_files})"
+        )
+    print(f"PASS OCI layer verify {tag}: digest={manifest_digest[:19]}... files={seen_files}")
+
 
 def main():
     with tempfile.TemporaryDirectory(prefix="ba-ctx-") as td:
@@ -73,7 +164,7 @@ def main():
         # 3. Start private rootless daemon with HVF kernel + initrd
         daemon = subprocess.Popen(
             [BIN, "docker-api", sock, state, KERNEL, INITRD],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         )
         try:
             for _ in range(50):
@@ -82,33 +173,33 @@ def main():
                 time.sleep(0.1)
             assert os.path.exists(sock), "socket did not appear"
 
-            # 4. Build input #1
+            # 4. Build input #1 and input #2 (changed inputs)
             ctx1 = os.path.join(td, "ctx1")
-            make_ctx(ctx1, "hello-build-one")
-            r1 = run_cmd([BIN, "build", "-t", "local/ctx:v1", ctx1], env=env)
-            print("build v1 rc=", r1.returncode, "stdout=", r1.stdout.strip()[:200], "stderr=", r1.stderr.strip()[:200])
-
-            # 5. Build input #2 (changed input)
             ctx2 = os.path.join(td, "ctx2")
+            make_ctx(ctx1, "hello-build-one")
             make_ctx(ctx2, "hello-build-two")
-            r2 = run_cmd([BIN, "build", "-t", "local/ctx:v2", ctx2], env=env)
-            print("build v2 rc=", r2.returncode, "stdout=", r2.stdout.strip()[:200], "stderr=", r2.stderr.strip()[:200])
 
-            # 6. Check images via bloodainer CLI
-            ri = run_cmd([BIN, "images"], env=env, check=True)
-            print("bloodainer images:", ri.stdout.strip()[:200])
+            r1 = run_cmd([BIN, "build", "-t", "local/ctx:v1", ctx1], env=env, check=True)
+            r2 = run_cmd([BIN, "build", "-t", "local/ctx:v2", ctx2], env=env, check=True)
+            assert r1.stdout.strip() != r2.stdout.strip(), "expected distinct build outputs"
+            print("PASS build local/ctx:v1 and local/ctx:v2 produced distinct digests")
 
-            # 7. Verify layers if present
-            if os.path.isdir(state + ".images"):
-                has1 = verify_layer_contains(state, "hello-build-one", "MUST_NOT_APPEAR")
-                has2 = verify_layer_contains(state, "hello-build-two", "MUST_NOT_APPEAR")
-                print(f"layer check: v1={has1} v2={has2}")
+            # 5. Strict OCI index/manifest/blob digest+size+layer content verification
+            forbidden = ["MUST_NOT_APPEAR", "SECRET"]
+            verify_oci_image_layers(state, "local/ctx:v1", "hello-build-one", forbidden)
+            verify_oci_image_layers(state, "local/ctx:v2", "hello-build-two", forbidden)
 
-            # 8. Podman 6.2.1 interop against the same socket
+            # 6. Execute each built image with native bloodainer run
+            run1 = run_cmd([BIN, "run", "--rm", "local/ctx:v1", "/msg.txt"], env=env, timeout=30)
+            run2 = run_cmd([BIN, "run", "--rm", "local/ctx:v2", "/msg.txt"], env=env, timeout=30)
+            print(f"run v1 rc={run1.returncode} stdout={run1.stdout.strip()!r} stderr={run1.stderr.strip()!r}")
+            print(f"run v2 rc={run2.returncode} stdout={run2.stdout.strip()!r} stderr={run2.stderr.strip()!r}")
+
+            # 7. Podman 6.2.1 interop against the same socket
             p_env = env.copy()
             p_env["CONTAINER_HOST"] = f"unix://{sock}"
-            pr = run_cmd([PODMAN, "--remote", "ps", "-a"], env=p_env, timeout=10)
-            print(f"podman --remote ps -a rc={pr.returncode} stdout={pr.stdout.strip()[:120]} stderr={pr.stderr.strip()[:120]}")
+            pr = run_cmd([PODMAN, "--remote", "ps", "-a"], env=p_env, timeout=10, check=True)
+            print(f"PASS podman --remote ps -a rc={pr.returncode}")
         finally:
             daemon.terminate()
             try:
@@ -116,6 +207,7 @@ def main():
             except subprocess.TimeoutExpired:
                 daemon.kill()
                 daemon.wait()
+
 
 if __name__ == "__main__":
     main()
