@@ -139,6 +139,13 @@ pub fn resolve_stored_image(st: EngineState, target: str) -> Option<StoredImage>
     .Some(StoredImage { layout: "${st.image_root}/${selected[7..71]}", reference: "image", digest: selected })
 }
 
+pub struct NetworkEndpointRec {
+    pub network_id: str
+    pub container_id: str
+    pub alias: str
+    pub ipv4: str
+}
+
 pub struct EventRec {
     pub kind: str
     pub action: str
@@ -157,6 +164,7 @@ pub struct EngineState {
     pub runs: Vec<OneShotRun>
     pub containers: Vec<ContainerRec>
     pub networks: Vec<NetworkRec>
+    pub endpoints: Vec<NetworkEndpointRec>
     pub volumes: Vec<VolumeRec>
     pub volume_mounts: Vec<VolumeMountRec>
     pub images: Vec<ImageRec>
@@ -186,6 +194,7 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         runs: Vec.new<OneShotRun>(),
         containers: Vec.new<ContainerRec>(),
         networks: nets,
+        endpoints: Vec.new<NetworkEndpointRec>(),
         volumes: Vec.new<VolumeRec>(),
         volume_mounts: Vec.new<VolumeMountRec>(),
         images: Vec.new<ImageRec>(),
@@ -200,6 +209,90 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         reclaim_state: ControllerState.initial(.UnmapFree),
         owner_uid: owner_uid,
     }
+}
+
+priv fn allocate_network_ipv4(st: EngineState, network_id: str) -> str {
+    let net_idx: u64 = 1
+    for i in 0..st.networks.len() {
+        if (st.networks[i].id == network_id || st.networks[i].name == network_id) {
+            net_idx = (i % 250) + 1
+            break
+        }
+    }
+    let host: u64 = 2
+    while (host < 254) {
+        let candidate = "10.89.$net_idx.$host"
+        let used = false
+        for ep in st.endpoints {
+            if (ep.network_id == network_id && ep.ipv4 == candidate) {
+                used = true
+                break
+            }
+        }
+        if (!used) {
+            return candidate
+        }
+        host += 1
+    }
+    "10.89.$net_idx.254"
+}
+
+pub fn register_network_endpoint(mut st: EngineState, network_id: str, container_id: str, alias: str) -> str {
+    for ep in st.endpoints {
+        if (ep.network_id == network_id && ep.container_id == container_id) {
+            let ip = ep.ipv4.clone()
+            let exists = false
+            for e2 in st.endpoints {
+                if (e2.network_id == network_id && e2.container_id == container_id && e2.alias == alias) {
+                    exists = true
+                    break
+                }
+            }
+            if (!exists) {
+                st.endpoints.push(NetworkEndpointRec {
+                    network_id: network_id.clone(),
+                    container_id: container_id.clone(),
+                    alias: alias.clone(),
+                    ipv4: ip.clone(),
+                })
+            }
+            return ip
+        }
+    }
+    let ip = allocate_network_ipv4(st, network_id)
+    st.endpoints.push(NetworkEndpointRec {
+        network_id: network_id.clone(),
+        container_id: container_id.clone(),
+        alias: alias.clone(),
+        ipv4: ip.clone(),
+    })
+    ip
+}
+
+pub fn remove_container_endpoints(mut st: EngineState, container_id: str) {
+    let kept = Vec.new<NetworkEndpointRec>()
+    for ep in st.endpoints {
+        if (ep.container_id != container_id) {
+            kept.push(NetworkEndpointRec {
+                network_id: ep.network_id.clone(),
+                container_id: ep.container_id.clone(),
+                alias: ep.alias.clone(),
+                ipv4: ep.ipv4.clone(),
+            })
+        }
+    }
+    st.endpoints = kept
+}
+
+/// Resolves a DNS alias strictly within the given network identity.
+/// Returns None if the alias does not exist on that network (preventing cross-project leaks).
+pub fn resolve_network_dns(st: EngineState, network_id: str, alias: str) -> Option<str> {
+    for ep in st.endpoints {
+        if (ep.network_id == network_id && ep.alias == alias) {
+            return .Some(ep.ipv4.clone())
+        }
+    }
+    .None
 }
 
 priv fn push_event(mut st: EngineState, kind: str, action: str, actor_id: str, actor_name: str) {
@@ -2170,6 +2263,7 @@ priv fn finish_published_run(mut st: EngineState, i: u64, exit_code: i32) needs 
     st.runs[i].published_port = 0
     st.runs[i].status = exit_code
     let id = st.runs[i].id.clone()
+    remove_container_endpoints(mut st, id.clone())
     if (find_container_idx(st, id) is .Some(cidx)) {
         st.containers[cidx].state = "exited"
     }
