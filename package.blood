@@ -43,6 +43,7 @@ Package {
             "ba_storage_stage",
             "ba_storage_stage_layer",
             "ba_storage_read",
+            "ba_net_relay_run",
             "ba_port_child_self_exe",
             "ba_port_child_getenv_adapter",
             "ba_port_child_setenv_binds",
@@ -77,7 +78,7 @@ Package {
             "ba_set_pcore_qos",
         ]
         macos: Link {
-            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_image_pull.c", "native/ba_build_api.c", "native/ba_port_child.c"]
+            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_image_pull.c", "native/ba_build_api.c", "native/ba_port_child.c", "native/ba_net_relay.c"]
             c_flags: ["-O3", "-Wall", "-Wextra"]
             libs: ["z"]
             frameworks: ["Hypervisor"]

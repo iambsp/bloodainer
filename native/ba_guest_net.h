@@ -27,6 +27,8 @@ typedef struct {
     ba_dns_entry dns[BA_NET_DNS_MAX];
     uint32_t dns_count;
     bool dns_loaded;
+    int relay_fd;
+    bool relay_tried;
 } ba_guest_net;
 
 static uint32_t ba_guest_net_read(const ba_guest_net *n, uint64_t off) {
@@ -226,8 +228,48 @@ static bool ba_guest_net_try_dns_reply(ba_guest_net *n, const uint8_t *frame, si
     return true;
 }
 
+static void ba_guest_net_connect_relay(ba_guest_net *n) {
+    if (n->relay_tried) return;
+    n->relay_tried = true;
+    n->relay_fd = -1;
+    const char *path = getenv("BLOODAINER_NET_SOCK");
+    if (!path || path[0] == '\0' || strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) return;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return;
+    }
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    n->relay_fd = fd;
+}
+
+static bool ba_guest_net_try_relay_tx(ba_guest_net *n, const uint8_t *frame, size_t size) {
+    if (size < 34 || size > BA_NET_FRAME) return false;
+    bool is_10_89 = (ba_net_word(frame + 12) == 0x0800 && frame[14] == 0x45 &&
+                     frame[30] == 10 && frame[31] == 89);
+    if (!is_10_89) return false;
+    ba_guest_net_connect_relay(n);
+    if (n->relay_fd < 0) return false;
+    uint8_t pkt[2 + BA_NET_FRAME];
+    pkt[0] = (uint8_t)(size >> 8);
+    pkt[1] = (uint8_t)(size & 0xff);
+    memcpy(pkt + 2, frame, size);
+    ssize_t sent = send(n->relay_fd, pkt, size + 2, MSG_NOSIGNAL);
+    return sent == (ssize_t)(size + 2);
+}
+
 static void ba_guest_net_tx(ba_guest_net *n, const uint8_t *frame, size_t size) {
     if (ba_guest_net_try_dns_reply(n, frame, size)) {
+        return;
+    }
+    if (ba_guest_net_try_relay_tx(n, frame, size)) {
         return;
     }
     switch (ba_guest_net_classify(frame, size, n->host_port, n->tcp_port, n->published_port)) {
@@ -262,6 +304,23 @@ static void ba_guest_net_tx(ba_guest_net *n, const uint8_t *frame, size_t size) 
 
 static void ba_guest_net_receive(ba_guest_net *n) {
     if (n->pending_len) return;
+    if (n->relay_fd >= 0) {
+        uint8_t hdr[2];
+        ssize_t hr = recv(n->relay_fd, hdr, 2, MSG_PEEK);
+        if (hr == 2) {
+            uint16_t flen = ba_net_word(hdr);
+            if (flen > 0 && flen <= sizeof(n->pending)) {
+                ssize_t tr = recv(n->relay_fd, hdr, 2, 0);
+                if (tr == 2) {
+                    ssize_t br = recv(n->relay_fd, n->pending, flen, MSG_WAITALL);
+                    if (br == (ssize_t)flen) {
+                        n->pending_len = flen;
+                        return;
+                    }
+                }
+            }
+        }
+    }
     if (n->backend_fd >= 0) {
         ssize_t nbytes = recv(n->backend_fd, n->pending, sizeof(n->pending), 0);
         if (nbytes > 0) {
