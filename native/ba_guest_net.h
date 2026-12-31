@@ -181,7 +181,7 @@ static bool ba_guest_net_try_dns_reply(ba_guest_net *n, const uint8_t *frame, si
     uint16_t qtype = ba_net_word(dns + qpos);
     uint16_t qclass = ba_net_word(dns + qpos + 2);
     size_t question_end = qpos + 4;
-    if (qtype != 1 || qclass != 1) return false; // A / IN
+    if ((qtype != 1 && qtype != 28) || qclass != 1) return false; // A or AAAA / IN
     const uint8_t *matched_ip = NULL;
     for (uint32_t i = 0; i < n->dns_count; i++) {
         if (strcmp(n->dns[i].alias, qname) == 0) {
@@ -190,10 +190,11 @@ static bool ba_guest_net_try_dns_reply(ba_guest_net *n, const uint8_t *frame, si
         }
     }
     if (getenv("BLOODAINER_NET_DEBUG")) {
-        fprintf(stderr, "[net-debug] dns query=%s matched=%d count=%u\n", qname, matched_ip != NULL, n->dns_count);
+        fprintf(stderr, "[net-debug] dns query=%s qtype=%u matched=%d count=%u\n", qname, qtype, matched_ip != NULL, n->dns_count);
     }
     if (!matched_ip) return false;
-    size_t resp_dns_len = question_end + 16;
+    bool is_a = (qtype == 1);
+    size_t resp_dns_len = question_end + (is_a ? 16 : 0);
     size_t total_len = 42 + resp_dns_len;
     if (total_len > sizeof(n->pending)) return false;
     uint8_t *out = n->pending;
@@ -219,16 +220,18 @@ static bool ba_guest_net_try_dns_reply(ba_guest_net *n, const uint8_t *frame, si
     rdns[2] = (uint8_t)(0x84 | (dns[2] & 0x01)); // QR=1, AA=1, copy RD
     rdns[3] = 0x80; // RA=1, RCODE=0
     ba_net_word_set(rdns + 4, 1); // QDCOUNT=1
-    ba_net_word_set(rdns + 6, 1); // ANCOUNT=1
+    ba_net_word_set(rdns + 6, is_a ? 1 : 0); // ANCOUNT=1 for A, 0 for AAAA (NODATA)
     ba_net_word_set(rdns + 8, 0);
     ba_net_word_set(rdns + 10, 0);
-    uint8_t *ans = rdns + question_end;
-    ans[0] = 0xc0; ans[1] = 0x0c; // pointer to QNAME
-    ba_net_word_set(ans + 2, 1);  // TYPE A
-    ba_net_word_set(ans + 4, 1);  // CLASS IN
-    ans[6] = 0; ans[7] = 0; ans[8] = 0; ans[9] = 60; // TTL 60s
-    ba_net_word_set(ans + 10, 4); // RDLENGTH 4
-    memcpy(ans + 12, matched_ip, 4);
+    if (is_a) {
+        uint8_t *ans = rdns + question_end;
+        ans[0] = 0xc0; ans[1] = 0x0c; // pointer to QNAME
+        ba_net_word_set(ans + 2, 1);  // TYPE A
+        ba_net_word_set(ans + 4, 1);  // CLASS IN
+        ans[6] = 0; ans[7] = 0; ans[8] = 0; ans[9] = 60; // TTL 60s
+        ba_net_word_set(ans + 10, 4); // RDLENGTH 4
+        memcpy(ans + 12, matched_ip, 4);
+    }
     n->pending_len = total_len;
     return true;
 }
@@ -367,6 +370,7 @@ static void ba_guest_net_tx(ba_guest_net *n, const uint8_t *frame, size_t size) 
 
 static void ba_guest_net_receive(ba_guest_net *n) {
     if (n->pending_len) return;
+    if (!n->relay_tried) ba_guest_net_connect_relay(n);
     if (n->relay_fd >= 0) {
         uint8_t hdr[2];
         ssize_t hr = recv(n->relay_fd, hdr, 2, MSG_PEEK);
