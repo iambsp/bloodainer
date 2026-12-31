@@ -401,6 +401,12 @@ static void ba_guest_net_receive(ba_guest_net *n) {
                             memcpy(n->pending + 6, gw_mac, 6);
                             memcpy(n->pending + 30, guest_ip, 4);
                             ba_net_recompute_l3_l4_cksum(n->pending, flen);
+                            if (getenv("BLOODAINER_NET_DEBUG")) {
+                                fprintf(stderr, "[net-debug] rx rewritten dst=%u.%u.%u.%u sport=%u dport=%u flags=0x%02x cksum=0x%04x ipck=0x%04x\n",
+                                        n->pending[30], n->pending[31], n->pending[32], n->pending[33],
+                                        ba_net_word(n->pending + 34), ba_net_word(n->pending + 36),
+                                        n->pending[47], ba_net_word(n->pending + 50), ba_net_word(n->pending + 24));
+                            }
                         }
                         n->pending_len = flen;
                         return;
