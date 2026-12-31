@@ -201,15 +201,16 @@ def main():
     command: ["sh", "-c", "while true; do /bin/busybox nc backend 9090 | /bin/busybox nc -l -p 8080; done"]
 """
         )
+        results = {}
         for cmd in [
             ["compose", "-p", "bacompose", "-f", str(compose_file), "up", "-d"],
             ["compose", "-p", "bacompose", "-f", str(compose_file), "ps"],
             ["compose", "-p", "bacompose", "-f", str(compose_file), "logs"],
-            ["compose", "-p", "bacompose", "-f", str(compose_file), "down"],
         ]:
             print(f"\n=== docker {' '.join(cmd)} ===")
             logs.clear()
             r = subprocess.run(["docker", "-H", proxy_url, *cmd], env={**env, "DOCKER_HOST": proxy_url}, capture_output=True, text=True, timeout=30)
+            results[cmd[5]] = r
             print(f"rc={r.returncode}")
             if r.stdout.strip():
                 print("STDOUT:", r.stdout.strip()[:800])
@@ -218,6 +219,54 @@ def main():
             print("HTTP REQUESTS:")
             for req, resp in logs:
                 print(f"  {req}  ->  {resp}")
+            assert r.returncode == 0, f"{cmd} failed with rc={r.returncode}: {r.stderr}"
+
+        # Strict assertions:
+        ps_out = results["ps"].stdout
+        assert "bacompose-backend-1" in ps_out and "bacompose-frontend-1" in ps_out, (
+            f"expected both services in compose ps, got:\n{ps_out}"
+        )
+        # Backend must NOT publish a host port
+        be_port = subprocess.run(
+            ["docker", "-H", url, "port", "bacompose-backend-1"],
+            env=env, capture_output=True, text=True, timeout=5,
+        )
+        assert be_port.stdout.strip() == "", f"backend must not publish a host port, got: {be_port.stdout!r}"
+        # Frontend must publish a loopback port and serve backend's fresh nonce over service DNS
+        fe_port = subprocess.run(
+            ["docker", "-H", url, "port", "bacompose-frontend-1", "8080/tcp"],
+            env=env, capture_output=True, text=True, timeout=5,
+        )
+        m = re.fullmatch(r"127\.0\.0\.1:(\d+)\s*", fe_port.stdout)
+        assert m, f"frontend 8080/tcp was not published on 127.0.0.1: {fe_port.stdout!r}"
+        published = int(m.group(1))
+        deadline = time.monotonic() + 10
+        got_nonce = b""
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection(("127.0.0.1", published), timeout=1) as c:
+                    got_nonce = c.recv(4096)
+                    if got_nonce:
+                        break
+            except OSError:
+                time.sleep(0.1)
+        assert got_nonce.strip() == nonce.encode(), (
+            f"expected nonce {nonce!r} via frontend->backend DNS on 127.0.0.1:{published}, got {got_nonce!r}"
+        )
+
+        # Down + post-down cleanup check
+        r_down = subprocess.run(
+            ["docker", "-H", proxy_url, "compose", "-p", "bacompose", "-f", str(compose_file), "down"],
+            env={**env, "DOCKER_HOST": proxy_url}, capture_output=True, text=True, timeout=30,
+        )
+        assert r_down.returncode == 0, f"down failed: {r_down.stderr}"
+        ps_after = subprocess.run(
+            ["docker", "-H", url, "ps", "-a", "--format", "{{.Names}}"],
+            env=env, capture_output=True, text=True, timeout=5,
+        )
+        assert "bacompose-backend-1" not in ps_after.stdout and "bacompose-frontend-1" not in ps_after.stdout, (
+            f"surviving containers after down: {ps_after.stdout!r}"
+        )
 
         stop.set()
         pt.join(timeout=2)
