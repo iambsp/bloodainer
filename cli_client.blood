@@ -1,5 +1,9 @@
 namespace bloodainer
 
+extern service BuildContextNative {
+    fn pack_build_context_file(root: std.ffi.CStr, out_path: std.ffi.CStr) -> i32 = "ba_pack_build_context_file"
+}
+
 pub struct CliHttpResp {
     pub status: u32,
     pub content_type: str,
@@ -718,7 +722,7 @@ pub fn cli_run(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sys.
     exit_code
 }
 
-pub fn cli_build(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+pub fn cli_build(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Fs, std.sys.Env, BaNative, BuildContextNative } {
     let tag = ""
     let dockerfile = ""
     let context = ""
@@ -749,8 +753,41 @@ pub fn cli_build(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sy
         query = "${query}dockerfile=${url_encode_minimal(dockerfile)}"
     }
     let path = if (query.len() > 0) { "/build?$query" } else { "/build" }
-    let empty = Vec.new<u8>()
-    let resp = match (cli_http_request(sock_path, "POST", path, "application/x-tar", empty.view_of())) {
+    let tmp_dir = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let tar_path = "$tmp_dir/bloodainer-ctx-${BaNative.geteuid()}.tar"
+    let rc_pack: i32 = provide { std.mem.Arena } {
+        let c_ctx = std.ffi.CStr.from_str(context) catch { _ => return 2 }
+        let c_tar = std.ffi.CStr.from_str(tar_path) catch { _ => return 2 }
+        BuildContextNative.pack_build_context_file(c_ctx, c_tar)
+    }
+    if (rc_pack != 0) {
+        let msg = if (rc_pack == -1) { "invalid or unreadable build context directory" }
+            else if (rc_pack == -2) { "cannot create temporary context archive" }
+            else if (rc_pack == -3) { "symlinks are not allowed in build context (links are never followed)" }
+            else if (rc_pack == -4) { "unsupported file type in build context (only regular files and directories allowed)" }
+            else if (rc_pack == -5) { "unsafe or overlong relative path in build context (max 99 bytes)" }
+            else if (rc_pack == -6) { "file in build context exceeds 8 MiB limit" }
+            else if (rc_pack == -7) { "build context archive exceeds 48 MiB limit" }
+            else if (rc_pack == -8) { "build context exceeds 4096 entry limit" }
+            else { "I/O error packing build context" }
+        std.sys.Stdio.eprintln("bloodainer build: $msg")
+        return 1
+    }
+    let tar_bytes = std.sys.Fs.read_regular_bounded_nofollow(tar_path, 50331648) catch {
+        _ => {
+            provide { std.mem.Arena } {
+                let c_tar = std.ffi.CStr.from_str(tar_path) catch { _ => return 1 }
+                let _ = BaNative.unlink_path(c_tar)
+            }
+            std.sys.Stdio.eprintln("bloodainer build: failed to read packed context archive")
+            return 1
+        }
+    }
+    provide { std.mem.Arena } {
+        let c_tar = std.ffi.CStr.from_str(tar_path) catch { _ => return 1 }
+        let _ = BaNative.unlink_path(c_tar)
+    }
+    let resp = match (cli_http_request(sock_path, "POST", path, "application/x-tar", tar_bytes.view_of())) {
         .Ok(r) => r,
         .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
     }

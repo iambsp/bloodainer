@@ -734,7 +734,9 @@ pub fn main() -> u8 {
                         .Ok(s) => s,
                         .Err(e) => { std.sys.Stdio.eprintln(e); return 2 },
                     }
-                    cli_build(sock, args[1..args.len()])
+                    provide { BuildContextNative } {
+                        cli_build(sock, args[1..args.len()])
+                    }
                 }
             } else if (cmd == "pull") {
                 if (args.len() == 7 && (args[6] == "directory" || args[6] == "digest")) {

@@ -15,6 +15,7 @@ Package {
             "ba_api_stage",
             "ba_api_cleanup",
             "ba_api_commit_layout",
+            "ba_pack_build_context_file",
             "ba_buildkit_relay_start",
             "ba_buildkit_relay_stop_all",
             "ba_buildkit_relay_active",
