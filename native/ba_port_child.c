@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -229,6 +231,132 @@ int32_t ba_port_child_poll_accept(int32_t listen_fd, int32_t timeout_ms) {
     int r = poll(&pfd, 1, timeout_ms);
     if (r > 0 && (pfd.revents & POLLIN)) return 1;
     return 0;
+}
+
+int32_t ba_port_child_setenv_vsock_uds(const char *val) {
+    if (!val || val[0] == '\0') {
+        unsetenv("BA_VSOCK_UDS_PATH");
+        return 0;
+    }
+    return setenv("BA_VSOCK_UDS_PATH", val, 1);
+}
+
+int32_t ba_port_child_exec_bav1(
+    const char *uds_path,
+    uint32_t stream_id,
+    uint32_t target_sid,
+    uint32_t uid,
+    uint32_t gid,
+    const char *cmdline,
+    uint8_t *stdout_buf,
+    uint64_t stdout_cap,
+    uint64_t *out_stdout_len,
+    uint8_t *stderr_buf,
+    uint64_t stderr_cap,
+    uint64_t *out_stderr_len,
+    int32_t *out_exit_code
+) {
+    if (!uds_path || uds_path[0] == '\0' || !cmdline || !out_stdout_len || !out_stderr_len || !out_exit_code) {
+        return -1;
+    }
+    *out_stdout_len = 0;
+    *out_stderr_len = 0;
+    *out_exit_code = -1;
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -2;
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(uds_path) >= sizeof(addr.sun_path)) {
+        close(fd);
+        return -3;
+    }
+    memcpy(addr.sun_path, uds_path, strlen(uds_path) + 1);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -4;
+    }
+
+    char cmd[4096];
+    int clen = snprintf(cmd, sizeof(cmd), "EXEC %u %u %u %u %s", stream_id, target_sid, uid, gid, cmdline);
+    if (clen <= 0 || (size_t)clen >= sizeof(cmd)) {
+        close(fd);
+        return -5;
+    }
+
+    struct __attribute__((packed)) {
+        uint32_t magic;
+        uint32_t stream_id;
+        uint8_t  kind;
+        uint8_t  flags;
+        uint16_t reserved;
+        uint32_t len;
+    } hdr;
+    hdr.magic = 0x42415631u;
+    hdr.stream_id = 0;
+    hdr.kind = 1u; // CONTROL
+    hdr.flags = 0;
+    hdr.reserved = 0;
+    hdr.len = (uint32_t)clen;
+
+    if (write(fd, &hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) ||
+        write(fd, cmd, (size_t)clen) != (ssize_t)clen) {
+        close(fd);
+        return -6;
+    }
+
+    uint64_t out_len = 0, err_len = 0;
+    int got_exit = 0, got_eof = 0;
+    int32_t exit_code = 0;
+    uint8_t payload[65536];
+
+    while (!(got_exit && got_eof)) {
+        ssize_t r = recv(fd, &hdr, sizeof(hdr), MSG_WAITALL);
+        if (r != (ssize_t)sizeof(hdr) || hdr.magic != 0x42415631u || hdr.len > sizeof(payload)) {
+            break;
+        }
+        if (hdr.len > 0) {
+            r = recv(fd, payload, hdr.len, MSG_WAITALL);
+            if (r != (ssize_t)hdr.len) break;
+        }
+        if (hdr.kind == 1u) { // CONTROL
+            payload[hdr.len < sizeof(payload) - 1 ? hdr.len : sizeof(payload) - 1] = '\0';
+            if (strncmp((const char *)payload, "ERR ", 4) == 0) {
+                close(fd);
+                return -7;
+            }
+            unsigned int es = 0;
+            int ec = 0;
+            if (sscanf((const char *)payload, "EVENT EXIT stream=%u code=%d", &es, &ec) == 2 && es == stream_id) {
+                exit_code = ec;
+                got_exit = 1;
+            }
+        } else if (hdr.kind == 3u && hdr.stream_id == stream_id && stdout_buf) { // STDOUT
+            uint64_t copy = hdr.len;
+            if (out_len + copy > stdout_cap) copy = stdout_cap - out_len;
+            if (copy > 0) {
+                memcpy(stdout_buf + out_len, payload, (size_t)copy);
+                out_len += copy;
+            }
+        } else if (hdr.kind == 4u && hdr.stream_id == stream_id && stderr_buf) { // STDERR
+            uint64_t copy = hdr.len;
+            if (err_len + copy > stderr_cap) copy = stderr_cap - err_len;
+            if (copy > 0) {
+                memcpy(stderr_buf + err_len, payload, (size_t)copy);
+                err_len += copy;
+            }
+        } else if (hdr.kind == 5u && hdr.stream_id == stream_id) { // EOF
+            got_eof = 1;
+        }
+    }
+
+    close(fd);
+    *out_stdout_len = out_len;
+    *out_stderr_len = err_len;
+    *out_exit_code = exit_code;
+    return got_exit ? 0 : -8;
 }
 
 void ba_port_child_ms_sleep(int32_t ms) {
