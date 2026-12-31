@@ -2604,7 +2604,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         }
         // Detached containers without a published port launch asynchronously so the daemon
         // stays responsive for `compose up -d`, `ps`, `logs`, `stop`, and `wait`.
-        if (st.runs[i].attach_fd < 0 && st.runtime_adapter.len() > 0 && st.runtime_kernel.len() > 0 && st.runtime_base_path.len() > 0) {
+        if (st.runs[i].attach_fd < 0 && st.runtime_kernel.len() > 0 && st.runtime_base_path.len() > 0) {
             let exe_buf = Vec.filled<u8>(4096, 0)
             let exe_len = PortChildNative.self_exe(mut exe_buf.items.slice_mut(0, 4096))
             if (exe_len > 0) {
