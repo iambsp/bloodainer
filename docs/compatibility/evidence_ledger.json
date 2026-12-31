@@ -6,7 +6,8 @@
   "integrated_binary_sha256": "4ac41ee023668f64f061694abe13160a7c987d92727f869267d350d5c05455ec",
   "workload_base_sha256": "d63b9df0e535c30a3fbf9473f4be0d6e208bec6c7e94fd54044d3667bf275e05",
   "script_digests": {
-    "run_conformance.sh": "ae239ea9823a643e97a35d22fb81c6fba79cfeb6189b76206dfec6b16f19d1d8",
+    "run_conformance.sh": "063ff3ae95b9a3de26ae5eb6abc4d2a92933b904f09e57e78fe0f1f742e74a6c",
+    "run_conformance.sh_e20db5e": "ae239ea9823a643e97a35d22fb81c6fba79cfeb6189b76206dfec6b16f19d1d8",
     "verify_port_and_binds.py": "a9e3c3c2ed0bdec34971fd1af38860743ed5197e39fe474c3122c8756fa35c7f",
     "verify_stock_guest.py": "44a5a62af2713aba479dfd4f81b837f265f90246ee856269ba031c3b2676dbfd"
   },

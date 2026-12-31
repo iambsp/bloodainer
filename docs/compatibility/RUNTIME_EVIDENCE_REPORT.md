@@ -19,6 +19,14 @@
 | Podman | `inspect ba-p-alp` | `0` | `Status: exited` |
 | Podman | `logs ba-p-alp` | `0` | stdout `p-out`, stderr `p-err` |
 
+## `eab9fdf` Configured `run_conformance.sh` Replay on `29fc5b1`
+
+- **Script SHA256**: `063ff3ae95b9a3de26ae5eb6abc4d2a92933b904f09e57e78fe0f1f742e74a6c`
+- **Result**: **PASS=21 FAIL=1 SKIP=0**
+- **Only failure**: `docker-build-scratch` (`rc=1`, default Buildx `docker-container` driver)
+- **Passing highlights**: `docker-run-exit-37` (`rc=37`), `podman-run-exit-37` (`rc=37`), `podman-ps` (`rc=0`), `podman-build-scratch` (`rc=0`), `container-create/inspect/start/logs-stream/stop/rm` (`rc=0`).
+- **False-positive note**: `network-create/ls/rm`, `volume-create/ls/rm` inside `run_conformance.sh` remain metadata-only checks and `compose-ls` returns an empty project list; they are NOT promoted to whole-command parity.
+
 ## Retained Historical Runs
 
 - **`e20db5e`** (`8ac9caa6a5e3c28e774e2cebac7c89793d8f04871f038dd4ea17ab8b2fe9342b`):
