@@ -69,6 +69,8 @@ typedef struct {
     int      exited;
     int      exit_code;
     int      eof_sent;
+    uid_t    uid;
+    gid_t    gid;
     char     cgroup[64];
 } ba_proc_t;
 
@@ -313,11 +315,132 @@ static int start_proc(uint32_t sid, uid_t uid, gid_t gid, const char *cmdline, c
     (void)set_nonblock(out_p[0]);
     (void)set_nonblock(err_p[0]);
     p->pid = pid;
+    p->uid = uid;
+    p->gid = gid;
     p->stdin_fd = in_p[1];
     p->stdout_fd = out_p[0];
     p->stderr_fd = err_p[0];
     snprintf(resp, resp_cap, "OK started stream=%u pid=%d uid=%u gid=%u\n",
              sid, (int)pid, (unsigned)uid, (unsigned)gid);
+    return 0;
+}
+
+static int exec_into_proc(uint32_t sid, uint32_t target_sid, uid_t uid, gid_t gid,
+                          const char *cmdline, char *resp, size_t resp_cap) {
+    ba_proc_t *target = find_proc(target_sid);
+    if (!target || target->pid <= 0 || target->exited) {
+        snprintf(resp, resp_cap, "ERR target_not_running\n");
+        return -1;
+    }
+    if (uid == 0 && gid == 0 && (target->uid != 0 || target->gid != 0)) {
+        uid = target->uid;
+        gid = target->gid;
+    }
+    ba_proc_t *p = find_proc(sid);
+    if (p && p->pid > 0 && !p->exited) {
+        snprintf(resp, resp_cap, "ERR stream_busy\n");
+        return -1;
+    }
+    if (!p) p = alloc_proc(sid);
+    if (!p) {
+        snprintf(resp, resp_cap, "ERR max_procs\n");
+        return -1;
+    }
+    close_proc_fds(p);
+    p->exited = 0;
+    p->exit_code = 0;
+    p->eof_sent = 0;
+    p->pid = -1;
+
+    int in_p[2] = { -1, -1 };
+    int out_p[2] = { -1, -1 };
+    int err_p[2] = { -1, -1 };
+    if (pipe(in_p) != 0 || pipe(out_p) != 0 || pipe(err_p) != 0) {
+        if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); }
+        if (out_p[0] >= 0) { close(out_p[0]); close(out_p[1]); }
+        if (err_p[0] >= 0) { close(err_p[0]); close(err_p[1]); }
+        snprintf(resp, resp_cap, "ERR pipe_failed errno=%d\n", errno);
+        return -1;
+    }
+
+    pid_t tpid = target->pid;
+    char tcg[64];
+    memcpy(tcg, target->cgroup, sizeof(tcg));
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_p[0]); close(in_p[1]);
+        close(out_p[0]); close(out_p[1]);
+        close(err_p[0]); close(err_p[1]);
+        snprintf(resp, resp_cap, "ERR fork_failed errno=%d\n", errno);
+        return -1;
+    }
+    if (pid == 0) {
+        close(in_p[1]);
+        close(out_p[0]);
+        close(err_p[0]);
+        (void)dup2(in_p[0], STDIN_FILENO);
+        (void)dup2(out_p[1], STDOUT_FILENO);
+        (void)dup2(err_p[1], STDERR_FILENO);
+        if (in_p[0] > 2) close(in_p[0]);
+        if (out_p[1] > 2) close(out_p[1]);
+        if (err_p[1] > 2) close(err_p[1]);
+
+        if (tcg[0] != '\0') {
+            char cgpath[256];
+            char pidbuf[32];
+            snprintf(cgpath, sizeof(cgpath), "%s/%s/cgroup.procs", BA_CGROUP_ROOT, tcg);
+            snprintf(pidbuf, sizeof(pidbuf), "%d", (int)getpid());
+            (void)write_text_file(cgpath, pidbuf);
+        }
+
+#ifdef __linux__
+        static const char *const ns_names[] = { "ipc", "uts", "net", "pid", "mnt" };
+        for (size_t i = 0; i < sizeof(ns_names) / sizeof(ns_names[0]); i++) {
+            char ns_path[128];
+            char self_path[128];
+            snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/%s", (int)tpid, ns_names[i]);
+            snprintf(self_path, sizeof(self_path), "/proc/self/ns/%s", ns_names[i]);
+            struct stat st_t, st_s;
+            if (stat(ns_path, &st_t) == 0 && stat(self_path, &st_s) == 0 && st_t.st_ino != st_s.st_ino) {
+                int nsfd = open(ns_path, O_RDONLY | O_CLOEXEC);
+                if (nsfd >= 0) {
+                    (void)setns(nsfd, 0);
+                    close(nsfd);
+                }
+            }
+        }
+        char cwd_path[128];
+        snprintf(cwd_path, sizeof(cwd_path), "/proc/%d/cwd", (int)tpid);
+        int cwdfd = open(cwd_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (cwdfd >= 0) {
+            (void)fchdir(cwdfd);
+            close(cwdfd);
+        }
+#else
+        (void)tpid;
+#endif
+        (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        if (gid > 0 && setgid(gid) != 0) _exit(126);
+        if (uid > 0 && setuid(uid) != 0) _exit(126);
+        execl("/bin/sh", "sh", "-c", cmdline, (char *)NULL);
+        _exit(127);
+    }
+
+    close(in_p[0]);
+    close(out_p[1]);
+    close(err_p[1]);
+    (void)set_nonblock(out_p[0]);
+    (void)set_nonblock(err_p[0]);
+    p->pid = pid;
+    p->uid = uid;
+    p->gid = gid;
+    memcpy(p->cgroup, tcg, sizeof(p->cgroup));
+    p->stdin_fd = in_p[1];
+    p->stdout_fd = out_p[0];
+    p->stderr_fd = err_p[0];
+    snprintf(resp, resp_cap, "OK exec_started stream=%u target=%u pid=%d uid=%u gid=%u\n",
+             sid, target_sid, (int)pid, (unsigned)uid, (unsigned)gid);
     return 0;
 }
 
@@ -359,6 +482,21 @@ static int handle_control_cmd(int conn_fd, const char *cmd, char *resp, size_t r
             return -1;
         }
         return start_proc((uint32_t)sid, (uid_t)uid, (gid_t)gid, cmdline, resp, resp_cap);
+    }
+    if (strncmp(cmd, "EXEC ", 5) == 0) {
+        unsigned int sid = 0, target_sid = 0, uid = 0, gid = 0;
+        int consumed = 0;
+        if (sscanf(cmd + 5, "%u %u %u %u %n", &sid, &target_sid, &uid, &gid, &consumed) < 4 ||
+            sid == 0 || target_sid == 0 || consumed <= 0) {
+            snprintf(resp, resp_cap, "ERR bad_exec_args\n");
+            return -1;
+        }
+        const char *cmdline = cmd + 5 + consumed;
+        if (cmdline[0] == '\0') {
+            snprintf(resp, resp_cap, "ERR empty_cmd\n");
+            return -1;
+        }
+        return exec_into_proc((uint32_t)sid, (uint32_t)target_sid, (uid_t)uid, (gid_t)gid, cmdline, resp, resp_cap);
     }
     if (strncmp(cmd, "ATTACH ", 7) == 0) {
         uint32_t sid = (uint32_t)strtoul(cmd + 7, NULL, 10);
