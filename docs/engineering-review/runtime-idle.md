@@ -27,6 +27,20 @@ This report records the demand-based launch/release lifecycle state machine, mis
    PASS balloon split-ring fixture
    ```
 
+## Live Signed Daemon & Stock `podman-6.2.1` Smoke Measurement
+
+- Binary: `./bloodainer` built with Blood `0.0.26` and ad-hoc signed with `entitlements.plist` (`com.apple.security.hypervisor=true`).
+- `./bloodainer doctor`: `hvf_max_vcpus=64`, `host_mem_mib=8192`, `host_free_mib=234`, `compressor_mib=3097`, `pressure=HostPressure.Warn (raw=1)`.
+- Daemon launch (`./bloodainer docker-api <sock> <state.tsv> /tmp/bloodainer-kernel/Image /tmp/ba-workload-base.gz`):
+  - `DAEMON_PID=99482`
+  - Before discovery: RSS `6640 KiB` (~6.5 MiB), CPU `1.5%`, state `S+`
+  - `GET /_bloodainer/health` -> `200 {"status":"ok","version":"0.2.0","rootless":true,"owner_uid":501,"pressure":"HostPressure.Warn","hvf":true}`
+  - `GET /_bloodainer/memory` -> `200 {"total_mib":8192,"free_mib":112,"compressor_mib":2656,"pressure":"HostPressure.Warn","reclaimed_mib":0,"oom_kills_avoided":0}`
+  - `GET /_bloodainer/idle` -> `200 {"lifecycle":"VmLifecycle.Stopped","grace_secs":60,"container_leases":0,"build_leases":0,"pending_io_leases":0,"wake_gen":0,"launches":0,"releases":0,"concurrent_wakes_coalesced":0,"last_clock_drift_ns":0,"clock_steps":0,"missing_telemetry_gates":0}`
+  - `podman-6.2.1 version` -> `rc=0` (Server `0.9.5`, API `6.2.1`, `linux/arm64`)
+  - `podman-6.2.1 info` -> `rc=0` (`arm64 linux oci-layout`)
+  - After discovery: RSS `6880 KiB` (~6.7 MiB), CPU `1.0%`, state `S+`
+
 ## Remaining Limitations (Separate from `965abff` Fixture)
 
 - **Supervisor vsock telemetry wiring**: `native/ba_shim.c` still only feeds `ba_report_psi_allowance` from the opt-in `BLOODAINER_REPORT_FIXTURE=1` console path (`ba_boot_report_console`). Ordinary workload VMs remain gated off (`allowance = 0`) until the dedicated guest-agent vsock channel (port 1026) feeds `ba_validate_telemetry_sample` and `ba_report_psi_allowance` directly.
