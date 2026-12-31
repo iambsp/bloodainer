@@ -38,23 +38,45 @@ priv fn strip_unix_prefix(s: str) -> str {
     }
 }
 
+priv fn validate_unix_endpoint(source: str, raw: str) -> Result<str, str> {
+    if (raw.starts_with("unix://")) {
+        let p = strip_unix_prefix(raw)
+        if (p.len() == 0) {
+            return .Err("empty $source unix:// socket path")
+        }
+        if (!p.starts_with("/")) {
+            return .Err("invalid $source unix:// endpoint '$raw': path must be absolute (refusing fallback)")
+        }
+        return .Ok(p)
+    }
+    if (raw.contains("://")) {
+        return .Err("unsupported $source endpoint scheme in '$raw' (only unix:// or absolute socket paths are supported; refusing fallback)")
+    }
+    if (raw.starts_with("/")) {
+        return .Ok(raw.clone())
+    }
+    .Err("invalid $source endpoint '$raw': must be unix:///... or an absolute socket path (refusing fallback)")
+}
+
 pub fn resolve_cli_socket(host_flag: str) -> Result<str, str> needs { std.sys.Env } {
     if (host_flag.len() > 0) {
-        let p = strip_unix_prefix(host_flag)
-        if (p.len() == 0) { return .Err("empty --host socket path") }
-        return .Ok(p)
+        return validate_unix_endpoint("--host", host_flag)
     }
     let bh = std.sys.Env.var("BLOODAINER_HOST") ?? ""
     if (bh.len() > 0) {
-        return .Ok(strip_unix_prefix(bh))
+        return validate_unix_endpoint("BLOODAINER_HOST", bh)
+    }
+    let ch = std.sys.Env.var("CONTAINER_HOST") ?? ""
+    if (ch.len() > 0) {
+        return validate_unix_endpoint("CONTAINER_HOST", ch)
     }
     let dh = std.sys.Env.var("DOCKER_HOST") ?? ""
-    if (dh.starts_with("unix://") || dh.starts_with("/")) {
-        return .Ok(strip_unix_prefix(dh))
+    if (dh.len() > 0) {
+        return validate_unix_endpoint("DOCKER_HOST", dh)
     }
     let home = std.sys.Env.var("HOME") ?? ""
     if (home.len() == 0) {
-        return .Err("HOME is not set and no --host / BLOODAINER_HOST / DOCKER_HOST provided")
+        return .Err("HOME is not set and no --host / BLOODAINER_HOST / CONTAINER_HOST / DOCKER_HOST provided")
     }
     .Ok("$home/.bloodainer/docker.sock")
 }
@@ -158,7 +180,7 @@ priv fn decode_chunked_body(raw: [u8]) -> Vec<u8> {
 pub fn cli_http_request(sock_path: str, method: str, path: str, content_type: str, body: [u8])
     -> Result<CliHttpResp, str> needs { std.sys.Unix, std.sys.Net } {
     let conn = std.sys.Unix.connect(sock_path) catch {
-        _ => return .Err("cannot connect to bloodainer socket at $sock_path (is bloodainer docker-api running?)")
+        _ => return .Err("cannot connect to selected endpoint $sock_path (refusing fallback)")
     }
     let req = Vec.new<u8>()
     let head = if (body.len() > 0) {
