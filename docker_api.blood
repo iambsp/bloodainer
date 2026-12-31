@@ -2135,7 +2135,23 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         st.mem_compressor_bytes = BaNative.host_compressor_bytes()
     }
     st.pressure_level = BaNative.pressure_poll()
+    let deleted_relay_pid: i32 = -1
+    if (method == "DELETE" && path.starts_with("/networks/")) {
+        let rest = path[10..path.len()].clone()
+        let slash = rest.find("/") catch { NotFound => rest.len() }
+        let target = rest[0..slash].clone()
+        if (find_network_idx(st, target) is .Some(ni)) {
+            if (!st.networks[ni].builtin && st.networks[ni].relay_pid > 0) {
+                deleted_relay_pid = st.networks[ni].relay_pid
+            }
+        }
+    }
     let response = handle_docker_http(mut st, method, raw_path, body)
+    if (deleted_relay_pid > 0 && response.contains(" 204 No Content\r\n")) {
+        let _ = PortChildNative.kill(deleted_relay_pid, 15)
+        let rcode: i32 = 0
+        let _ = PortChildNative.wait_timeout(deleted_relay_pid, 500, mut rcode)
+    }
     let is_mutation = (method == "POST" || method == "DELETE") &&
         (response.contains(" 201 Created\r\n") || response.contains(" 204 No Content\r\n") ||
          (path.ends_with("/prune") && response.contains(" 200 OK\r\n")))
