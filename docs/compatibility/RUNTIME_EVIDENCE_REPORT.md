@@ -1,46 +1,40 @@
-# Runtime Evidence Audit Report (Integrated Binary `f50a436`)
+# Runtime Evidence Audit Report (Integrated Binary `e20db5e`)
 
 - **Branch**: `runtime-evidence`
 - **Baseline commit**: `8335945` (`parity-review`)
-- **Integrated binary commit**: `f50a436` (tested via verified private copy, original untouched)
-- **SHA256**: `2287b06bdd1dbbbc6e14fe143393b4bd61d3b6f27f1e15af1a9798ad3e5f02c6` (`codesign -v` OK)
-- **Platform**: `darwin-arm64` (Apple Silicon HVF)
-- **Prerequisites reused**:
-  - `/tmp/bloodainer-kernel` (`Image`, `busybox-static.apk`, `linux-virt-6.18.71-r0.apk`)
-  - `/tmp/ba-client-ports-build/adapter.dylib`
-  - `/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman`
+- **Integrated binary commit**: `e20db5e` (private copy, original untouched)
+- **Binary SHA256**: `8ac9caa6a5e3c28e774e2cebac7c89793d8f04871f038dd4ea17ab8b2fe9342b` (`codesign -v` OK)
+- **Workload base SHA256**: `d63b9df0e535c30a3fbf9473f4be0d6e208bec6c7e94fd54044d3667bf275e05`
+- **Script SHA256 digests**:
+  - `run_conformance.sh`: `ae239ea9823a643e97a35d22fb81c6fba79cfeb6189b76206dfec6b16f19d1d8`
+  - `verify_port_and_binds.py`: `a9e3c3c2ed0bdec34971fd1af38860743ed5197e39fe474c3122c8756fa35c7f`
+  - `verify_stock_guest.py`: `44a5a62af2713aba479dfd4f81b837f265f90246ee856269ba031c3b2676dbfd`
 
-## Live Isolated Stock Suite Results
+## Suite Results on `e20db5e`
 
-### 1. `tests/compatibility/run_conformance.sh` (disposable HOME/XDG/DOCKER_CONFIG/UDS)
-Result: **PASS=18 FAIL=4 SKIP=0**
-- **Discovery (live_verified)**: `docker version`, `docker info`, `podman version`, `podman info` (all `rc=0`)
-- **Metadata-only control plane (NOT promoted to live_verified)**: `network-create/ls/rm`, `volume-create/ls/rm` (volume metadata checks only, **not** workload mounts), `container-create/inspect/start/logs-stream/stop/rm`
-- **Empty list (NOT promoted to live_verified)**: `compose-ls` (`rc=0`, empty project list)
-- **Build**: `podman-build-scratch` (`PASS rc=0`); `docker-build-scratch` (`FAIL rc=124` — default BuildKit `docker-container` driver timeout)
-- **Failures**:
-  - `docker-run-exit-37`: `rc=1` (`unable to upgrade to tcp, received 404`)
-  - `docker-build-scratch`: `rc=124` (buildx `docker-container` driver timeout)
-  - `podman-ps`: `rc=125` (`Error: page not found: /libpod/containers/json`)
-  - `podman-run-exit-37`: `rc=125` (`Error: No such local image`)
+### 1. `tests/compatibility/run_conformance.sh` (disposable state)
+Result: **PASS=13 FAIL=9 SKIP=0**
+- Passing: `discovery-version`, `discovery-info`, `network-create/ls/rm`, `volume-create/ls/rm`, `compose-ls` (empty list), `podman-version`, `podman-info`, `podman-ps` (fixed since `f50a436`), `podman-build-scratch`.
+- Failing: `container-create/inspect/start/logs-stream/stop/rm` (`alpine:latest` not found locally / rc=124), `docker-run-exit-37` (`unsupported OCI process config field`), `docker-build-scratch` (`rc=1` buildx `docker-container` driver), `podman-run-exit-37` (`unsupported OCI process config field`).
 
-### 2. `engine-integration/tests/verify_port_and_binds.py` (sequential, real 7 args)
-- Legacy `DOCKER_BUILDKIT=0 docker build -t localhost/bloodainer-pb:local` (`FROM scratch` + `busybox`): **succeeded**
-- Assertion failure at line 166: `AssertionError: docker: port 8080/tcp was not published`
-- Workload bind-mount and published-port roundtrip did **not** pass on `f50a436`.
+### 2. `tests/verify_stock_guest.py` (disposable state)
+Result: **7/7 PASS**
+- `docker` & `podman`: stock run exit 37 and 19, stdout/stderr, ps, inspect, logs, rm
+- `docker -v`, `docker --mount`, `podman --mount`: uid/gid 65534, no root group, read/write/rename, ro denial, host perms
+- `docker` & `podman` multi-bind: ro/rw & reversed, inspect, no leak, dup & >4 rejected
 
-## Ledger Validation
+### 3. `tests/verify_port_and_binds.py` (disposable state)
+Result: **2/2 PASS** (fixed since `f50a436` where port 8080/tcp was not published)
+- `PASS docker: published 127.0.0.1:62063 + ro/rw binds + uid/gid 65534 + receipt + cleanup`
+- `PASS podman: published 127.0.0.1:62090 + ro/rw binds + uid/gid 65534 + receipt + cleanup`
 
-`docs/compatibility/evidence_ledger.json` was populated ONLY with the 12 tested semantics above:
-- 5 `live_verified`: `docker version`, `docker info`, `podman version`, `podman info`, `podman build` (`FROM scratch`)
-- 3 `mock_control_plane` (not promoted): `docker network create` (`metadata_only`), `docker volume create` (`metadata_only`), `docker compose ls` (`empty_list`)
-- 4 `failed`: `docker run`, `docker build`, `podman ps`, `podman run`
-- 6,731 remaining pinned upstream rows default to `unverified`.
+### 4. Cold Daemon Restart Named Volume Persistence (independent test)
+- `docker volume create ba-persist-vol` -> `docker run --rm -v ba-persist-vol:/data ...` wrote `cold-restart-marker` (`rc=0`).
+- Killed daemon, removed socket, started second daemon instance with the same state file.
+- `podman run --rm --mount type=volume,src=ba-persist-vol,dst=/data ... cat /data/m.txt` read `cold-restart-marker` (`rc=0`).
 
-## Gap Summary
+## Historical Regression Tracking
+- `f50a436` (`2287b06bdd1dbbbc6e14fe143393b4bd61d3b6f27f1e15af1a9798ad3e5f02c6`) is preserved in `evidence_ledger.json` under `historical_runs`.
 
-1. **Docker Engine API (`v1.47`) & CLI (`27.x`)**: TCP upgrade / attach 404 in `run_conformance.sh` mode; port `8080/tcp` publication missing in `verify_port_and_binds.py`; BuildKit `docker-container` build timeout.
-2. **Podman (`v5.x` API / `v6.2.1` CLI)**: Native libpod `/libpod/containers/json` returns 404; `podman run` fails with `No such local image`.
-3. **Docker Compose (`v2.x`)**: Only empty `compose ls` observed; no live multi-service workload verified.
-4. **Docker Buildx (`v0.x`) / BuildKit**: Legacy `DOCKER_BUILDKIT=0` `FROM scratch` works, but default buildx driver times out.
-5. **OrbStack-class host integration**: Desktop/GUI, macOS DNS/networking, and full multi-service VM lifecycle parity remain unimplemented.
+## Ledger Status
+- 12 entries: 9 `live_verified`, 2 `mock_control_plane` (`docker network create` as `metadata_only`, `docker compose ls` as `empty_list`), 1 `failed` (`docker build` default buildx driver), 6,731 remaining upstream rows defaulted to `unverified`.
