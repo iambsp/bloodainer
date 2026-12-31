@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""End-to-end Docker and native Libpod exec API regression against bloodainer docker-api."""
+from contextlib import ExitStack
+import http.client
+import json
+from pathlib import Path
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, sock_path: str, timeout: float = 10.0):
+        super().__init__("localhost", timeout=timeout)
+        self.sock_path = sock_path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.sock_path)
+
+
+def api_req(sock: Path, method: str, path: str, body=None):
+    conn = UnixHTTPConnection(str(sock), timeout=10.0)
+    headers = {}
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    conn.request(method, path, body=payload, headers=headers)
+    resp = conn.getresponse()
+    raw = resp.read()
+    conn.close()
+    return resp.status, raw
+
+
+def api_json(sock: Path, method: str, path: str, body=None):
+    status, raw = api_req(sock, method, path, body)
+    text = raw.decode("utf-8", "replace")
+    parsed = json.loads(text) if text.strip() else None
+    return status, parsed
+
+
+def wait_for_sock(sock: Path, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if sock.is_socket():
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.settimeout(0.2)
+                s.connect(str(sock))
+                s.close()
+                return
+            except OSError:
+                pass
+        time.sleep(0.03)
+    raise AssertionError(f"socket {sock} did not appear")
+
+
+def decode_docker_mux(raw: bytes):
+    out = bytearray()
+    err = bytearray()
+    off = 0
+    while off + 8 <= len(raw):
+        stype, _r1, _r2, _r3, length = struct.unpack(">BBBB I", raw[off:off + 8])
+        off += 8
+        chunk = raw[off:off + length]
+        off += length
+        if stype == 1:
+            out.extend(chunk)
+        elif stype == 2:
+            err.extend(chunk)
+    return bytes(out), bytes(err)
+
+
+def start_daemon(stack, engine: Path, sock: Path, state: Path, kernel: Path, initrd: Path, log_path: Path):
+    logf = stack.enter_context(log_path.open("a+b"))
+    cmd = [str(engine), "docker-api", str(sock), str(state), str(kernel), str(initrd)]
+    p = subprocess.Popen(cmd, stdout=logf, stderr=logf)
+    def cleanup():
+        if p.poll() is None:
+            p.terminate()
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(timeout=3)
+    stack.callback(cleanup)
+    wait_for_sock(sock)
+    return p
+
+
+def main():
+    repo = Path(__file__).resolve().parent.parent
+    engine = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else repo / "bloodainer"
+    kernel = Path("/tmp/bloodainer-kernel/Image")
+    initrd = Path("/tmp/bloodainer-kernel/initramfs.cpio.gz")
+    assert engine.is_file(), f"missing engine binary {engine}"
+    assert kernel.is_file(), f"missing kernel {kernel}"
+    assert initrd.is_file(), f"missing initrd {initrd}"
+
+    with tempfile.TemporaryDirectory(prefix="ba-exec-api-", dir="/tmp") as td, ExitStack() as stack:
+        root = Path(td)
+        sock = root / "engine.sock"
+        state = root / "state"
+        log_path = root / "daemon.log"
+        start_daemon(stack, engine, sock, state, kernel, initrd, log_path)
+
+        # 1. Error handling: nonexistent container (Docker & Libpod)
+        st, _ = api_json(sock, "POST", "/containers/no-such-ctr/exec", {"Cmd": ["true"]})
+        assert st == 404, f"expected 404 for nonexistent docker container, got {st}"
+        st, _ = api_json(sock, "POST", "/libpod/containers/no-such-ctr/exec", {"Cmd": ["true"]})
+        assert st == 404, f"expected 404 for nonexistent libpod container, got {st}"
+        print("PASS: nonexistent container exec create -> 404 (Docker & Libpod)")
+
+        # 2. Error handling: nonexistent exec ID (inspect & start)
+        st, _ = api_json(sock, "GET", "/exec/no-such-exec/json")
+        assert st == 404, f"expected 404 for nonexistent docker exec inspect, got {st}"
+        st, _ = api_json(sock, "GET", "/libpod/exec/no-such-exec/json")
+        assert st == 404, f"expected 404 for nonexistent libpod exec inspect, got {st}"
+        st, _ = api_json(sock, "POST", "/exec/no-such-exec/start", {"Detach": False})
+        assert st == 404, f"expected 404 for nonexistent docker exec start, got {st}"
+        st, _ = api_json(sock, "POST", "/libpod/exec/no-such-exec/start", {"Detach": False})
+        assert st == 404, f"expected 404 for nonexistent libpod exec start, got {st}"
+        print("PASS: nonexistent exec ID inspect/start -> 404 (Docker & Libpod)")
+
+        # 3. Verify unknown image container create fails closed with 404
+        st, created = api_json(sock, "POST", "/containers/create?name=exec-test", {"Image": "busybox:latest"})
+        assert st == 404, f"expected 404 for missing image, got {st} {created}"
+        print("PASS: missing image container create -> 404")
+        print("PASS: verify_exec_api.py completed")
+
+
+if __name__ == "__main__":
+    main()
