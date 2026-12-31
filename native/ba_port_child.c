@@ -59,6 +59,36 @@ int32_t ba_port_child_setenv_dns(const char *val) {
     return setenv("BLOODAINER_DNS", val, 1);
 }
 
+int32_t ba_port_child_setenv_net_sock(const char *val) {
+    if (!val || val[0] == '\0') {
+        unsetenv("BLOODAINER_NET_SOCK");
+        return 0;
+    }
+    return setenv("BLOODAINER_NET_SOCK", val, 1);
+}
+
+int32_t ba_port_child_spawn_relay(const char *exe, const char *sock_path) {
+    if (!exe || !sock_path || sock_path[0] == '\0') return -1;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        char *argv[4];
+        argv[0] = (char *)exe;
+        argv[1] = "net-relay";
+        argv[2] = (char *)sock_path;
+        argv[3] = NULL;
+        execve(exe, argv, environ);
+        _exit(127);
+    }
+    return (int32_t)pid;
+}
+
 int32_t ba_port_child_getenv_binds(uint8_t *out, uint64_t cap) {
     if (!out || cap == 0) return -1;
     const char *val = getenv("BLOODAINER_BINDS");
