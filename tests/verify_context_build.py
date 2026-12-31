@@ -6,6 +6,7 @@ import json
 import time
 import gzip
 import hashlib
+import secrets
 import tarfile
 import tempfile
 import subprocess
@@ -13,6 +14,7 @@ import subprocess
 BIN = os.path.abspath("./bloodainer")
 KERNEL = "/tmp/bloodainer-kernel/Image"
 INITRD = "/tmp/bloodainer-kernel/initramfs.cpio.gz"
+BUSYBOX_APK = "/tmp/bloodainer-kernel/busybox-static.apk"
 PODMAN = "/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman"
 
 
@@ -25,7 +27,14 @@ def run_cmd(cmd, env=None, check=False, timeout=30):
     return p
 
 
-def make_ctx(ctx_dir, message):
+def extract_busybox():
+    assert os.path.isfile(BUSYBOX_APK), f"missing {BUSYBOX_APK}"
+    return subprocess.check_output(
+        ["tar", "-xOzf", BUSYBOX_APK, "bin/busybox.static"]
+    )
+
+
+def make_ctx(ctx_dir, bb_bin, message):
     os.makedirs(os.path.join(ctx_dir, "ignored_dir"), exist_ok=True)
     with open(os.path.join(ctx_dir, ".dockerignore"), "w") as f:
         f.write("ignored.txt\nignored_dir/\n")
@@ -33,10 +42,14 @@ def make_ctx(ctx_dir, message):
         f.write("MUST_NOT_APPEAR\n")
     with open(os.path.join(ctx_dir, "ignored_dir", "secret.txt"), "w") as f:
         f.write("SECRET\n")
+    bb_path = os.path.join(ctx_dir, "busybox")
+    with open(bb_path, "wb") as f:
+        f.write(bb_bin)
+    os.chmod(bb_path, 0o755)
     with open(os.path.join(ctx_dir, "msg.txt"), "w") as f:
         f.write(message + "\n")
     with open(os.path.join(ctx_dir, "Dockerfile"), "w") as f:
-        f.write("FROM scratch\nCOPY msg.txt /msg.txt\n")
+        f.write('FROM scratch\nCOPY busybox /busybox\nCOPY msg.txt /msg.txt\nCMD ["/busybox","cat","/msg.txt"]\n')
 
 
 def read_and_verify_blob(layout_dir, desc):
@@ -101,6 +114,7 @@ def verify_oci_image_layers(state_path, tag, expected_marker, forbidden_markers)
     assert layers, f"no layers in manifest for {tag}"
 
     found_marker = False
+    found_busybox = False
     seen_files = []
     for layer_desc in layers:
         layer_bytes = read_and_verify_blob(layout_dir, layer_desc)
@@ -119,7 +133,12 @@ def verify_oci_image_layers(state_path, tag, expected_marker, forbidden_markers)
                 assert norm != "ignored.txt", f"ignored file present in {tag}: {member.name}"
                 assert "ignored_dir" not in norm, f"ignored dir present in {tag}: {member.name}"
                 if member.isfile():
-                    content = tf.extractfile(member).read().decode("utf-8", "replace")
+                    raw = tf.extractfile(member).read()
+                    if norm == "busybox":
+                        found_busybox = True
+                        assert (member.mode & 0o111) != 0, f"busybox not executable: {oct(member.mode)}"
+                        continue
+                    content = raw.decode("utf-8", "replace")
                     for fb in forbidden_markers:
                         assert fb not in content, f"forbidden content '{fb}' in {tag}:{member.name}"
                     if norm == "msg.txt":
@@ -128,6 +147,8 @@ def verify_oci_image_layers(state_path, tag, expected_marker, forbidden_markers)
                         )
                         found_marker = True
 
+    if not found_busybox:
+        raise AssertionError(f"executable /busybox not found in {tag} (files={seen_files})")
     if not found_marker:
         raise AssertionError(
             f"expected marker {expected_marker!r} in msg.txt not found for {tag} (files={seen_files})"
@@ -136,6 +157,12 @@ def verify_oci_image_layers(state_path, tag, expected_marker, forbidden_markers)
 
 
 def main():
+    bb_bin = extract_busybox()
+    marker1 = f"ba-one-{secrets.token_hex(8)}"
+    marker2 = f"ba-two-{secrets.token_hex(8)}"
+    out_mark = f"stdout-{secrets.token_hex(6)}"
+    err_mark = f"stderr-{secrets.token_hex(6)}"
+
     with tempfile.TemporaryDirectory(prefix="ba-ctx-") as td:
         home = os.path.join(td, "home")
         os.makedirs(home, exist_ok=True)
@@ -176,8 +203,8 @@ def main():
             # 4. Build input #1 and input #2 (changed inputs)
             ctx1 = os.path.join(td, "ctx1")
             ctx2 = os.path.join(td, "ctx2")
-            make_ctx(ctx1, "hello-build-one")
-            make_ctx(ctx2, "hello-build-two")
+            make_ctx(ctx1, bb_bin, marker1)
+            make_ctx(ctx2, bb_bin, marker2)
 
             r1 = run_cmd([BIN, "build", "-t", "local/ctx:v1", ctx1], env=env, check=True)
             r2 = run_cmd([BIN, "build", "-t", "local/ctx:v2", ctx2], env=env, check=True)
@@ -186,16 +213,34 @@ def main():
 
             # 5. Strict OCI index/manifest/blob digest+size+layer content verification
             forbidden = ["MUST_NOT_APPEAR", "SECRET"]
-            verify_oci_image_layers(state, "local/ctx:v1", "hello-build-one", forbidden)
-            verify_oci_image_layers(state, "local/ctx:v2", "hello-build-two", forbidden)
+            verify_oci_image_layers(state, "local/ctx:v1", marker1, forbidden)
+            verify_oci_image_layers(state, "local/ctx:v2", marker2, forbidden)
 
-            # 6. Execute each built image with native bloodainer run
-            run1 = run_cmd([BIN, "run", "--rm", "local/ctx:v1", "/msg.txt"], env=env, timeout=30)
-            run2 = run_cmd([BIN, "run", "--rm", "local/ctx:v2", "/msg.txt"], env=env, timeout=30)
-            print(f"run v1 rc={run1.returncode} stdout={run1.stdout.strip()!r} stderr={run1.stderr.strip()!r}")
-            print(f"run v2 rc={run2.returncode} stdout={run2.stdout.strip()!r} stderr={run2.stderr.strip()!r}")
+            # 6. Execute each built image with native bloodainer run (default CMD)
+            run1 = run_cmd([BIN, "run", "--rm", "local/ctx:v1"], env=env, timeout=30)
+            assert run1.returncode == 0, f"run v1 failed ({run1.returncode}): stdout={run1.stdout!r} stderr={run1.stderr!r}"
+            assert run1.stdout == marker1 + "\n", f"run v1 stdout mismatch: {run1.stdout!r} != {(marker1 + chr(10))!r}"
+            assert run1.stderr == "", f"run v1 unexpected stderr: {run1.stderr!r}"
+            print(f"PASS bloodainer run local/ctx:v1 rc=0 marker={marker1}")
 
-            # 7. Podman 6.2.1 interop against the same socket
+            run2 = run_cmd([BIN, "run", "--rm", "local/ctx:v2"], env=env, timeout=30)
+            assert run2.returncode == 0, f"run v2 failed ({run2.returncode}): stdout={run2.stdout!r} stderr={run2.stderr!r}"
+            assert run2.stdout == marker2 + "\n", f"run v2 stdout mismatch: {run2.stdout!r} != {(marker2 + chr(10))!r}"
+            assert run2.stderr == "", f"run v2 unexpected stderr: {run2.stderr!r}"
+            print(f"PASS bloodainer run local/ctx:v2 rc=0 marker={marker2}")
+
+            # 7. Command override verifying separate stdout, stderr, and exit 37
+            run3 = run_cmd(
+                [BIN, "run", "--rm", "local/ctx:v1", "/busybox", "sh", "-c",
+                 f"echo {out_mark}; echo {err_mark} >&2; exit 37"],
+                env=env, timeout=30,
+            )
+            assert run3.returncode == 37, f"expected rc=37, got {run3.returncode}: stdout={run3.stdout!r} stderr={run3.stderr!r}"
+            assert run3.stdout == out_mark + "\n", f"stdout mismatch: {run3.stdout!r}"
+            assert run3.stderr == err_mark + "\n", f"stderr mismatch: {run3.stderr!r}"
+            print(f"PASS bloodainer run command override rc=37 stdout={out_mark} stderr={err_mark}")
+
+            # 8. Podman 6.2.1 interop against the same socket
             p_env = env.copy()
             p_env["CONTAINER_HOST"] = f"unix://{sock}"
             pr = run_cmd([PODMAN, "--remote", "ps", "-a"], env=p_env, timeout=10, check=True)
