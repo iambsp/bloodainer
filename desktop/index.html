@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bloodainer Desktop</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">B</span>
+      <div>
+        <h1>Bloodainer Desktop</h1>
+        <p class="subtitle">Apple Silicon &middot; Local Engine Control Surface</p>
+      </div>
+    </div>
+    <div class="header-status">
+      <span id="connection-badge" class="badge badge-stale" role="status">Connecting&hellip;</span>
+      <button id="refresh-btn" class="btn btn-secondary" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <nav class="app-nav" aria-label="Primary sections">
+    <div class="tablist" role="tablist" aria-label="Bloodainer Desktop views">
+      <button class="tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview" tabindex="0">Overview</button>
+      <button class="tab" role="tab" id="tab-containers" aria-selected="false" aria-controls="panel-containers" tabindex="-1">Containers</button>
+      <button class="tab" role="tab" id="tab-images" aria-selected="false" aria-controls="panel-images" tabindex="-1">Images</button>
+      <button class="tab" role="tab" id="tab-volumes" aria-selected="false" aria-controls="panel-volumes" tabindex="-1">Volumes</button>
+      <button class="tab" role="tab" id="tab-networks" aria-selected="false" aria-controls="panel-networks" tabindex="-1">Networks</button>
+      <button class="tab" role="tab" id="tab-resources" aria-selected="false" aria-controls="panel-resources" tabindex="-1">Dynamic Resources</button>
+      <button class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings" tabindex="-1">Settings</button>
+    </div>
+  </nav>
+
+  <div id="live-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <main id="main-content" tabindex="-1">
+    <section id="stale-banner" class="banner banner-error" hidden>
+      <strong>Engine unreachable / stale state.</strong>
+      <span id="stale-detail"></span>
+    </section>
+
+    <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="panel">
+      <h2>Overview</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Engine Ping</h3>
+          <p id="ov-ping" class="metric">&mdash;</p>
+        </article>
+        <article class="card">
+          <h3>Version</h3>
+          <p id="ov-version" class="metric">&mdash;</p>
+        </article>
+        <article class="card">
+          <h3>API Dialect</h3>
+          <p id="ov-dialect" class="metric">&mdash;</p>
+        </article>
+        <article class="card">
+          <h3>Socket Source</h3>
+          <p id="ov-source" class="metric mono">&mdash;</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="panel-containers" role="tabpanel" aria-labelledby="tab-containers" class="panel" hidden>
+      <h2>Containers</h2>
+      <div id="containers-body" class="table-wrap"></div>
+      <pre id="container-inspect" class="inspect-box" hidden></pre>
+    </section>
+
+    <section id="panel-images" role="tabpanel" aria-labelledby="tab-images" class="panel" hidden>
+      <h2>Images</h2>
+      <p class="hint">Import images offline with <code>bloodainer load -i image.tar</code> or via the bounded <code>POST /images/load</code> API.</p>
+      <div id="images-body" class="table-wrap"></div>
+      <pre id="image-inspect" class="inspect-box" hidden></pre>
+    </section>
+
+    <section id="panel-volumes" role="tabpanel" aria-labelledby="tab-volumes" class="panel" hidden>
+      <h2>Volumes</h2>
+      <div id="volumes-body" class="table-wrap"></div>
+    </section>
+
+    <section id="panel-networks" role="tabpanel" aria-labelledby="tab-networks" class="panel" hidden>
+      <h2>Networks</h2>
+      <div id="networks-body" class="table-wrap"></div>
+    </section>
+
+    <section id="panel-resources" role="tabpanel" aria-labelledby="tab-resources" class="panel" hidden>
+      <h2>Dynamic Resources</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Configured Limit</h3>
+          <p id="res-configured" class="metric">&mdash;</p>
+        </article>
+        <article class="card">
+          <h3>Effective Limit</h3>
+          <p id="res-effective" class="metric">&mdash;</p>
+        </article>
+        <article class="card">
+          <h3>Memory / PSI Readout</h3>
+          <p id="res-psi" class="metric">&mdash;</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="panel" hidden>
+      <h2>Settings</h2>
+      <form id="socket-form" class="card form-card">
+        <label for="socket-input">Engine Unix Socket Path</label>
+        <input id="socket-input" name="socket" type="text" class="mono" required>
+        <p class="hint">Current source: <strong id="settings-source">&mdash;</strong></p>
+        <button class="btn btn-primary" type="submit">Apply Endpoint</button>
+      </form>
+    </section>
+  </main>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <h3 id="confirm-title">Confirm container removal</h3>
+    <p id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button id="confirm-cancel" class="btn btn-secondary" type="button">Cancel</button>
+      <button id="confirm-ok" class="btn btn-danger" type="button">Remove</button>
+    </div>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>
