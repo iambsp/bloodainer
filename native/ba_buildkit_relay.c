@@ -151,6 +151,8 @@ static int connect_guest_sock(const char *path, int timeout_ms, int *err_out) {
 
     int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
     if (rc < 0 && errno != EINPROGRESS) {
+        fprintf(stderr, "BUILDKIT_RELAY connect failed path=%s errno=%d (%s)\n",
+                path, errno, strerror(errno));
         close(fd);
         *err_out = -3;
         return -1;
@@ -159,6 +161,8 @@ static int connect_guest_sock(const char *path, int timeout_ms, int *err_out) {
         struct pollfd pfd = { .fd = fd, .events = POLLOUT, .revents = 0 };
         int prc = poll(&pfd, 1, timeout_ms);
         if (prc <= 0) {
+            fprintf(stderr, "BUILDKIT_RELAY connect poll failed path=%s prc=%d errno=%d (%s)\n",
+                    path, prc, errno, strerror(errno));
             close(fd);
             *err_out = -3;
             return -1;
@@ -166,6 +170,8 @@ static int connect_guest_sock(const char *path, int timeout_ms, int *err_out) {
         int so_err = 0;
         socklen_t slen = sizeof(so_err);
         if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &slen) != 0 || so_err != 0) {
+            fprintf(stderr, "BUILDKIT_RELAY connect SO_ERROR path=%s so_err=%d (%s)\n",
+                    path, so_err, strerror(so_err));
             close(fd);
             *err_out = -3;
             return -1;
