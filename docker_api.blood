@@ -2836,6 +2836,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         if (st.runs[i].child_pid > 0) {
             let _ = stop_published_run(mut st, i, 15)
         }
+        remove_container_endpoints(mut st, id.clone())
         if (st.runs[i].attach_fd >= 0) { let _ = BaNative.runtime_close(st.runs[i].attach_fd) }
         if (st.runs[i].wait_fd >= 0) {
             let reply = std.bytes.of_str(if (st.runs[i].wait_libpod) { "125" }
