@@ -1,0 +1,654 @@
+{
+  "row_set": "docker_engine_api",
+  "count": 108,
+  "rows": [
+    {
+      "id": "DELETE /configs/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "DELETE /containers/{id}",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:509"
+    },
+    {
+      "id": "DELETE /images/{name}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "DELETE /networks/{id}",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:601"
+    },
+    {
+      "id": "DELETE /nodes/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "DELETE /plugins/{name}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "DELETE /secrets/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "DELETE /services/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "DELETE /volumes/{name}",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:641"
+    },
+    {
+      "id": "GET /_ping",
+      "kind": "method_path",
+      "status": "live_verified",
+      "evidence": "docker_api.blood:296"
+    },
+    {
+      "id": "GET /configs",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /configs/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /containers/json",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:367"
+    },
+    {
+      "id": "GET /containers/{id}/archive",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /containers/{id}/attach/ws",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /containers/{id}/changes",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /containers/{id}/export",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /containers/{id}/json",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:490"
+    },
+    {
+      "id": "GET /containers/{id}/logs",
+      "kind": "method_path",
+      "status": "stub",
+      "evidence": "docker_api.blood:503"
+    },
+    {
+      "id": "GET /containers/{id}/stats",
+      "kind": "method_path",
+      "status": "stub",
+      "evidence": "docker_api.blood:498"
+    },
+    {
+      "id": "GET /containers/{id}/top",
+      "kind": "method_path",
+      "status": "stub",
+      "evidence": "docker_api.blood:506"
+    },
+    {
+      "id": "GET /distribution/{name}/json",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /events",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:643"
+    },
+    {
+      "id": "GET /exec/{id}/json",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /images/get",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /images/json",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:526"
+    },
+    {
+      "id": "GET /images/search",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /images/{name}/attestations",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /images/{name}/get",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /images/{name}/history",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /images/{name}/json",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /info",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:349"
+    },
+    {
+      "id": "GET /networks",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:552"
+    },
+    {
+      "id": "GET /networks/{id}",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:594"
+    },
+    {
+      "id": "GET /nodes",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /nodes/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /plugins",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /plugins/privileges",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /plugins/{name}/json",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /secrets",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /secrets/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /services",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /services/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /services/{id}/logs",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /swarm",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /swarm/unlockkey",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /system/df",
+      "kind": "method_path",
+      "status": "stub",
+      "evidence": "docker_api.blood:358"
+    },
+    {
+      "id": "GET /tasks",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /tasks/{id}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /tasks/{id}/logs",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "GET /version",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:344"
+    },
+    {
+      "id": "GET /volumes",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:610"
+    },
+    {
+      "id": "GET /volumes/{name}",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:641"
+    },
+    {
+      "id": "HEAD /_ping",
+      "kind": "method_path",
+      "status": "live_verified",
+      "evidence": "docker_api.blood:296"
+    },
+    {
+      "id": "HEAD /containers/{id}/archive",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /auth",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /build",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /build/prune",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /commit",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /configs/create",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /configs/{id}/update",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /containers/create",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:399"
+    },
+    {
+      "id": "POST /containers/prune",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:372"
+    },
+    {
+      "id": "POST /containers/{id}/attach",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /containers/{id}/exec",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /containers/{id}/kill",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:444"
+    },
+    {
+      "id": "POST /containers/{id}/pause",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:459"
+    },
+    {
+      "id": "POST /containers/{id}/rename",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:470"
+    },
+    {
+      "id": "POST /containers/{id}/resize",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /containers/{id}/restart",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:452"
+    },
+    {
+      "id": "POST /containers/{id}/start",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:437"
+    },
+    {
+      "id": "POST /containers/{id}/stop",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:444"
+    },
+    {
+      "id": "POST /containers/{id}/unpause",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:463"
+    },
+    {
+      "id": "POST /containers/{id}/update",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /containers/{id}/wait",
+      "kind": "method_path",
+      "status": "stub",
+      "evidence": "docker_api.blood:467"
+    },
+    {
+      "id": "POST /exec/{id}/resize",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /exec/{id}/start",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /images/create",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:530"
+    },
+    {
+      "id": "POST /images/load",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /images/prune",
+      "kind": "method_path",
+      "status": "stub",
+      "evidence": "docker_api.blood:547"
+    },
+    {
+      "id": "POST /images/{name}/push",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /images/{name}/tag",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /networks/create",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:556"
+    },
+    {
+      "id": "POST /networks/prune",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:572"
+    },
+    {
+      "id": "POST /networks/{id}/connect",
+      "kind": "method_path",
+      "status": "stub",
+      "evidence": "docker_api.blood:598"
+    },
+    {
+      "id": "POST /networks/{id}/disconnect",
+      "kind": "method_path",
+      "status": "stub",
+      "evidence": "docker_api.blood:598"
+    },
+    {
+      "id": "POST /nodes/{id}/update",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /plugins/create",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /plugins/pull",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /plugins/{name}/disable",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /plugins/{name}/enable",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /plugins/{name}/push",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /plugins/{name}/set",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /plugins/{name}/upgrade",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /secrets/create",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /secrets/{id}/update",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /services/create",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /services/{id}/update",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /session",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /swarm/init",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /swarm/join",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /swarm/leave",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /swarm/unlock",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /swarm/update",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "POST /volumes/create",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:614"
+    },
+    {
+      "id": "POST /volumes/prune",
+      "kind": "method_path",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:629"
+    },
+    {
+      "id": "PUT /containers/{id}/archive",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    },
+    {
+      "id": "PUT /volumes/{name}",
+      "kind": "method_path",
+      "status": "missing",
+      "evidence": "docker_api.blood"
+    }
+  ]
+}

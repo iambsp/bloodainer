@@ -1,0 +1,424 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2026-12-30T20:42:41+05:30",
+  "repository": "iambsp/bloodainer",
+  "base_branch": "bloodainer-macos-hvf-shim",
+  "base_sha": "a3346f9",
+  "reviewer": "local-agy-reviewer",
+  "status_legend": {
+    "live_verified": "Executed against real HVF hardware, real docker CLI, or real OS syscall in tests/verify_e2e.sh",
+    "unit_verified": "Covered by Blood unit tests or deterministic pure-function checks only",
+    "mock_control_plane": "Handled in-memory + TSV in docker_api.blood without guest VM/container execution",
+    "helper_only": "Pure parser/validator/formatter exists, not wired into end-to-end runtime path",
+    "stub": "Endpoint or function returns hardcoded empty/static response",
+    "missing": "Not implemented in Bloodainer",
+    "platform_only": "Requires Linux host/systemd/cgroups/namespaces or Apple macOS HVF/APFS",
+    "hosted_or_licensed": "Requires proprietary desktop app, paid license, or hosted cloud service",
+    "unknown": "Not verifiable from read-only review in this session"
+  },
+  "upstream_versions": [
+    {
+      "name": "Docker Engine API",
+      "version": "v1.57",
+      "checked_at": "2026-12-30",
+      "url": "https://docs.docker.com/reference/api/engine/version-history/"
+    },
+    {
+      "name": "Docker Compose",
+      "version": "v5.8.1",
+      "checked_at": "2026-12-30",
+      "url": "https://github.com/docker/compose/releases"
+    },
+    {
+      "name": "Docker Buildx",
+      "version": "v0.39.1",
+      "checked_at": "2026-12-30",
+      "url": "https://github.com/docker/buildx/releases"
+    },
+    {
+      "name": "Moby BuildKit",
+      "version": "v0.35.2",
+      "checked_at": "2026-12-30",
+      "url": "https://github.com/moby/buildkit/releases"
+    },
+    {
+      "name": "Podman / Libpod API",
+      "version": "v6.2.1 (API v6.0.0)",
+      "checked_at": "2026-12-30",
+      "url": "https://docs.podman.io/"
+    },
+    {
+      "name": "OCI Runtime Spec",
+      "version": "v1.3.0",
+      "checked_at": "2026-12-30",
+      "url": "https://github.com/opencontainers/runtime-spec"
+    },
+    {
+      "name": "OCI Image Spec",
+      "version": "v1.1.1",
+      "checked_at": "2026-12-30",
+      "url": "https://github.com/opencontainers/image-spec"
+    },
+    {
+      "name": "OCI Distribution Spec",
+      "version": "v1.1.1",
+      "checked_at": "2026-12-30",
+      "url": "https://github.com/opencontainers/distribution-spec"
+    }
+  ],
+  "coverage_summary": {
+    "total_items": 38,
+    "live_verified": 4,
+    "unit_verified": 2,
+    "mock_control_plane": 6,
+    "helper_only": 5,
+    "stub": 4,
+    "missing": 13,
+    "hosted_or_licensed": 2,
+    "platform_only": 2
+  },
+  "items": [
+    {
+      "id": "eng-ping",
+      "domain": "engine-api",
+      "surface": "GET/HEAD /_ping",
+      "upstream": "Docker Engine API v1.57",
+      "status": "live_verified",
+      "evidence": "docker_api.blood:296-301",
+      "notes": "Returns OK / 200 text/plain; used by docker CLI handshake."
+    },
+    {
+      "id": "eng-version",
+      "domain": "engine-api",
+      "surface": "GET /version",
+      "upstream": "Docker Engine API v1.57",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:344-347",
+      "notes": "Returns hardcoded ApiVersion 1.45 and stale GitCommit bloodainer-0.2.0 despite package.blood version 0.9.5."
+    },
+    {
+      "id": "eng-info",
+      "domain": "engine-api",
+      "surface": "GET /info",
+      "upstream": "Docker Engine API v1.57",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:349-356",
+      "notes": "Reports real host mem/ncpu and in-memory counts; Driver=overlay2 and CgroupVersion=2 are static."
+    },
+    {
+      "id": "eng-df",
+      "domain": "engine-api",
+      "surface": "GET /system/df",
+      "upstream": "Docker Engine API v1.57",
+      "status": "stub",
+      "evidence": "docker_api.blood:358-364",
+      "notes": "Returns empty Images/Containers/Volumes arrays and LayersSize:0 with summary counts."
+    },
+    {
+      "id": "eng-events",
+      "domain": "engine-api",
+      "surface": "GET /events",
+      "upstream": "Docker Engine API v1.57",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:643-645",
+      "notes": "Returns buffered NDJSON snapshot and closes connection; no streaming follow or filtering or v1.57 restarting attribute."
+    },
+    {
+      "id": "ba-telemetry",
+      "domain": "bloodainer-ext",
+      "surface": "GET /_bloodainer/health, /memory, POST /reclaim",
+      "upstream": "Bloodainer extension",
+      "status": "live_verified",
+      "evidence": "docker_api.blood:303-341; tests/verify_e2e.sh:146-150",
+      "notes": "Reports real GCD pressure and Mach memory stats; reclaim endpoint steps pure controller without signaling guest VM."
+    },
+    {
+      "id": "ctr-create",
+      "domain": "containers",
+      "surface": "POST /containers/create",
+      "upstream": "Docker/Podman",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:399-428",
+      "notes": "Stores ContainerRec in memory/TSV; ignores Cmd, Entrypoint, Env, Mounts, Binds, Ports, NetworkConfig, Labels, Umask."
+    },
+    {
+      "id": "ctr-list",
+      "domain": "containers",
+      "surface": "GET /containers/json",
+      "upstream": "Docker/Podman",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:367-370",
+      "notes": "Supports all= query param only; ignores filters (label, annotation, status, name)."
+    },
+    {
+      "id": "ctr-lifecycle",
+      "domain": "containers",
+      "surface": "POST /containers/{id}/start|stop|kill|restart|pause|unpause|rename|wait, DELETE /containers/{id}",
+      "upstream": "Docker/Podman",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:430-523",
+      "notes": "Updates in-memory state string and persists TSV only; does not boot VM or signal guest PID."
+    },
+    {
+      "id": "ctr-logs",
+      "domain": "containers",
+      "surface": "GET /containers/{id}/logs",
+      "upstream": "Docker/Podman",
+      "status": "stub",
+      "evidence": "docker_api.blood:503-505",
+      "notes": "Always returns empty 200 application/vnd.docker.raw-stream; encode_docker_log_frame in docker_api_bridge.blood is unused."
+    },
+    {
+      "id": "ctr-stats",
+      "domain": "containers",
+      "surface": "GET /containers/{id}/stats",
+      "upstream": "Docker/Podman",
+      "status": "stub",
+      "evidence": "docker_api.blood:498-502",
+      "notes": "Always returns usage:0, pids:0; build_container_stats_json in docker_api_bridge.blood is unused."
+    },
+    {
+      "id": "ctr-top",
+      "domain": "containers",
+      "surface": "GET /containers/{id}/top",
+      "upstream": "Docker/Podman",
+      "status": "stub",
+      "evidence": "docker_api.blood:506-508",
+      "notes": "Always returns empty Processes:[]."
+    },
+    {
+      "id": "ctr-exec-attach",
+      "domain": "containers",
+      "surface": "POST /containers/{id}/exec, /exec/{id}/start, /attach, PTY resize",
+      "upstream": "Docker/Podman",
+      "status": "missing",
+      "evidence": "docker_api.blood:522",
+      "notes": "Not wired in docker_api.blood; agent_cmd_exec_start exists only as string formatter in docker_api_bridge.blood:26."
+    },
+    {
+      "id": "ctr-cp-archive",
+      "domain": "containers",
+      "surface": "GET/PUT /containers/{id}/archive, export, commit, diff, update",
+      "upstream": "Docker/Podman",
+      "status": "missing",
+      "evidence": "docker_api.blood:522",
+      "notes": "No archive/tar streaming or container filesystem mutation."
+    },
+    {
+      "id": "img-pull-create",
+      "domain": "images",
+      "surface": "POST /images/create (pull), GET /images/json, POST /images/prune",
+      "upstream": "Docker/Podman/OCI Distribution v1.1.1",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:526-549",
+      "notes": "Registers ref string only with explicit message OCI pull pending guest kernel; prune is a no-op."
+    },
+    {
+      "id": "img-oci-helpers",
+      "domain": "images",
+      "surface": "OCI ref parser, Bearer challenge parser, arm64 selector, tar path validator, HTTPS fetch",
+      "upstream": "OCI Image v1.1.1 / Distribution v1.1.1",
+      "status": "helper_only",
+      "evidence": "oci.blood:1-287; main.blood:246-288",
+      "notes": "Strong pure validators + CommonCrypto sha256 + curl --proto =https; not wired into docker_api.blood pull."
+    },
+    {
+      "id": "img-push-tag-build",
+      "domain": "images",
+      "surface": "POST /images/{name}/push, /tag, /build, GET /images/{name}/attestations",
+      "upstream": "Docker Engine API v1.57",
+      "status": "missing",
+      "evidence": "docker_api.blood:526-549",
+      "notes": "No registry push, image tagging, Dockerfile/Containerfile build, or attestation support."
+    },
+    {
+      "id": "net-crud",
+      "domain": "networking",
+      "surface": "GET /networks, POST /networks/create, GET/DELETE /networks/{id}, connect/disconnect, prune",
+      "upstream": "Docker/Podman",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:552-607",
+      "notes": "In-memory/TSV records only; connect/disconnect return 200 empty body with no actual veth/bridge/NAT wiring."
+    },
+    {
+      "id": "net-virtio",
+      "domain": "networking",
+      "surface": "virtio-net v2 device + rootless ARP/port-forward/DNS",
+      "upstream": "Virtio v1.2",
+      "status": "helper_only",
+      "evidence": "native/ba_shim.c:1398-1486, 1711-1842, 2070-2106",
+      "notes": "Live probe/MAC/SPI 51 test and ARP/DNS helpers exist, but slot 3 QUEUE_NOTIFY is not handled in ba_hvf_boot_kernel_initrd."
+    },
+    {
+      "id": "vol-crud",
+      "domain": "volumes",
+      "surface": "GET /volumes, POST /volumes/create, GET/DELETE /volumes/{name}, prune",
+      "upstream": "Docker/Podman",
+      "status": "mock_control_plane",
+      "evidence": "docker_api.blood:610-641",
+      "notes": "Stores VolumeRec in memory/TSV only; Mountpoint path is not created or mounted."
+    },
+    {
+      "id": "vol-virtiofs",
+      "domain": "volumes",
+      "surface": "virtio-fs bind-mount allowlist + O_NOFOLLOW opener",
+      "upstream": "Virtio-fs / host bind mounts",
+      "status": "helper_only",
+      "evidence": "virtio_fs.blood:1-57; native/ba_shim.c:1488-1528",
+      "notes": "Allowlist + O_NOFOLLOW exist, but no virtio-fs MMIO slot in fdt.blood or ba_hvf_boot_kernel_initrd."
+    },
+    {
+      "id": "vmm-hvf-core",
+      "domain": "vmm-runtime",
+      "surface": "HVF guest execution, PL011, GICv3, RemapZero, GCD pressure",
+      "upstream": "Apple Hypervisor.framework",
+      "status": "live_verified",
+      "evidence": "native/ba_shim.c:181-780; tests/verify_e2e.sh:25-45",
+      "notes": "All device probe tests exist and are called by tests/verify_e2e.sh."
+    },
+    {
+      "id": "vmm-kernel-boot",
+      "domain": "vmm-runtime",
+      "surface": "ARM64 Linux 6.18.71 boot with initramfs",
+      "upstream": "Linux ARM64 boot protocol",
+      "status": "live_verified",
+      "evidence": "fdt.blood:1-308; kernel_image.blood:1-81; native/ba_shim.c:1844-2152",
+      "notes": "Single vCPU hardcoded in ba_hvf_boot_kernel_initrd; slot 0 reads only 1st descriptor; slots 2 (vsock) & 3 (net) have no QUEUE_NOTIFY."
+    },
+    {
+      "id": "vmm-vsock-bridge",
+      "domain": "vmm-runtime",
+      "surface": "virtio-vsock mux + guest PID 1 agent bridge",
+      "upstream": "Bloodainer internal",
+      "status": "helper_only",
+      "evidence": "vsock.blood:1-101; docker_api_bridge.blood:1-38; guest/bloodainer-agent.c:1-118",
+      "notes": "Mux test runs in-memory on host; guest/bloodainer-agent.c runs PING and immediately calls reboot(RB_POWER_OFF)."
+    },
+    {
+      "id": "vmm-reclaim-clock",
+      "domain": "vmm-runtime",
+      "surface": "3-tier zero-alloc reclaim controller + sleep/wake clock sync",
+      "upstream": "Bloodainer internal",
+      "status": "unit_verified",
+      "evidence": "reclaim.blood:1-244; clock_sync.blood:1-33",
+      "notes": "Pure Blood logic verified by unit tests; not wired to a live guest PSI loop."
+    },
+    {
+      "id": "vmm-oci-spec",
+      "domain": "vmm-runtime",
+      "surface": "OCI Runtime Spec v1.2 config.json + default seccomp policy",
+      "upstream": "OCI Runtime Spec v1.3.0",
+      "status": "unit_verified",
+      "evidence": "oci.blood:230-287; seccomp_policy.blood:1-78",
+      "notes": "Generates valid OCI v1.2 JSON with noNewPrivileges and blocked syscalls; not consumed by guest PID 1."
+    },
+    {
+      "id": "cmp-compose",
+      "domain": "compose",
+      "surface": "docker compose up/down/ls/logs/build/exec/watch",
+      "upstream": "Docker Compose v5.8.1",
+      "status": "missing",
+      "evidence": "README.md:145",
+      "notes": "Only read-only docker compose ls works indirectly via empty container labels; no compose orchestration or networking."
+    },
+    {
+      "id": "bld-buildx-buildkit",
+      "domain": "build",
+      "surface": "docker buildx / BuildKit / buildah / multi-stage / cache mounts / secrets",
+      "upstream": "Buildx v0.39.1 / BuildKit v0.35.2",
+      "status": "missing",
+      "evidence": "docker_api.blood",
+      "notes": "No /build endpoint, no BuildKit grpc/session, no Containerfile parser."
+    },
+    {
+      "id": "bld-multiarch",
+      "domain": "multiarch",
+      "surface": "Multi-arch image pull/run (amd64 on arm64 via Rosetta/binfmt/QEMU)",
+      "upstream": "Docker/Podman/OrbStack",
+      "status": "missing",
+      "evidence": "oci.blood:156-180",
+      "notes": "oci.blood explicitly selects linux/arm64 only and rejects other platforms."
+    },
+    {
+      "id": "pod-libpod",
+      "domain": "podman",
+      "surface": "Podman Libpod REST API (/v*/libpod/*) & pods CRUD",
+      "upstream": "Podman v6.2.1 / API v6.0.0",
+      "status": "missing",
+      "evidence": "docker_api.blood",
+      "notes": "Only Docker-compatible paths exist; no /libpod/ prefix or pod/infra-container model."
+    },
+    {
+      "id": "pod-kube",
+      "domain": "podman",
+      "surface": "podman kube play/generate/down",
+      "upstream": "Podman v6.2.1",
+      "status": "missing",
+      "evidence": "docker_api.blood",
+      "notes": "No Kubernetes YAML ingestion or generation."
+    },
+    {
+      "id": "pod-systemd-quadlet",
+      "domain": "podman",
+      "surface": "systemd / Quadlet / generate systemd",
+      "upstream": "Podman v6.2.1",
+      "status": "platform_only",
+      "evidence": "N/A (Linux systemd)",
+      "notes": "Linux-only host integration; macOS equivalent would be launchd plists (not implemented)."
+    },
+    {
+      "id": "pod-machine",
+      "domain": "podman",
+      "surface": "podman machine init/start/stop/ssh/list",
+      "upstream": "Podman v6.2.1",
+      "status": "missing",
+      "evidence": "main.blood",
+      "notes": "No VM lifecycle CLI subcommands for persistent user VMs."
+    },
+    {
+      "id": "swarm-cluster",
+      "domain": "swarm",
+      "surface": "Docker Swarm (/swarm, /nodes, /services, /tasks, /secrets, /configs, /stack)",
+      "upstream": "Docker Engine API v1.57",
+      "status": "missing",
+      "evidence": "docker_api.blood",
+      "notes": "Out of scope for single-host rootless Mac runtime; explicit non-goal for MVP."
+    },
+    {
+      "id": "plugin-cli",
+      "domain": "plugins",
+      "surface": "Docker Engine /plugins API & CLI plugin discovery",
+      "upstream": "Docker Engine API v1.57",
+      "status": "missing",
+      "evidence": "docker_api.blood",
+      "notes": "No /plugins endpoints or volume/network plugin protocol."
+    },
+    {
+      "id": "desk-docker-desktop",
+      "domain": "desktop",
+      "surface": "Docker Desktop GUI, Extensions, Scout, Gordon, Build Cloud",
+      "upstream": "Docker Desktop",
+      "status": "hosted_or_licensed",
+      "evidence": "README.md:97",
+      "notes": "Proprietary/commercial desktop and cloud features; optional local Bloodainer GUI should target 0600 UDS."
+    },
+    {
+      "id": "desk-orbstack",
+      "domain": "desktop",
+      "surface": "OrbStack Linux machines, Rosetta x86_64, *.orb.local DNS, SSH agent forwarding",
+      "upstream": "OrbStack",
+      "status": "hosted_or_licensed",
+      "evidence": "README.md:97",
+      "notes": "Proprietary Mac stack; Linux machine & local domain conveniences are future roadmap items."
+    },
+    {
+      "id": "plat-macos-hvf",
+      "domain": "platform",
+      "surface": "Apple Silicon Hypervisor.framework + APFS F_PUNCHHOLE + GCD memory pressure + CommonCrypto",
+      "upstream": "macOS 15+ arm64",
+      "status": "platform_only",
+      "evidence": "package.blood:37-41; native/ba_shim.c",
+      "notes": "macOS arm64 only today; Linux KVM backend is documented architecture goal only (docs/ARCHITECTURE.md:16-18)."
+    }
+  ]
+}

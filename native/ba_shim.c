@@ -2779,6 +2779,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                         if (slot == 2 && import_fd < 0 && !serial && !report_fixture) {
                             rval = ba_vsock_mmio_read(&vsock_dev, off);
                         }
+>>>>>>> buildkit-relay
                     }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }

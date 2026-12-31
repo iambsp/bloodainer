@@ -846,7 +846,7 @@ pub fn main() -> u8 {
                 let mem = BaNative.host_mem_bytes()
                 let cpus = BaNative.hvf_max_vcpus()
                 let uid = BaNative.geteuid()
-                provide { BuildApiNative, ImageNative, ImageRegistryNative, PortChildNative } {
+                provide { BuildApiNative, BuildKitRelayNative, ImageNative, ImageRegistryNative, PortChildNative } {
                     if (args.len() != 3 && args.len() != 5) {
                         std.sys.Stdio.eprintln("usage: bloodainer docker-api <socket> <state.tsv> [<Image> <base-initramfs>]")
                         return 2

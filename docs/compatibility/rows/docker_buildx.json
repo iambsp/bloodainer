@@ -1,0 +1,108 @@
+{
+  "row_set": "docker_buildx",
+  "count": 17,
+  "rows": [
+    {
+      "id": "docker buildx bake",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx build",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx create",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx dap",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx dial-stdio",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx du",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx history",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx imagetools",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx inspect",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx ls",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx policy",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx prune",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx replay",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx rm",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx stop",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx use",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    },
+    {
+      "id": "docker buildx version",
+      "kind": "cli_command",
+      "status": "missing",
+      "evidence": "local docker buildx --help (max_depth=1)"
+    }
+  ]
+}

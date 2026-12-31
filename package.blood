@@ -15,6 +15,9 @@ Package {
             "ba_api_stage",
             "ba_api_cleanup",
             "ba_api_commit_layout",
+            "ba_buildkit_relay_start",
+            "ba_buildkit_relay_stop_all",
+            "ba_buildkit_relay_active",
             "ba_geteuid",
             "ba_unlink_path",
             "ba_set_sock_timeouts",
@@ -77,7 +80,7 @@ Package {
             "ba_set_pcore_qos",
         ]
         macos: Link {
-            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_image_pull.c", "native/ba_build_api.c", "native/ba_port_child.c"]
+            c_sources: ["native/ba_shim.c", "native/ba_image.c", "native/ba_image_pull.c", "native/ba_build_api.c", "native/ba_port_child.c", "native/ba_buildkit_relay.c"]
             c_flags: ["-O3", "-Wall", "-Wextra"]
             libs: ["z"]
             frameworks: ["Hypervisor"]
