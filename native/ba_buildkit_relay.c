@@ -390,8 +390,9 @@ int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t
     s->guest_fd = guest_fd;
     s->idle_timeout_ms = configured_idle_timeout_ms();
     const char *strip_head = getenv("BLOODAINER_BUILDKIT_STRIP_HEAD");
-    int should_strip = (strip_head && strip_head[0] == '1' && head && head_len >= 10 &&
-                        memcmp(head, "POST /grpc", 10) == 0);
+    int should_strip = (strip_head && strip_head[0] == '1' && head &&
+                        ((head_len >= 10 && memcmp(head, "POST /grpc", 10) == 0) ||
+                         (head_len >= 13 && memcmp(head, "POST /session", 13) == 0)));
     if (!should_strip && head && head_len > 0) {
         (void)ring_push(&s->c2g, head, (size_t)head_len);
     }
