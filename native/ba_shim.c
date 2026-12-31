@@ -84,6 +84,27 @@ static uint64_t ba_telemetry_ingest_line(const char *line, uint64_t now, uint64_
                                       retry_ns, out_reject_code);
 }
 
+typedef struct {
+    bool     enabled;
+    uint64_t expected_instance;
+    uint64_t last_seq;
+    uint64_t last_sample_ns;
+    uint64_t retry_ns;
+    uint64_t samples_rx;
+    uint64_t samples_accepted;
+    uint64_t samples_rejected;
+    uint32_t last_some_bps;
+    uint32_t last_full_bps;
+    uint32_t last_reject_code;
+    uint32_t active_guest_port;
+    uint32_t fwd_cnt;
+    char     line[256];
+    size_t   line_len;
+    bool     overflow;
+} ba_telemetry_rx_t;
+
+static ba_telemetry_rx_t g_telemetry_rx = {0};
+
 static uint64_t now_ns(void);
 
 int32_t ba_pressure_init(void);
@@ -2033,6 +2054,90 @@ static bool ba_vsock_bridge_send_op(ba_vsock_dev_t *d, uint8_t *hva, uint64_t ra
     return ba_vsock_push_rx(d, hva, ram_base, ram_sz, &h, payload, plen);
 }
 
+static void ba_telemetry_rx_send_op(ba_vsock_dev_t *d, uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
+                                    uint32_t guest_port, uint16_t op, uint32_t flags) {
+    ba_vsock_pkt_hdr_t h;
+    memset(&h, 0, sizeof(h));
+    h.src_cid = BA_VSOCK_HOST_CID;
+    h.dst_cid = BA_VSOCK_GUEST_CID;
+    h.src_port = BA_TELEMETRY_VSOCK_PORT;
+    h.dst_port = guest_port;
+    h.type = BA_VSOCK_TYPE_STREAM;
+    h.op = op;
+    h.flags = flags;
+    h.buf_alloc = BA_VSOCK_G2H_CAP;
+    h.fwd_cnt = g_telemetry_rx.fwd_cnt;
+    (void)ba_vsock_push_rx(d, hva, ram_base, ram_sz, &h, NULL, 0);
+}
+
+static void ba_telemetry_rx_handle_pkt(ba_vsock_dev_t *d, uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
+                                       const ba_vsock_pkt_hdr_t *hdr, const uint8_t *payload, uint32_t plen) {
+    if (hdr->op == BA_VSOCK_OP_REQUEST) {
+        g_telemetry_rx.active_guest_port = hdr->src_port;
+        g_telemetry_rx.fwd_cnt = 0;
+        g_telemetry_rx.line_len = 0;
+        g_telemetry_rx.overflow = false;
+        ba_telemetry_rx_send_op(d, hva, ram_base, ram_sz, hdr->src_port, BA_VSOCK_OP_RESPONSE, 0);
+        fprintf(stderr, "TELEMETRY_RX connected gport=%u hport=%u\n", hdr->src_port, BA_TELEMETRY_VSOCK_PORT);
+        return;
+    }
+    if (hdr->op == BA_VSOCK_OP_CREDIT_REQUEST) {
+        ba_telemetry_rx_send_op(d, hva, ram_base, ram_sz, hdr->src_port, BA_VSOCK_OP_CREDIT_UPDATE, 0);
+        return;
+    }
+    if (hdr->op == BA_VSOCK_OP_RW && plen > 0) {
+        g_telemetry_rx.fwd_cnt += plen;
+        for (uint32_t i = 0; i < plen; ++i) {
+            uint8_t ch = payload[i];
+            if (ch == '\r') continue;
+            if (ch == '\n') {
+                g_telemetry_rx.line[g_telemetry_rx.line_len] = '\0';
+                if (!g_telemetry_rx.overflow && g_telemetry_rx.line_len > 0) {
+                    const uint64_t now = now_ns();
+                    uint32_t reject_code = 0;
+                    // Safety gates remain strictly enforced: active vsock transport means dma_idle=0.
+                    uint64_t allowance = ba_telemetry_ingest_line(
+                        g_telemetry_rx.line, now, now, g_telemetry_rx.expected_instance,
+                        &g_telemetry_rx.last_seq, 1u, 0u, 0u,
+                        &g_telemetry_rx.retry_ns, &reject_code);
+                    g_telemetry_rx.samples_rx++;
+                    g_telemetry_rx.last_sample_ns = now;
+                    g_telemetry_rx.last_reject_code = reject_code;
+                    unsigned long long inst = 0, seq = 0;
+                    unsigned int some_bps = 0, full_bps = 0;
+                    if (sscanf(g_telemetry_rx.line, "PSI_SAMPLE inst=%llu seq=%llu some_bps=%5u full_bps=%5u",
+                               &inst, &seq, &some_bps, &full_bps) == 4) {
+                        g_telemetry_rx.last_some_bps = some_bps;
+                        g_telemetry_rx.last_full_bps = full_bps;
+                    }
+                    if (reject_code == 0) g_telemetry_rx.samples_accepted++;
+                    else g_telemetry_rx.samples_rejected++;
+                    fprintf(stderr, "TELEMETRY_RX sample=%llu line=\"%s\" exp=%llu rc=%u allowance=%llu\n",
+                            (unsigned long long)g_telemetry_rx.samples_rx,
+                            g_telemetry_rx.line,
+                            (unsigned long long)g_telemetry_rx.expected_instance,
+                            reject_code, (unsigned long long)allowance);
+                }
+                g_telemetry_rx.line_len = 0;
+                g_telemetry_rx.overflow = false;
+            } else if (g_telemetry_rx.line_len + 1 < sizeof(g_telemetry_rx.line)) {
+                g_telemetry_rx.line[g_telemetry_rx.line_len++] = (char)ch;
+            } else {
+                g_telemetry_rx.overflow = true;
+            }
+        }
+        ba_telemetry_rx_send_op(d, hva, ram_base, ram_sz, hdr->src_port, BA_VSOCK_OP_CREDIT_UPDATE, 0);
+        return;
+    }
+    if (hdr->op == BA_VSOCK_OP_SHUTDOWN || hdr->op == BA_VSOCK_OP_RST) {
+        if (hdr->op == BA_VSOCK_OP_SHUTDOWN) {
+            ba_telemetry_rx_send_op(d, hva, ram_base, ram_sz, hdr->src_port, BA_VSOCK_OP_RST, 0);
+        }
+        fprintf(stderr, "TELEMETRY_RX closed gport=%u samples_rx=%llu\n",
+                hdr->src_port, (unsigned long long)g_telemetry_rx.samples_rx);
+    }
+}
+
 static void ba_vsock_bridge_handle_guest_pkt(ba_vsock_bridge_t *b, ba_vsock_dev_t *d,
                                              uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
                                              const ba_vsock_pkt_hdr_t *hdr, const uint8_t *payload, uint32_t plen) {
@@ -2147,6 +2252,9 @@ static void ba_vsock_process_tx_bridge(ba_vsock_bridge_t *b, ba_vsock_dev_t *d,
 
             if (h.dst_port == BA_VSOCK_HOST_PORT && h.src_port == BA_VSOCK_GUEST_PORT) {
                 ba_vsock_handle_guest_pkt(d, hva, ram_base, ram_sz, &h, pkt + BA_VSOCK_HDR_LEN, plen);
+            } else if (h.dst_port == BA_TELEMETRY_VSOCK_PORT && g_telemetry_rx.enabled) {
+                d->tx_pkts++;
+                ba_telemetry_rx_handle_pkt(d, hva, ram_base, ram_sz, &h, pkt + BA_VSOCK_HDR_LEN, plen);
             } else if (b && b->enabled) {
                 d->tx_pkts++;
                 ba_vsock_bridge_handle_guest_pkt(b, d, hva, ram_base, ram_sz, &h, pkt + BA_VSOCK_HDR_LEN, plen);
@@ -2456,6 +2564,12 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     vdevs[2].device_features = (1ull << 32);                     // VERSION_1
     ba_vsock_dev_t vsock_dev;
     ba_vsock_init(&vsock_dev, getenv("BA_VSOCK_MARKER"));
+    memset(&g_telemetry_rx, 0, sizeof(g_telemetry_rx));
+    const char *tel_inst_env = getenv("BA_TELEMETRY_INSTANCE_ID");
+    if (tel_inst_env && tel_inst_env[0] != '\0') {
+        g_telemetry_rx.expected_instance = strtoull(tel_inst_env, NULL, 0);
+        if (g_telemetry_rx.expected_instance != 0) g_telemetry_rx.enabled = true;
+    }
     ba_vsock_bridge_t vsock_bridge;
     memset(&vsock_bridge, 0, sizeof(vsock_bridge));
     vsock_bridge.listen_fd = -1;
@@ -2469,7 +2583,24 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
         if (ba_vsock_bridge_open(&vsock_bridge, getenv("BA_VSOCK_UDS_PATH"), gport) != 0) {
             goto cleanup;
         }
-        if (vsock_bridge.enabled) {
+        if (g_telemetry_rx.enabled) {
+        const uint64_t end_now = now_ns();
+        uint64_t stale_allow = ba_report_psi_allowance(end_now, g_telemetry_rx.last_sample_ns,
+                                                       g_telemetry_rx.last_some_bps,
+                                                       g_telemetry_rx.last_full_bps,
+                                                       &g_telemetry_rx.retry_ns);
+        uint64_t age_ms = (g_telemetry_rx.last_sample_ns > 0 && end_now >= g_telemetry_rx.last_sample_ns)
+                              ? (end_now - g_telemetry_rx.last_sample_ns) / 1000000ull
+                              : 0ull;
+        fprintf(stderr, "TELEMETRY_STATS enabled=1 rx=%llu accepted=%llu rejected=%llu last_rc=%u age_ms=%llu stale_allowance=%llu\n",
+                (unsigned long long)g_telemetry_rx.samples_rx,
+                (unsigned long long)g_telemetry_rx.samples_accepted,
+                (unsigned long long)g_telemetry_rx.samples_rejected,
+                g_telemetry_rx.last_reject_code,
+                (unsigned long long)age_ms,
+                (unsigned long long)stale_allow);
+    }
+    if (vsock_bridge.enabled) {
             if (pthread_create(&bridge_thread, NULL, ba_vsock_poll_thread, &bridge_ctx) != 0) {
                 goto cleanup;
             }
@@ -2790,7 +2921,24 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                             } else if (val == 2u) {
                                 vsock_dev.event_notifies++;
                             }
-                            if (vsock_bridge.enabled) {
+                            if (g_telemetry_rx.enabled) {
+        const uint64_t end_now = now_ns();
+        uint64_t stale_allow = ba_report_psi_allowance(end_now, g_telemetry_rx.last_sample_ns,
+                                                       g_telemetry_rx.last_some_bps,
+                                                       g_telemetry_rx.last_full_bps,
+                                                       &g_telemetry_rx.retry_ns);
+        uint64_t age_ms = (g_telemetry_rx.last_sample_ns > 0 && end_now >= g_telemetry_rx.last_sample_ns)
+                              ? (end_now - g_telemetry_rx.last_sample_ns) / 1000000ull
+                              : 0ull;
+        fprintf(stderr, "TELEMETRY_STATS enabled=1 rx=%llu accepted=%llu rejected=%llu last_rc=%u age_ms=%llu stale_allowance=%llu\n",
+                (unsigned long long)g_telemetry_rx.samples_rx,
+                (unsigned long long)g_telemetry_rx.samples_accepted,
+                (unsigned long long)g_telemetry_rx.samples_rejected,
+                g_telemetry_rx.last_reject_code,
+                (unsigned long long)age_ms,
+                (unsigned long long)stale_allow);
+    }
+    if (vsock_bridge.enabled) {
                                 ba_vsock_bridge_pump(&vsock_bridge, &vsock_dev, hva, ram_base, ram_sz);
                             }
                             ba_vsock_probe_tick(&vsock_dev, hva, ram_base, ram_sz);
@@ -2882,6 +3030,23 @@ cleanup:
         atomic_store(&vsock_bridge.stop, true);
         ba_vsock_bridge_wake(&vsock_bridge);
         (void)pthread_join(bridge_thread, NULL);
+    }
+    if (g_telemetry_rx.enabled) {
+        const uint64_t end_now = now_ns();
+        uint64_t stale_allow = ba_report_psi_allowance(end_now, g_telemetry_rx.last_sample_ns,
+                                                       g_telemetry_rx.last_some_bps,
+                                                       g_telemetry_rx.last_full_bps,
+                                                       &g_telemetry_rx.retry_ns);
+        uint64_t age_ms = (g_telemetry_rx.last_sample_ns > 0 && end_now >= g_telemetry_rx.last_sample_ns)
+                              ? (end_now - g_telemetry_rx.last_sample_ns) / 1000000ull
+                              : 0ull;
+        fprintf(stderr, "TELEMETRY_STATS enabled=1 rx=%llu accepted=%llu rejected=%llu last_rc=%u age_ms=%llu stale_allowance=%llu\n",
+                (unsigned long long)g_telemetry_rx.samples_rx,
+                (unsigned long long)g_telemetry_rx.samples_accepted,
+                (unsigned long long)g_telemetry_rx.samples_rejected,
+                g_telemetry_rx.last_reject_code,
+                (unsigned long long)age_ms,
+                (unsigned long long)stale_allow);
     }
     if (vsock_bridge.enabled) {
         ba_vsock_bridge_dump_stats(&vsock_bridge);
