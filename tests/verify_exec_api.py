@@ -98,17 +98,31 @@ def main():
     repo = Path(__file__).resolve().parent.parent
     engine = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else repo / "bloodainer"
     kernel = Path("/tmp/bloodainer-kernel/Image")
-    initrd = Path("/tmp/bloodainer-kernel/initramfs.cpio.gz")
+    initrd = Path("/tmp/ba-workload-base.gz")
+    if not initrd.is_file():
+        initrd = Path("/tmp/bloodainer-kernel/initramfs.cpio.gz")
+    busybox_apk = kernel.parent / "busybox-static.apk"
+    docker = "/usr/local/bin/docker"
+    podman = "/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman"
     assert engine.is_file(), f"missing engine binary {engine}"
     assert kernel.is_file(), f"missing kernel {kernel}"
     assert initrd.is_file(), f"missing initrd {initrd}"
 
     with tempfile.TemporaryDirectory(prefix="ba-exec-api-", dir="/tmp") as td, ExitStack() as stack:
         root = Path(td)
+        for d in ("home", "config", "docker", "bb-ctx"):
+            (root / d).mkdir()
         sock = root / "engine.sock"
         state = root / "state"
         log_path = root / "daemon.log"
         start_daemon(stack, engine, sock, state, kernel, initrd, log_path)
+        env = {
+            "HOME": str(root / "home"),
+            "XDG_CONFIG_HOME": str(root / "config"),
+            "DOCKER_CONFIG": str(root / "docker"),
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin",
+        }
+        url = f"unix://{sock}"
 
         # 1. Error handling: nonexistent container (Docker & Libpod)
         st, _ = api_json(sock, "POST", "/containers/no-such-ctr/exec", {"Cmd": ["true"]})
@@ -132,6 +146,50 @@ def main():
         st, created = api_json(sock, "POST", "/containers/create?name=exec-test", {"Image": "busybox:latest"})
         assert st == 404, f"expected 404 for missing image, got {st} {created}"
         print("PASS: missing image container create -> 404")
+
+        # 4. Build pinned BusyBox OCI image using classic docker build
+        if busybox_apk.is_file() and Path(docker).is_file():
+            bb_ctx = root / "bb-ctx"
+            bb_bin = subprocess.check_output(["tar", "-xOzf", str(busybox_apk), "bin/busybox.static"])
+            bb_path = bb_ctx / "busybox"
+            bb_path.write_bytes(bb_bin)
+            bb_path.chmod(0o755)
+            (bb_ctx / "Dockerfile").write_text(
+                'FROM scratch\nCOPY busybox /bin/busybox\nENTRYPOINT ["/bin/busybox"]\n'
+            )
+            bb_ref = "localhost/bloodainer-bb:local"
+            b = subprocess.run(
+                [docker, "-H", url, "build", "-t", bb_ref, str(bb_ctx)],
+                capture_output=True, text=True, timeout=30,
+                env=env | {"DOCKER_BUILDKIT": "0"},
+            )
+            assert b.returncode == 0, f"docker build failed: {b.stdout}\n{b.stderr}"
+            print("PASS: built localhost/bloodainer-bb:local via stock docker build")
+
+            # Verify Docker & Libpod exec create/inspect/409 lifecycle against created container
+            st, c = api_json(sock, "POST", "/containers/create?name=exec-ctr", {"Image": bb_ref, "Cmd": ["sh", "-c", "sleep 30"]})
+            assert st == 201 and c and "Id" in c, f"create failed: {st} {c}"
+            cid = c["Id"]
+
+            st, ex_d = api_json(sock, "POST", f"/containers/{cid}/exec", {"Cmd": ["sh", "-c", "echo hi; echo err >&2"]})
+            assert st == 201 and ex_d and "Id" in ex_d, f"docker exec create failed: {st} {ex_d}"
+            eid_d = ex_d["Id"]
+
+            st, ins_d = api_json(sock, "GET", f"/exec/{eid_d}/json")
+            assert st == 200 and ins_d["ID"] == eid_d and ins_d["Running"] is False and ins_d["ExitCode"] == 0, ins_d
+            assert ins_d["ContainerID"] == cid, ins_d
+
+            st, ex_l = api_json(sock, "POST", f"/libpod/containers/{cid}/exec", {"Cmd": ["id"]})
+            assert st == 201 and ex_l and "Id" in ex_l, f"libpod exec create failed: {st} {ex_l}"
+            eid_l = ex_l["Id"]
+
+            st, ins_l = api_json(sock, "GET", f"/libpod/exec/{eid_l}/json")
+            assert st == 200 and ins_l["ID"] == eid_l and ins_l["Running"] is False and ins_l["ExitCode"] == 0, ins_l
+
+            st, _ = api_json(sock, "POST", f"/exec/{eid_d}/start", {"Detach": False})
+            assert st == 409, f"expected 409 without active BAV1 socket, got {st}"
+            print(f"PASS: Docker & Libpod exec create/inspect/409 verified (eid_d={eid_d}, eid_l={eid_l})")
+
         print("PASS: verify_exec_api.py completed")
 
 
