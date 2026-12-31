@@ -124,45 +124,44 @@ chmod 0755 "$ROOT/init"
 
 # 3. Start guest VM with vsock-pump bridge on $R/vsock.sock (port 1025).
 VSOCK_SOCK="$R/vsock.sock"
-BA_VSOCK_UDS_PATH="$VSOCK_SOCK" BA_VSOCK_GUEST_PORT=1025 BA_BOOT_TIMEOUT_SEC=120 \
+BA_VSOCK_UDS_PATH="$VSOCK_SOCK" BA_VSOCK_GUEST_PORT=1025 BA_BOOT_TIMEOUT_SEC=30 \
   "$BIN" guest-disk "$K_DIR/Image" "$INITRD" "$DISK_IMG" open > "$R/vm.log" 2>&1 &
 VM_PID=$!
-for _ in {1..100}; do
-  if ! kill -0 "$VM_PID" 2>/dev/null; then
-    wait "$VM_PID" || vm_rc=$?
-    echo "VM EXITED EARLY rc=${vm_rc:-0}" >&2
-    cat "$R/vm.log" >&2 || true
-    exit 1
-  fi
-  if [[ -S "$VSOCK_SOCK" ]]; then
-    if python3 - "$VSOCK_SOCK" <<'PROBE' 2>/dev/null
-import socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(0.5)
-try:
-    s.connect(sys.argv[1])
-    s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
-    data = s.recv(9)
-    # HTTP/2 SETTINGS frame has type=0x04 at byte 3
-    if len(data) >= 9 and data[3] == 0x04:
-        sys.exit(0)
-finally:
-    s.close()
+python3 - "$VSOCK_SOCK" "$VM_PID" <<'READY'
+import os, socket, sys, time
+path, pid = sys.argv[1], int(sys.argv[2])
+t0 = time.monotonic()
+deadline = t0 + 15.0
+while time.monotonic() < deadline:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        print(f"t={time.monotonic()-t0:.3f}s VM exited early", file=sys.stderr)
+        sys.exit(1)
+    if os.path.exists(path):
+        st_before = os.stat(path)
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.5)
+        try:
+            s.connect(path)
+            s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+            data = s.recv(9)
+            if len(data) >= 9 and data[3] == 0x04:
+                s.close()
+                try:
+                    st_after = os.stat(path)
+                    print(f"t={time.monotonic()-t0:.3f}s PROBE_OK ino_before={st_before.st_ino} ino_after={st_after.st_ino} path={path}")
+                except FileNotFoundError:
+                    print(f"t={time.monotonic()-t0:.3f}s PROBE_OK_THEN_GONE ino_before={st_before.st_ino} path={path}")
+                sys.exit(0)
+        except Exception as e:
+            print(f"t={time.monotonic()-t0:.3f}s PROBE_ERR {e!r}", file=sys.stderr, flush=True)
+        finally:
+            s.close()
+    time.sleep(0.1)
+print(f"t={time.monotonic()-t0:.3f}s PROBE_TIMEOUT", file=sys.stderr)
 sys.exit(1)
-PROBE
-    then
-      break
-    fi
-  fi
-  sleep 0.1
-done
-if ! kill -0 "$VM_PID" 2>/dev/null; then
-  wait "$VM_PID" || vm_rc=$?
-  echo "VM EXITED DURING READINESS rc=${vm_rc:-0}" >&2
-  cat "$R/vm.log" >&2 || true
-  exit 1
-fi
-[[ -S "$VSOCK_SOCK" ]]
+READY
 echo "VM READY (vsock_sock=$VSOCK_SOCK, h2 SETTINGS verified)"
 # Verify 3 sequential SETTINGS exchanges survive client disconnect
 for n in 1 2 3; do
@@ -173,15 +172,18 @@ for n in 1 2 3; do
     exit 1
   fi
   if ! python3 - "$VSOCK_SOCK" "$n" <<'PROBE3'
-import socket, sys
+import os, socket, sys, time
+path, n = sys.argv[1], sys.argv[2]
+t0 = time.monotonic()
+print(f"SETTINGS #{n} pre-stat exists={os.path.exists(path)} path={path}", flush=True)
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(2.0)
-s.connect(sys.argv[1])
+s.connect(path)
 s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
 data = s.recv(9)
-assert len(data) >= 9 and data[3] == 0x04, f"SETTINGS #{sys.argv[2]} bad frame: {data!r}"
+assert len(data) >= 9 and data[3] == 0x04, f"SETTINGS #{n} bad frame: {data!r}"
 s.close()
-print(f"SETTINGS_SEQ_{sys.argv[2]}=OK")
+print(f"SETTINGS_SEQ_{n}=OK dt={time.monotonic()-t0:.3f}s", flush=True)
 PROBE3
   then
     kill -0 "$VM_PID" 2>/dev/null && echo "VM STILL ALIVE ON SETTINGS #$n FAIL" >&2 || echo "VM DEAD ON SETTINGS #$n FAIL" >&2
