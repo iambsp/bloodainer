@@ -35,6 +35,7 @@
 #define BA_CGROUP_ROOT      "/sys/fs/cgroup"
 #define BA_PSI_PATH         "/proc/pressure/memory"
 #define BA_VSOCK_PORT       1024u
+#define BA_TELEMETRY_PORT   1026u
 #define BA_MAX_PROCS        32
 #define BA_FRAME_MAGIC      0x42415631u /* "BAV1" */
 #define BA_FRAME_HDR_LEN    16u
@@ -110,6 +111,55 @@ static int read_psi_memory(char *out, size_t cap) {
     out[n] = '\0';
     return (int)n;
 }
+
+static int parse_psi_bps(const char *psi_text, uint32_t *some_bps, uint32_t *full_bps) {
+    unsigned int s_int = 0, s_frac = 0, f_int = 0, f_frac = 0;
+    const char *s = strstr(psi_text, "some avg10=");
+    const char *f = strstr(psi_text, "full avg10=");
+    if (!s || !f) return -1;
+    if (sscanf(s, "some avg10=%u.%2u", &s_int, &s_frac) != 2) return -1;
+    if (sscanf(f, "full avg10=%u.%2u", &f_int, &f_frac) != 2) return -1;
+    *some_bps = s_int * 100u + s_frac;
+    *full_bps = f_int * 100u + f_frac;
+    return 0;
+}
+
+#ifdef __linux__
+static ssize_t write_all(int fd, const void *buf, size_t len);
+
+static int send_psi_telemetry_port1026(uint64_t instance_id, uint32_t count, uint32_t interval_ms) {
+    int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_vm addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.svm_family = AF_VSOCK;
+    addr.svm_cid = VMADDR_CID_HOST;
+    addr.svm_port = BA_TELEMETRY_PORT;
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    char psi[512];
+    char line[160];
+    int sent = 0;
+    for (uint32_t seq = 1; seq <= count; seq++) {
+        uint32_t some_bps = 0, full_bps = 0;
+        if (read_psi_memory(psi, sizeof(psi)) > 0 && parse_psi_bps(psi, &some_bps, &full_bps) == 0) {
+            int n = snprintf(line, sizeof(line),
+                             "PSI_SAMPLE inst=%llu seq=%u some_bps=%u full_bps=%u\n",
+                             (unsigned long long)instance_id, seq, some_bps, full_bps);
+            if (n > 0 && write_all(fd, line, (size_t)n) == (ssize_t)n) {
+                sent++;
+            } else {
+                break;
+            }
+        }
+        if (seq < count && interval_ms > 0) usleep(interval_ms * 1000u);
+    }
+    close(fd);
+    return sent;
+}
+#endif
 
 static int setup_cgroup_v2(const char *cg_name, uint64_t mem_max_bytes, uint64_t mem_low_bytes, uint32_t pids_max) {
     char path[256];
@@ -336,6 +386,26 @@ static int handle_control_cmd(int conn_fd, const char *cmd, char *resp, size_t r
             return -1;
         }
         return 0;
+    }
+    if (strncmp(cmd, "PSI_SEND ", 9) == 0) {
+        unsigned long long inst = 0;
+        unsigned int count = 1, interval_ms = 200;
+        if (sscanf(cmd + 9, "%llu %u %u", &inst, &count, &interval_ms) < 1 || inst == 0 || count == 0 || count > 64) {
+            snprintf(resp, resp_cap, "ERR bad_psi_send_args\n");
+            return -1;
+        }
+#ifdef __linux__
+        int sent = send_psi_telemetry_port1026((uint64_t)inst, count, interval_ms);
+        if (sent > 0) {
+            snprintf(resp, resp_cap, "OK psi_sent=%d port=%u\n", sent, BA_TELEMETRY_PORT);
+            return 0;
+        }
+        snprintf(resp, resp_cap, "ERR psi_send_failed\n");
+        return -1;
+#else
+        snprintf(resp, resp_cap, "ERR unsupported_host\n");
+        return -1;
+#endif
     }
     if (strncmp(cmd, "MEM_RECLAIM ", 12) == 0) {
         uint64_t bytes = strtoull(cmd + 12, NULL, 10);

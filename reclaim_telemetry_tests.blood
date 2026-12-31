@@ -139,3 +139,10 @@ test "active-but-quiet workload stays awake and repeated idle/wake cycles reset 
     assert(s3.warn_streak == 0)
     assert(s3.backoff_ticks == 0)
 }
+
+test "high-bit instance ID matches exactly and reaches DMA gate rc=5" {
+    let inst: u64 = 0xba0123456789abcd
+    let now: u64 = 20000000000
+    assert(validate_guest_telemetry_raw(now, inst, 0, inst, 1, now, 1, 0, 0) == 5)
+    assert(validate_guest_telemetry_raw(now, inst, 0, inst, 1, now, 1, 1, 0) == 0)
+}

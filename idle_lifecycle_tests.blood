@@ -1,0 +1,82 @@
+namespace bloodainer
+
+test "demand launch coalesces concurrent wakes and reconciles clock drift" {
+    let s0 = IdleLeaseState.initial(0)
+    assert(s0.grace_secs == DEFAULT_IDLE_GRACE_SECS)
+    assert(s0.lifecycle == .Stopped)
+
+    let t0: u64 = 100 * NS_PER_SEC
+    let (s1, d1) = acquire_lease(s0, .Container, t0)
+    assert(d1.should_launch == true)
+    assert(d1.coalesced_waiter == false)
+    assert(s1.lifecycle == .Starting)
+    assert(s1.wake_gen == 1)
+
+    // Concurrent build and pending I/O arrive while Starting -> coalesced onto wake_gen 1
+    let (s2, d2) = acquire_lease(s1, .Build, t0 + 1000)
+    assert(d2.should_launch == false)
+    assert(d2.coalesced_waiter == true)
+    let (s3, d3) = acquire_lease(s2, .PendingIo, t0 + 2000)
+    assert(d3.should_launch == false)
+    assert(d3.coalesced_waiter == true)
+    assert(s3.launches == 1)
+    assert(s3.concurrent_wakes_coalesced == 2)
+    assert(s3.total_leases() == 3)
+
+    // Mark VM ready with >500ms clock drift -> triggers clock step
+    let (s4, d4) = mark_vm_ready(s3, t0 + 2 * NS_PER_SEC, t0)
+    assert(s4.lifecycle == .Running)
+    assert(d4.needs_clock_step == true)
+    assert(s4.clock_steps == 1)
+    assert(s4.last_clock_drift_ns == 2 * NS_PER_SEC)
+}
+
+test "release waits for last container, build, or pending IO lease plus grace period" {
+    let s0 = IdleLeaseState.initial(60)
+    let t0: u64 = 10 * NS_PER_SEC
+    let (s1, _) = acquire_lease(s0, .Container, t0)
+    let (s2, _) = acquire_lease(s1, .Build, t0)
+    let (s3, _) = acquire_lease(s2, .PendingIo, t0)
+    let (s4, _) = mark_vm_ready(s3, t0, t0)
+
+    // Release container and build -> pending I/O still holds VM awake
+    let (s5, _) = release_lease(s4, .Container, t0 + 1 * NS_PER_SEC)
+    let (s6, _) = release_lease(s5, .Build, t0 + 2 * NS_PER_SEC)
+    let (s7, d7) = poll_idle_release(s6, t0 + 120 * NS_PER_SEC)
+    assert(d7.should_release == false)
+    assert(s7.lifecycle == .Running)
+
+    // Release last pending I/O -> enters Draining
+    let t_idle = t0 + 121 * NS_PER_SEC
+    let (s8, d8) = release_lease(s7, .PendingIo, t_idle)
+    assert(s8.lifecycle == .Draining)
+    assert(d8.should_release == false)
+
+    // Before 60s grace elapses -> still waiting
+    let (s9, d9) = poll_idle_release(s8, t_idle + 59 * NS_PER_SEC)
+    assert(d9.should_release == false)
+    assert(s9.lifecycle == .Draining)
+
+    // New request during drain cancels drain immediately without relaunch
+    let (s10, d10) = acquire_lease(s9, .Container, t_idle + 59 * NS_PER_SEC)
+    assert(s10.lifecycle == .Running)
+    assert(d10.should_launch == false)
+    assert(s10.launches == 1)
+
+    // Release again and wait full 60s -> releases VM
+    let t_idle2 = t_idle + 70 * NS_PER_SEC
+    let (s11, _) = release_lease(s10, .Container, t_idle2)
+    let (s12, d12) = poll_idle_release(s11, t_idle2 + 60 * NS_PER_SEC)
+    assert(d12.should_release == true)
+    assert(s12.lifecycle == .Stopped)
+    assert(s12.releases == 1)
+}
+
+test "missing telemetry increments gate counter and returns zero allowance" {
+    let s0 = IdleLeaseState.initial(60)
+    let retry_ns: u64 = 0
+    let allow = report_psi_allowance(10000000000, 0, 0, 0, mut retry_ns)
+    assert(allow == 0)
+    let s1 = record_telemetry_gate(s0, allow, 0)
+    assert(s1.missing_telemetry_gates == 1)
+}
