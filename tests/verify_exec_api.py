@@ -260,29 +260,17 @@ def main():
             assert b.returncode == 0, f"docker build failed: {b.stdout}\n{b.stderr}"
             print("PASS: built localhost/bloodainer-bb:local via stock docker build")
 
-            # Verify Docker & Libpod exec create/inspect/409 lifecycle against created container
+            # Verify Docker & Libpod exec create rejects a created (non-running) container with 409
             st, c = api_json(sock, "POST", "/containers/create?name=exec-ctr", {"Image": bb_ref, "Cmd": ["sleep", "30"]})
             assert st == 201 and c and "Id" in c, f"create failed: {st} {c}"
             cid = c["Id"]
 
             st, ex_d = api_json(sock, "POST", f"/containers/{cid}/exec", {"Cmd": ["sh", "-c", "echo hi; echo err >&2"]})
-            assert st == 201 and ex_d and "Id" in ex_d, f"docker exec create failed: {st} {ex_d}"
-            eid_d = ex_d["Id"]
-
-            st, ins_d = api_json(sock, "GET", f"/exec/{eid_d}/json")
-            assert st == 200 and ins_d["ID"] == eid_d and ins_d["Running"] is False and ins_d["ExitCode"] == 0, ins_d
-            assert ins_d["ContainerID"] == cid, ins_d
+            assert st == 409, f"expected 409 for docker exec create on non-running container, got {st} {ex_d}"
 
             st, ex_l = api_json(sock, "POST", f"/libpod/containers/{cid}/exec", {"Cmd": ["id"]})
-            assert st == 201 and ex_l and "Id" in ex_l, f"libpod exec create failed: {st} {ex_l}"
-            eid_l = ex_l["Id"]
-
-            st, ins_l = api_json(sock, "GET", f"/libpod/exec/{eid_l}/json")
-            assert st == 200 and ins_l["ID"] == eid_l and ins_l["Running"] is False and ins_l["ExitCode"] == 0, ins_l
-
-            st, _ = api_json(sock, "POST", f"/exec/{eid_d}/start", {"Detach": False})
-            assert st == 409, f"expected 409 without active BAV1 socket, got {st}"
-            print(f"PASS: Docker & Libpod exec create/inspect/409 verified (eid_d={eid_d}, eid_l={eid_l})")
+            assert st == 409, f"expected 409 for libpod exec create on non-running container, got {st} {ex_l}"
+            print(f"PASS: Docker & Libpod exec create on non-running container rejected with 409 (cid={cid})")
 
             # 5. Live detached container start + stock docker exec / podman exec
             st_start, start_raw = api_req(sock, "POST", f"/containers/{cid}/start")
