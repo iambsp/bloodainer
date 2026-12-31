@@ -269,7 +269,27 @@ pub fn register_network_endpoint(mut st: EngineState, network_id: str, container
     ip
 }
 
-pub fn remove_container_endpoints(mut st: EngineState, container_id: str) {
+priv fn register_compose_endpoints_from_labels(mut st: EngineState, cid: str, cname: str, labels_json: str) {
+    let norm = labels_or_empty(labels_json)
+    let project = match (json_obj_get_str_exact(norm, "com.docker.compose.project")) {
+        .Some(p) => p,
+        .None => return,
+    }
+    let net_name = "${project}_default"
+    if (find_network_idx(st, net_name).is_none()) {
+        return
+    }
+    if (cname.len() > 0) {
+        let _ = register_network_endpoint(mut st, net_name.clone(), cid.clone(), cname)
+    }
+    if (json_obj_get_str_exact(norm, "com.docker.compose.service") is .Some(svc)) {
+        if (svc.len() > 0) {
+            let _ = register_network_endpoint(mut st, net_name, cid, svc)
+        }
+    }
+}
+
+priv fn remove_container_endpoints(mut st: EngineState, container_id: str) {
     let kept = Vec.new<NetworkEndpointRec>()
     for ep in st.endpoints {
         if (ep.container_id != container_id) {
@@ -2424,6 +2444,8 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
     let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\",\"Labels\":$labels}")
     if (!response.starts_with("HTTP/1.1 201")) { return response }
     let id = st.containers[st.containers.len() - 1].id.clone()
+    let cname = st.containers[st.containers.len() - 1].name.clone()
+    register_compose_endpoints_from_labels(mut st, id.clone(), cname, labels)
     let vol_root = if (st.runtime_state_path.len() > 0) { "${st.runtime_state_path}.volumes" } else { "" }
     for m in parsed_vols {
         ensure_volume(mut st, m.volume_name.clone())
