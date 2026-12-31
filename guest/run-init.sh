@@ -25,6 +25,9 @@ case " $("$bb" cat /proc/cmdline) " in
         done
         "$bb" ip link set eth0 up || fail
         "$bb" ip addr add 10.0.2.15/24 dev eth0 || fail
+        "$bb" ip route add default via 10.0.2.2 dev eth0 || true
+        "$bb" mkdir -p /rootfs/etc || true
+        printf 'nameserver 10.0.2.2\n' > /rootfs/etc/resolv.conf || true
         # The point-to-point link belongs to this disposable VM.
         isolation=-mpuf
         ;;
