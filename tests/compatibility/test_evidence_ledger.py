@@ -59,12 +59,15 @@ class EvidenceLedgerTests(unittest.TestCase):
             check_rows_dir=REPO_ROOT / "docs" / "compatibility" / "rows",
         )
         self.assertTrue(ok, errors)
-        self.assertEqual(summary["ledger_entries"], 0)
-        self.assertEqual(summary["defaulted_unverified"], summary["total_upstream_rows"])
+        self.assertEqual(summary["ledger_entries"], len(self.base_ledger["entries"]))
+        self.assertEqual(
+            summary["defaulted_unverified"],
+            summary["total_upstream_rows"] - len(self.base_ledger["entries"]),
+        )
 
     def test_valid_live_entry_passes_matching_commit(self):
         ledger = copy.deepcopy(self.base_ledger)
-        ledger["entries"].append(self._valid_live_entry())
+        ledger["entries"] = [self._valid_live_entry()]
         ok, errors, _, summary = vel.validate_ledger(
             ledger, self.universe, expected_runtime_commit="abc1234"
         )

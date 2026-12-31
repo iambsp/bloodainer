@@ -1,62 +1,46 @@
-# Runtime Evidence Audit Report (Offline Baseline)
+# Runtime Evidence Audit Report (Integrated Binary `f50a436`)
 
 - **Branch**: `runtime-evidence`
 - **Baseline commit**: `8335945` (`parity-review`)
+- **Integrated binary commit**: `f50a436` (tested via verified private copy, original untouched)
+- **SHA256**: `2287b06bdd1dbbbc6e14fe143393b4bd61d3b6f27f1e15af1a9798ad3e5f02c6` (`codesign -v` OK)
 - **Platform**: `darwin-arm64` (Apple Silicon HVF)
-- **Combined binary status**: **Pending** (`task_1ca2161a011e` has not delivered a signed integrated binary yet)
-- **Live HVF validation**: **Pending follow-up** (no real engine, no global state changes, no concurrent HVF load)
+- **Prerequisites reused**:
+  - `/tmp/bloodainer-kernel` (`Image`, `busybox-static.apk`, `linux-virt-6.18.71-r0.apk`)
+  - `/tmp/ba-client-ports-build/adapter.dylib`
+  - `/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman`
 
-## Machine-Readable Evidence Ledger
+## Live Isolated Stock Suite Results
 
-- Ledger: `docs/compatibility/evidence_ledger.json`
-- Validator: `docs/compatibility/validate_evidence_ledger.py`
-- Negative-control tests: `tests/compatibility/test_evidence_ledger.py`
+### 1. `tests/compatibility/run_conformance.sh` (disposable HOME/XDG/DOCKER_CONFIG/UDS)
+Result: **PASS=18 FAIL=4 SKIP=0**
+- **Discovery (live_verified)**: `docker version`, `docker info`, `podman version`, `podman info` (all `rc=0`)
+- **Metadata-only control plane (NOT promoted to live_verified)**: `network-create/ls/rm`, `volume-create/ls/rm` (volume metadata checks only, **not** workload mounts), `container-create/inspect/start/logs-stream/stop/rm`
+- **Empty list (NOT promoted to live_verified)**: `compose-ls` (`rc=0`, empty project list)
+- **Build**: `podman-build-scratch` (`PASS rc=0`); `docker-build-scratch` (`FAIL rc=124` — default BuildKit `docker-container` driver timeout)
+- **Failures**:
+  - `docker-run-exit-37`: `rc=1` (`unable to upgrade to tcp, received 404`)
+  - `docker-build-scratch`: `rc=124` (buildx `docker-container` driver timeout)
+  - `podman-ps`: `rc=125` (`Error: page not found: /libpod/containers/json`)
+  - `podman-run-exit-37`: `rc=125` (`Error: No such local image`)
 
-Current validation result:
-- `upstream=6743` pinned rows across 13 row sets
-- `entries=0` integrated runtime evidence entries (branch-local successes are **not** promoted to integrated passes)
-- `defaulted_unverified=6743`
-- `errors=0`
+### 2. `engine-integration/tests/verify_port_and_binds.py` (sequential, real 7 args)
+- Legacy `DOCKER_BUILDKIT=0 docker build -t localhost/bloodainer-pb:local` (`FROM scratch` + `busybox`): **succeeded**
+- Assertion failure at line 166: `AssertionError: docker: port 8080/tcp was not published`
+- Workload bind-mount and published-port roundtrip did **not** pass on `f50a436`.
 
-## Negative Controls Verified
+## Ledger Validation
 
-Executed via `python3 -m unittest -v tests/compatibility/test_evidence_ledger.py` (7/7 passing):
-1. Baseline ledger passes completeness and defaults all uncovered rows to `unverified`.
-2. Valid `live_verified` entry passes when `runtime_commit`, `platform`, `client_version`, `test_steps`, and `observed_semantics` match.
-3. **Omission**: removing a row from `docker_compose.json` fails validation.
-4. **Orphan evidence**: unknown command/flag/method+path fails validation.
-5. **Stale runtime commit**: mismatched `runtime_commit` against `--expected-runtime-commit` fails validation.
-6. **Stale upstream version**: mismatched `upstream_version` fails validation.
-7. **False promotions**: promoting a row to `live_verified` fails when flagged with any of:
-   - `help_only`
-   - `empty_list` (e.g., empty Compose label lists)
-   - `missing_layer_content`
-   - `fixture_shortcut` (e.g., guest-disk fixture shortcuts)
-   - `metadata_only`
-   - `fallback_builder`
+`docs/compatibility/evidence_ledger.json` was populated ONLY with the 12 tested semantics above:
+- 5 `live_verified`: `docker version`, `docker info`, `podman version`, `podman info`, `podman build` (`FROM scratch`)
+- 3 `mock_control_plane` (not promoted): `docker network create` (`metadata_only`), `docker volume create` (`metadata_only`), `docker compose ls` (`empty_list`)
+- 4 `failed`: `docker run`, `docker build`, `podman ps`, `podman run`
+- 6,731 remaining pinned upstream rows default to `unverified`.
 
-## Exact Integration Invocation (Pending Combined Binary)
+## Gap Summary
 
-Once `task_1ca2161a011e` produces the signed combined binary at `<SIGNED_BIN>` from commit `<COMBINED_SHA>`:
-
-```bash
-# 1. Run black-box conformance suite in disposable private state
-tests/compatibility/run_conformance.sh "<SIGNED_BIN>"
-
-# 2. Validate populated evidence ledger against the exact combined commit
-python3 docs/compatibility/validate_evidence_ledger.py \
-  --ledger docs/compatibility/evidence_ledger.json \
-  --expected-runtime-commit "<COMBINED_SHA>" \
-  --check-rows-dir docs/compatibility/rows
-
-# 3. Re-run row-set completeness and flag-to-command cross-check
-python3 docs/compatibility/compare_inventory.py
-```
-
-## Gap Summary Toward Full Parity Goals
-
-1. **Docker Engine API (`v1.47`) & CLI (`27.x`)**: 108 API paths (2 `live_verified`, 27 `mock_control_plane`, 8 `stub`, 71 `missing` in static row tracking); 281 CLI commands and 1,817 flags remain `unverified` in the integrated ledger.
-2. **Podman (`v5.x` API / `v6.2.1` CLI)**: 62 compat paths (`unverified`), 131 native libpod paths (`missing`), 186 Linux CLI commands (`unverified`), 204 remote CLI commands (`unverified`), and 3,414 flag rows (`unverified` / static linux-vs-remote split).
-3. **Docker Compose (`v2.x`)**: 37 commands (`missing` in static baseline) and 237 flags (`unverified`). Branch-local runs (`compose-live`) are not promoted until re-verified on the combined binary with non-empty label/service semantics.
-4. **Docker Buildx (`v0.x`) / BuildKit**: 33 commands (`missing` in static baseline) and 233 flags (`unverified`). Branch-local runs (`buildkit`, `buildkit-relay`) are not promoted until re-verified with real layer content and without fallback builders.
-5. **OrbStack-class host integration**: Desktop/GUI, macOS system networking/DNS, licensed/hosted features, and full multi-service VM lifecycle parity remain unimplemented or `platform_only` / `hosted_or_licensed` in `INVENTORY.json`.
+1. **Docker Engine API (`v1.47`) & CLI (`27.x`)**: TCP upgrade / attach 404 in `run_conformance.sh` mode; port `8080/tcp` publication missing in `verify_port_and_binds.py`; BuildKit `docker-container` build timeout.
+2. **Podman (`v5.x` API / `v6.2.1` CLI)**: Native libpod `/libpod/containers/json` returns 404; `podman run` fails with `No such local image`.
+3. **Docker Compose (`v2.x`)**: Only empty `compose ls` observed; no live multi-service workload verified.
+4. **Docker Buildx (`v0.x`) / BuildKit**: Legacy `DOCKER_BUILDKIT=0` `FROM scratch` works, but default buildx driver times out.
+5. **OrbStack-class host integration**: Desktop/GUI, macOS DNS/networking, and full multi-service VM lifecycle parity remain unimplemented.
