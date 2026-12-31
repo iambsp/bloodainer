@@ -2771,6 +2771,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                         rval = ba_fs_mmio_read(&fs_mmios[slot - 4], &vdevs[slot], off, 1u << ((syn >> 22) & 3));
                     } else {
                         if (slot == 0 && !serial && disk_fd < 0) rval = ba_balloon_read(&balloon, off);
+                        if (slot == 2 && !serial && import_fd < 0) rval = ba_vsock_mmio_read(&vsock_dev, off);
                         if (slot == 3 && network_enabled) rval = ba_guest_net_read(&net, off);
                         if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
                             if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;
