@@ -289,6 +289,25 @@ priv fn register_compose_endpoints_from_labels(mut st: EngineState, cid: str, cn
     }
 }
 
+priv fn build_container_dns_env(st: EngineState, cid: str) -> str {
+    let net_ids = Vec.new<str>()
+    for ep in st.endpoints {
+        if (ep.container_id == cid && !net_ids.contains(ep.network_id)) {
+            net_ids.push(ep.network_id.clone())
+        }
+    }
+    if (net_ids.len() == 0) {
+        return ""
+    }
+    let out = ""
+    for ep in st.endpoints {
+        if (net_ids.contains(ep.network_id)) {
+            out.push("${ep.alias}=${ep.ipv4}\n")
+        }
+    }
+    out
+}
+
 priv fn remove_container_endpoints(mut st: EngineState, container_id: str) {
     let kept = Vec.new<NetworkEndpointRec>()
     for ep in st.endpoints {
@@ -2612,6 +2631,9 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let binds_str = binds_buf.to_str() catch { _ => "" }
             let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
             let _ = PortChildNative.setenv_binds(c_binds)
+            let dns_str = build_container_dns_env(st, id.clone())
+            let c_dns = std.ffi.CStr.from_str(dns_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid dns env")) }
+            let _ = PortChildNative.setenv_dns(c_dns)
             let pid: i32 = -1
             let out_fd: i32 = -1
             let err_fd: i32 = -1
@@ -2688,6 +2710,9 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                 let binds_str = binds_buf.to_str() catch { _ => "" }
                 let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
                 let _ = PortChildNative.setenv_binds(c_binds)
+            let dns_str = build_container_dns_env(st, id.clone())
+            let c_dns = std.ffi.CStr.from_str(dns_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid dns env")) }
+            let _ = PortChildNative.setenv_dns(c_dns)
                 let pid: i32 = -1
                 let out_fd: i32 = -1
                 let err_fd: i32 = -1

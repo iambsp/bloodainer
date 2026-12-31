@@ -46,6 +46,7 @@ Package {
             "ba_port_child_self_exe",
             "ba_port_child_getenv_adapter",
             "ba_port_child_setenv_binds",
+            "ba_port_child_setenv_dns",
             "ba_port_child_getenv_binds",
             "ba_port_child_spawn",
             "ba_port_child_read",

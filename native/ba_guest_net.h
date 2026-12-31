@@ -5,6 +5,12 @@
 #define BA_NET_FEATURES (BA_VIRTIO_VERSION_1 | (UINT64_C(1) << 5))
 #define BA_NET_HEADER 12u
 #define BA_NET_FRAME 1514u
+#define BA_NET_DNS_MAX 32u
+
+typedef struct {
+    char alias[128];
+    uint8_t ip[4];
+} ba_dns_entry;
 
 extern uint64_t ba_guest_net_classify(const uint8_t *, uint64_t, uint64_t, uint64_t, uint64_t);
 
@@ -18,6 +24,9 @@ typedef struct {
     int fd, backend_fd;
     uint8_t pending[BA_NET_FRAME];
     size_t pending_len;
+    ba_dns_entry dns[BA_NET_DNS_MAX];
+    uint32_t dns_count;
+    bool dns_loaded;
 } ba_guest_net;
 
 static uint32_t ba_guest_net_read(const ba_guest_net *n, uint64_t off) {
@@ -90,7 +99,137 @@ static void ba_net_word_set(uint8_t *p, uint16_t value) {
     p[1] = (uint8_t)value;
 }
 
+static void ba_guest_net_load_dns(ba_guest_net *n) {
+    if (n->dns_loaded) return;
+    n->dns_loaded = true;
+    n->dns_count = 0;
+    const char *env = getenv("BLOODAINER_DNS");
+    if (!env || env[0] == '\0') return;
+    const char *p = env;
+    while (*p && n->dns_count < BA_NET_DNS_MAX) {
+        while (*p == '\n' || *p == ' ' || *p == '\r') p++;
+        if (!*p) break;
+        const char *eq = strchr(p, '=');
+        const char *nl = strchr(p, '\n');
+        if (!eq || (nl && eq > nl)) {
+            if (!nl) break;
+            p = nl + 1;
+            continue;
+        }
+        size_t alen = (size_t)(eq - p);
+        if (alen > 0 && alen < sizeof(n->dns[0].alias)) {
+            unsigned a = 0, b = 0, c = 0, d = 0;
+            if (sscanf(eq + 1, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 &&
+                a <= 255 && b <= 255 && c <= 255 && d <= 255) {
+                ba_dns_entry *e = &n->dns[n->dns_count];
+                for (size_t i = 0; i < alen; i++) {
+                    char ch = p[i];
+                    if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+                    e->alias[i] = ch;
+                }
+                e->alias[alen] = '\0';
+                e->ip[0] = (uint8_t)a;
+                e->ip[1] = (uint8_t)b;
+                e->ip[2] = (uint8_t)c;
+                e->ip[3] = (uint8_t)d;
+                n->dns_count++;
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+}
+
+static bool ba_guest_net_try_dns_reply(ba_guest_net *n, const uint8_t *frame, size_t size) {
+    ba_guest_net_load_dns(n);
+    if (n->dns_count == 0 || n->pending_len != 0) return false;
+    if (size < 54 || ba_net_word(frame + 12) != 0x0800) return false;
+    if (frame[14] != 0x45 || frame[23] != 17) return false;
+    uint16_t ip_len = ba_net_word(frame + 16);
+    if (ip_len < 40 || (size_t)(14 + ip_len) > size) return false;
+    if (ba_net_word(frame + 36) != 53) return false; // dst port == 53
+    uint16_t udp_len = ba_net_word(frame + 38);
+    if (udp_len < 20 || udp_len != ip_len - 20) return false;
+    const uint8_t *dns = frame + 42;
+    size_t dns_len = (size_t)(udp_len - 8);
+    if (dns_len < 17) return false;
+    if ((dns[2] & 0x80) != 0) return false; // must be query (QR=0)
+    if (ba_net_word(dns + 4) < 1) return false; // QDCOUNT >= 1
+    char qname[128];
+    size_t qpos = 12, npos = 0;
+    while (qpos < dns_len) {
+        uint8_t llen = dns[qpos++];
+        if (llen == 0) break;
+        if ((llen & 0xc0) != 0 || qpos + llen > dns_len) return false;
+        if (npos > 0) {
+            if (npos + 1 >= sizeof(qname)) return false;
+            qname[npos++] = '.';
+        }
+        if (npos + llen >= sizeof(qname)) return false;
+        for (uint8_t i = 0; i < llen; i++) {
+            char ch = (char)dns[qpos++];
+            if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+            qname[npos++] = ch;
+        }
+    }
+    if (qpos + 4 > dns_len) return false;
+    qname[npos] = '\0';
+    uint16_t qtype = ba_net_word(dns + qpos);
+    uint16_t qclass = ba_net_word(dns + qpos + 2);
+    size_t question_end = qpos + 4;
+    if (qtype != 1 || qclass != 1) return false; // A / IN
+    const uint8_t *matched_ip = NULL;
+    for (uint32_t i = 0; i < n->dns_count; i++) {
+        if (strcmp(n->dns[i].alias, qname) == 0) {
+            matched_ip = n->dns[i].ip;
+            break;
+        }
+    }
+    if (!matched_ip) return false;
+    size_t resp_dns_len = question_end + 16;
+    size_t total_len = 42 + resp_dns_len;
+    if (total_len > sizeof(n->pending)) return false;
+    uint8_t *out = n->pending;
+    memcpy(out, frame + 6, 6);     // dst MAC = guest MAC
+    memcpy(out + 6, frame, 6);     // src MAC = gateway MAC
+    out[12] = 0x08; out[13] = 0x00;
+    out[14] = 0x45; out[15] = 0x00;
+    ba_net_word_set(out + 16, (uint16_t)(28 + resp_dns_len));
+    out[18] = 0; out[19] = 0; out[20] = 0x40; out[21] = 0;
+    out[22] = 64; out[23] = 17; out[24] = 0; out[25] = 0;
+    memcpy(out + 26, frame + 30, 4); // src IP = original dst IP
+    memcpy(out + 30, frame + 26, 4); // dst IP = guest IP
+    uint32_t sum = 0;
+    for (unsigned i = 14; i < 34; i += 2) sum += ba_net_word(out + i);
+    while (sum >> 16) sum = (sum & 0xffffu) + (sum >> 16);
+    ba_net_word_set(out + 24, (uint16_t)(~sum));
+    memcpy(out + 34, frame + 36, 2); // src port = 53
+    memcpy(out + 36, frame + 34, 2); // dst port = guest src port
+    ba_net_word_set(out + 38, (uint16_t)(8 + resp_dns_len));
+    out[40] = 0; out[41] = 0; // UDP checksum 0
+    uint8_t *rdns = out + 42;
+    memcpy(rdns, dns, question_end);
+    rdns[2] = (uint8_t)(0x84 | (dns[2] & 0x01)); // QR=1, AA=1, copy RD
+    rdns[3] = 0x80; // RA=1, RCODE=0
+    ba_net_word_set(rdns + 4, 1); // QDCOUNT=1
+    ba_net_word_set(rdns + 6, 1); // ANCOUNT=1
+    ba_net_word_set(rdns + 8, 0);
+    ba_net_word_set(rdns + 10, 0);
+    uint8_t *ans = rdns + question_end;
+    ans[0] = 0xc0; ans[1] = 0x0c; // pointer to QNAME
+    ba_net_word_set(ans + 2, 1);  // TYPE A
+    ba_net_word_set(ans + 4, 1);  // CLASS IN
+    ans[6] = 0; ans[7] = 0; ans[8] = 0; ans[9] = 60; // TTL 60s
+    ba_net_word_set(ans + 10, 4); // RDLENGTH 4
+    memcpy(ans + 12, matched_ip, 4);
+    n->pending_len = total_len;
+    return true;
+}
+
 static void ba_guest_net_tx(ba_guest_net *n, const uint8_t *frame, size_t size) {
+    if (ba_guest_net_try_dns_reply(n, frame, size)) {
+        return;
+    }
     switch (ba_guest_net_classify(frame, size, n->host_port, n->tcp_port, n->published_port)) {
         case 1:
             if (n->backend_fd >= 0) {

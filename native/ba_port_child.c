@@ -51,6 +51,14 @@ int32_t ba_port_child_setenv_binds(const char *val) {
     return setenv("BLOODAINER_BINDS", val, 1);
 }
 
+int32_t ba_port_child_setenv_dns(const char *val) {
+    if (!val || val[0] == '\0') {
+        unsetenv("BLOODAINER_DNS");
+        return 0;
+    }
+    return setenv("BLOODAINER_DNS", val, 1);
+}
+
 int32_t ba_port_child_getenv_binds(uint8_t *out, uint64_t cap) {
     if (!out || cap == 0) return -1;
     const char *val = getenv("BLOODAINER_BINDS");
