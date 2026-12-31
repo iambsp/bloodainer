@@ -246,10 +246,11 @@ def main():
         got_nonce = b""
         while time.monotonic() < deadline:
             try:
-                with socket.create_connection(("127.0.0.1", published), timeout=1) as c:
+                with socket.create_connection(("127.0.0.1", published), timeout=5) as c:
                     got_nonce = c.recv(4096)
                     if got_nonce:
                         break
+                    time.sleep(0.05)
             except OSError:
                 time.sleep(0.1)
         if got_nonce.strip() != nonce.encode():

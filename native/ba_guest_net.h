@@ -341,7 +341,17 @@ static void ba_guest_net_tx(ba_guest_net *n, const uint8_t *frame, size_t size) 
     if (ba_guest_net_try_relay_tx(n, frame, size)) {
         return;
     }
-    switch (ba_guest_net_classify(frame, size, n->host_port, n->tcp_port, n->published_port)) {
+    int cls = ba_guest_net_classify(frame, size, n->host_port, n->tcp_port, n->published_port);
+    if (getenv("BLOODAINER_NET_DEBUG") && size >= 54 && ba_net_word(frame + 12) == 0x0800 && frame[23] == 6) {
+        size_t ihl = (size_t)(frame[14] & 0x0f) * 4u;
+        if (14 + ihl + 14 <= size) {
+            fprintf(stderr, "[net-debug] tx-tcp dst=%u.%u.%u.%u sport=%u dport=%u flags=0x%02x len=%zu cls=%d\n",
+                    frame[30], frame[31], frame[32], frame[33],
+                    ba_net_word(frame + 14 + ihl), ba_net_word(frame + 14 + ihl + 2),
+                    frame[14 + ihl + 13], size, cls);
+        }
+    }
+    switch (cls) {
         case 1:
             if (n->backend_fd >= 0) {
                 if (send(n->backend_fd, frame, size, 0) == (ssize_t)size) return;
