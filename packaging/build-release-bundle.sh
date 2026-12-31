@@ -63,6 +63,8 @@ chmod 0755 "$BUNDLE_DIR/bloodainerctl"
 
 cp -R "$REPO_ROOT/desktop" "$BUNDLE_DIR/desktop"
 cp -R "$REPO_ROOT/ops" "$BUNDLE_DIR/ops"
+find "$BUNDLE_DIR/desktop" "$BUNDLE_DIR/ops" -type d -name '__pycache__' -exec rm -rf {} +
+find "$BUNDLE_DIR/desktop" "$BUNDLE_DIR/ops" -type f \( -name '*.pyc' -o -name '.DS_Store' \) -delete
 cp "$REPO_ROOT/entitlements.plist" "$BUNDLE_DIR/entitlements.plist"
 cp "$REPO_ROOT/LICENSE" "$BUNDLE_DIR/LICENSE"
 cp "$REPO_ROOT/README.md" "$BUNDLE_DIR/README.md"

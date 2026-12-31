@@ -66,6 +66,23 @@ class Contract(unittest.TestCase):
                 f"outer SHA256SUMS verification failed: {sum_check.stdout}\n{sum_check.stderr}",
             )
 
+            # Verify archive has no __pycache__, *.pyc, or .DS_Store entries
+            tar_list = subprocess.run(
+                ["tar", "-tzf", str(archive_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(tar_list.returncode, 0, f"tar list failed: {tar_list.stderr}")
+            bad_entries = [
+                line
+                for line in tar_list.stdout.splitlines()
+                if "__pycache__" in line.split("/")
+                or line.endswith(".pyc")
+                or line.endswith(".DS_Store")
+            ]
+            self.assertEqual(bad_entries, [], f"release tarball contains junk entries: {bad_entries}")
+
             # Extract into clean simulated HOME + PREFIX
             fake_home = root / "home"
             prefix = root / "prefix"
