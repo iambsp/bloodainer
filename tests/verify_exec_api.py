@@ -67,14 +67,59 @@ def decode_docker_mux(raw: bytes):
     off = 0
     while off + 8 <= len(raw):
         stype, _r1, _r2, _r3, length = struct.unpack(">BBBB I", raw[off:off + 8])
+        if stype not in (1, 2) or (_r1, _r2, _r3) != (0, 0, 0):
+            raise AssertionError(f"invalid docker mux header at offset {off}: {raw[off:off+8]!r}")
         off += 8
         chunk = raw[off:off + length]
+        if len(chunk) != length:
+            raise AssertionError(f"truncated docker mux frame at offset {off-8}: expected {length}, got {len(chunk)}")
         off += length
         if stype == 1:
             out.extend(chunk)
         elif stype == 2:
             err.extend(chunk)
+    if off != len(raw):
+        raise AssertionError(f"trailing bytes after docker mux frames: {len(raw) - off}")
     return bytes(out), bytes(err)
+
+
+def api_raw_upgrade(sock: Path, method: str, path: str, body=None):
+    """Send an HTTP/1.1 request over UDS and return (status_line, headers_dict, raw_body)."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(10.0)
+    s.connect(str(sock))
+    payload = json.dumps(body).encode() if body is not None else b""
+    req = (
+        f"{method} {path} HTTP/1.1\r\n"
+        f"Host: localhost\r\n"
+        f"Content-Type: application/json\r\n"
+        f"Content-Length: {len(payload)}\r\n"
+        f"Connection: Upgrade\r\n"
+        f"Upgrade: tcp\r\n\r\n"
+    ).encode() + payload
+    s.sendall(req)
+    buf = bytearray()
+    while True:
+        try:
+            chunk = s.recv(4096)
+        except socket.timeout:
+            break
+        if not chunk:
+            break
+        buf.extend(chunk)
+    s.close()
+    sep = buf.find(b"\r\n\r\n")
+    assert sep != -1, f"malformed HTTP response: {bytes(buf[:128])!r}"
+    head = bytes(buf[:sep]).decode("latin-1")
+    raw_body = bytes(buf[sep + 4:])
+    lines = head.split("\r\n")
+    status_line = lines[0]
+    headers = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    return status_line, headers, raw_body
 
 
 def start_daemon(stack, engine: Path, sock: Path, state: Path, kernel: Path, initrd: Path, log_path: Path):

@@ -16,6 +16,26 @@ pub fn encode_docker_log_frame(stream_type: u8, payload: [u8]) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
+/// Returns true when the exec API path targets the Libpod dialect (`/libpod/exec/...`).
+pub fn exec_stream_is_libpod(path: str) -> bool {
+    path.starts_with("/libpod/")
+}
+
+/// Returns whether exec output should be wrapped in Docker 8-byte multiplexed frames.
+/// Docker non-TTY uses multiplexed framing; Docker TTY and Libpod raw endpoints do not.
+pub fn exec_stream_use_mux(is_libpod: bool, is_tty: bool) -> bool {
+    !is_libpod && !is_tty
+}
+
+/// Returns the HTTP Content-Type matching the selected exec stream framing mode.
+pub fn exec_stream_content_type(is_libpod: bool, is_tty: bool) -> str {
+    if (exec_stream_use_mux(is_libpod, is_tty)) {
+        "application/vnd.docker.multiplexed-stream"
+    } else {
+        "application/vnd.docker.raw-stream"
+    }
+}
+
 /// Guest agent control-plane command formatters matching `guest/bloodainer-agent.c`
 /// over the multiplexed `virtio-vsock` bridge.
 pub fn agent_cmd_ping() -> str { "PING" }
