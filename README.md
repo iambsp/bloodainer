@@ -62,6 +62,18 @@ The installer verifies macOS `arm64`, downloads the release tarball and `SHA256S
 | `bloodainer pull <image[:tag]>` | Pull an image via the private service (legacy 7-arg direct pull also preserved) |
 | `bloodainer build [-t tag] [-f Dockerfile] <context>` | Build via the private service (legacy 5-arg scratch OCI build also preserved) |
 
+### User-Local Setup & Lifecycle (`scripts/setup-local.sh`)
+
+```sh
+scripts/setup-local.sh setup   # Verify/fetch pinned kernel & BusyBox, build workload initramfs, build & sign binary into $HOME/.bloodainer
+scripts/setup-local.sh start   # Start private rootless daemon (0600 socket at $HOME/.bloodainer/docker.sock)
+eval "$(scripts/setup-local.sh env)"
+bloodainer images
+scripts/setup-local.sh stop    # Stop daemon cleanly (no idle daemon left behind)
+```
+
+Dependencies: macOS 15+ Apple Silicon, `blood 0.0.26`, `codesign`, `shasum`, `tar`, `gzip`, `cpio`, `python3`, and `curl` (offline repeats use `BLOODAINER_OFFLINE=1`). Optional `BLOODAINER_CACHE_SRC=<dir>` seeds verified APKs locally without network access.
+
 ---
 
 ## Performance Benchmarks (Honest, Measured vs. Published)
