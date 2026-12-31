@@ -1,40 +1,35 @@
-# Runtime Evidence Audit Report (Integrated Binary `e20db5e`)
+# Runtime Evidence Audit Report (`29fc5b1` Alpine Pull/Run + Historical Runs)
 
 - **Branch**: `runtime-evidence`
-- **Baseline commit**: `8335945` (`parity-review`)
-- **Integrated binary commit**: `e20db5e` (private copy, original untouched)
-- **Binary SHA256**: `8ac9caa6a5e3c28e774e2cebac7c89793d8f04871f038dd4ea17ab8b2fe9342b` (`codesign -v` OK)
+- **Latest binary commit**: `29fc5b1` (private copy, original untouched)
+- **Latest binary SHA256**: `4ac41ee023668f64f061694abe13160a7c987d92727f869267d350d5c05455ec` (`codesign -v` OK)
 - **Workload base SHA256**: `d63b9df0e535c30a3fbf9473f4be0d6e208bec6c7e94fd54044d3667bf275e05`
-- **Script SHA256 digests**:
-  - `run_conformance.sh`: `ae239ea9823a643e97a35d22fb81c6fba79cfeb6189b76206dfec6b16f19d1d8`
-  - `verify_port_and_binds.py`: `a9e3c3c2ed0bdec34971fd1af38860743ed5197e39fe474c3122c8756fa35c7f`
-  - `verify_stock_guest.py`: `44a5a62af2713aba479dfd4f81b837f265f90246ee856269ba031c3b2676dbfd`
+- **Pinned Alpine image**: `docker.io/library/alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e`
 
-## Suite Results on `e20db5e`
+## `29fc5b1` Stock Client Alpine Results (Disposable Private State)
 
-### 1. `tests/compatibility/run_conformance.sh` (disposable state)
-Result: **PASS=13 FAIL=9 SKIP=0**
-- Passing: `discovery-version`, `discovery-info`, `network-create/ls/rm`, `volume-create/ls/rm`, `compose-ls` (empty list), `podman-version`, `podman-info`, `podman-ps` (fixed since `f50a436`), `podman-build-scratch`.
-- Failing: `container-create/inspect/start/logs-stream/stop/rm` (`alpine:latest` not found locally / rc=124), `docker-run-exit-37` (`unsupported OCI process config field`), `docker-build-scratch` (`rc=1` buildx `docker-container` driver), `podman-run-exit-37` (`unsupported OCI process config field`).
+| Client | Case | rc | Observed Output |
+|---|---|---|---|
+| Docker | `pull` | `0` | Digest `sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e` |
+| Docker | `run --name ba-d-alp ... sh -c 'echo d-out; echo d-err >&2; exit 37'` | `37` | stdout `d-out`, stderr `d-err` |
+| Docker | `inspect ba-d-alp` | `0` | `Status: exited`, `ExitCode: 37` |
+| Docker | `logs ba-d-alp` | `0` | stdout `d-out`, stderr `d-err` |
+| Podman | `pull` | `0` | Image ID `d465dffe275a416c4cf6fbd2dc0470791424c2b58d101f4b18df22d125314521` |
+| Podman | `run --name ba-p-alp ... sh -c 'echo p-out; echo p-err >&2; exit 37'` | `37` | stdout `p-out`, stderr `p-err` |
+| Podman | `inspect ba-p-alp` | `0` | `Status: exited` |
+| Podman | `logs ba-p-alp` | `0` | stdout `p-out`, stderr `p-err` |
 
-### 2. `tests/verify_stock_guest.py` (disposable state)
-Result: **7/7 PASS**
-- `docker` & `podman`: stock run exit 37 and 19, stdout/stderr, ps, inspect, logs, rm
-- `docker -v`, `docker --mount`, `podman --mount`: uid/gid 65534, no root group, read/write/rename, ro denial, host perms
-- `docker` & `podman` multi-bind: ro/rw & reversed, inspect, no leak, dup & >4 rejected
+## Retained Historical Runs
 
-### 3. `tests/verify_port_and_binds.py` (disposable state)
-Result: **2/2 PASS** (fixed since `f50a436` where port 8080/tcp was not published)
-- `PASS docker: published 127.0.0.1:62063 + ro/rw binds + uid/gid 65534 + receipt + cleanup`
-- `PASS podman: published 127.0.0.1:62090 + ro/rw binds + uid/gid 65534 + receipt + cleanup`
+- **`e20db5e`** (`8ac9caa6a5e3c28e774e2cebac7c89793d8f04871f038dd4ea17ab8b2fe9342b`):
+  - `run_conformance.sh`: **PASS=13 FAIL=9 SKIP=0** (setup cascade: `alpine:latest` absent caused `container-create/inspect/start/logs/stop/rm` failures; `docker-run-exit-37` and `podman-run-exit-37` failed `unsupported OCI process config field`; `docker-build-scratch` failed `rc=1` buildx driver)
+  - `verify_stock_guest.py`: **7/7 PASS**
+  - `verify_port_and_binds.py`: **2/2 PASS** (`docker 127.0.0.1:62063`, `podman 127.0.0.1:62090`)
+  - Cold daemon restart named volume persistence: **PASS** (`docker -v` write -> cold restart -> `podman --mount` read)
+- **`f50a436`** (`2287b06bdd1dbbbc6e14fe143393b4bd61d3b6f27f1e15af1a9798ad3e5f02c6`):
+  - `run_conformance.sh`: **PASS=18 FAIL=4 SKIP=0**
+  - `verify_port_and_binds.py`: **FAIL** (`AssertionError: docker: port 8080/tcp was not published`)
 
-### 4. Cold Daemon Restart Named Volume Persistence (independent test)
-- `docker volume create ba-persist-vol` -> `docker run --rm -v ba-persist-vol:/data ...` wrote `cold-restart-marker` (`rc=0`).
-- Killed daemon, removed socket, started second daemon instance with the same state file.
-- `podman run --rm --mount type=volume,src=ba-persist-vol,dst=/data ... cat /data/m.txt` read `cold-restart-marker` (`rc=0`).
+## Scope Caveat
 
-## Historical Regression Tracking
-- `f50a436` (`2287b06bdd1dbbbc6e14fe143393b4bd61d3b6f27f1e15af1a9798ad3e5f02c6`) is preserved in `evidence_ledger.json` under `historical_runs`.
-
-## Ledger Status
-- 12 entries: 9 `live_verified`, 2 `mock_control_plane` (`docker network create` as `metadata_only`, `docker compose ls` as `empty_list`), 1 `failed` (`docker build` default buildx driver), 6,731 remaining upstream rows defaulted to `unverified`.
+Passing cases above represent **partial case-level coverage** for the pinned Alpine digest and disposable private UDS fixtures—they do **not** claim whole-command parity for `docker`/`podman` `pull`, `run`, `inspect`, or `logs`.

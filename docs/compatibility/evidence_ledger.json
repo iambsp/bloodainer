@@ -2,8 +2,8 @@
   "schema_version": "1.0.0",
   "ledger_id": "bloodainer-integrated-runtime-evidence",
   "baseline_commit": "8335945",
-  "integrated_runtime_commit": "e20db5e",
-  "integrated_binary_sha256": "8ac9caa6a5e3c28e774e2cebac7c89793d8f04871f038dd4ea17ab8b2fe9342b",
+  "integrated_runtime_commit": "29fc5b1",
+  "integrated_binary_sha256": "4ac41ee023668f64f061694abe13160a7c987d92727f869267d350d5c05455ec",
   "workload_base_sha256": "d63b9df0e535c30a3fbf9473f4be0d6e208bec6c7e94fd54044d3667bf275e05",
   "script_digests": {
     "run_conformance.sh": "ae239ea9823a643e97a35d22fb81c6fba79cfeb6189b76206dfec6b16f19d1d8",
@@ -49,6 +49,14 @@
       "binary_sha256": "2287b06bdd1dbbbc6e14fe143393b4bd61d3b6f27f1e15af1a9798ad3e5f02c6",
       "run_conformance": "PASS=18 FAIL=4 SKIP=0 (docker-run-exit-37 tcp upgrade 404, docker-build-scratch rc=124, podman-ps /libpod/containers/json 404, podman-run-exit-37 No such local image)",
       "verify_port_and_binds": "FAIL AssertionError: docker: port 8080/tcp was not published"
+    },
+    {
+      "runtime_commit": "e20db5e",
+      "binary_sha256": "8ac9caa6a5e3c28e774e2cebac7c89793d8f04871f038dd4ea17ab8b2fe9342b",
+      "run_conformance": "PASS=13 FAIL=9 SKIP=0 (setup cascade: alpine:latest absent caused container-create/inspect/start/logs/stop/rm failures; docker-run-exit-37 & podman-run-exit-37 unsupported OCI process config field; docker-build-scratch rc=1)",
+      "verify_stock_guest": "7/7 PASS",
+      "verify_port_and_binds": "2/2 PASS (docker 127.0.0.1:62063, podman 127.0.0.1:62090)",
+      "cold_restart_volume": "PASS (docker -v write persisted to podman --mount read across cold daemon restart)"
     }
   ],
   "entries": [
