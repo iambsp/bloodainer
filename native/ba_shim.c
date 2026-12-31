@@ -2406,9 +2406,11 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     pthread_t bridge_thread;
     bool bridge_started = false;
     struct ba_vsock_poll_ctx bridge_ctx = { .bridge = &vsock_bridge, .vcpu = vcpu };
-    if (!serial) {
+    const char *vsock_uds_env = getenv("BA_VSOCK_UDS_PATH");
+    bool vsock_allowed = (import_fd < 0) && (!serial || (vsock_uds_env && vsock_uds_env[0]));
+    if (vsock_allowed) {
         uint32_t gport = ba_vsock_parse_guest_port(getenv("BA_VSOCK_GUEST_PORT"));
-        if (ba_vsock_bridge_open(&vsock_bridge, getenv("BA_VSOCK_UDS_PATH"), gport) != 0) {
+        if (ba_vsock_bridge_open(&vsock_bridge, vsock_uds_env, gport) != 0) {
             goto cleanup;
         }
         if (vsock_bridge.enabled) {
@@ -2652,7 +2654,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                             result = -17;
                             break;
                         }
-                    } else if (slot == 2 && !serial && import_fd < 0) {
+                    } else if (slot == 2 && vsock_allowed) {
                         ba_vsock_mmio_write(&vsock_dev, off, (uint32_t)val);
                         vdevs[2].status = vsock_dev.status;
                         if (off == 0x050) {
@@ -2685,7 +2687,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                     const ba_virtio_dev_t *device = &vdevs[slot];
                     uint32_t rval = ba_virtio_read(device, off);
                     if (slot == 0 && !serial && disk_fd < 0) rval = ba_balloon_read(&balloon, off);
-                    if (slot == 2 && !serial && import_fd < 0) rval = ba_vsock_mmio_read(&vsock_dev, off);
+                    if (slot == 2 && vsock_allowed) rval = ba_vsock_mmio_read(&vsock_dev, off);
                     if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
                         if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;
                         if (off >= 0x100) rval = ba_disk_read_config(off, 1u << ((syn >> 22) & 3));
