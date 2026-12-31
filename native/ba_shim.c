@@ -1921,7 +1921,14 @@ struct ba_boot_watchdog {
 
 static void *ba_boot_watch(void *opaque) {
     struct ba_boot_watchdog *watchdog = opaque;
-    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 30ull * NSEC_PER_SEC;
+    uint64_t timeout_sec = 30ull;
+    const char *env_t = getenv("BA_BOOT_TIMEOUT_SEC");
+    if (env_t && env_t[0]) {
+        char *end = NULL;
+        unsigned long v = strtoul(env_t, &end, 10);
+        if (end != env_t && *end == '\0' && v >= 1ul && v <= 300ul) timeout_sec = (uint64_t)v;
+    }
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + timeout_sec * NSEC_PER_SEC;
     while (!atomic_load(&watchdog->done)) {
         usleep(10000);
         if (atomic_load(&watchdog->done)) break;
@@ -2734,8 +2741,10 @@ cleanup:
         (void)pthread_join(bridge_thread, NULL);
     }
     if (vsock_bridge.enabled) {
+        fprintf(stderr, "BA_VSOCK_BRIDGE_CLOSE result=%lld\n", (long long)result);
         ba_vsock_bridge_dump_stats(&vsock_bridge);
         ba_vsock_bridge_close(&vsock_bridge);
+        fflush(stderr);
     }
     if (vsock_dev.probe_enabled || vsock_dev.notifies > 0) {
         ba_vsock_dump_stats(&vsock_dev);

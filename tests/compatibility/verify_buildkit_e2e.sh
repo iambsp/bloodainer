@@ -124,7 +124,7 @@ chmod 0755 "$ROOT/init"
 
 # 3. Start guest VM with vsock-pump bridge on $R/vsock.sock (port 1025).
 VSOCK_SOCK="$R/vsock.sock"
-BA_VSOCK_UDS_PATH="$VSOCK_SOCK" BA_VSOCK_GUEST_PORT=1025 \
+BA_VSOCK_UDS_PATH="$VSOCK_SOCK" BA_VSOCK_GUEST_PORT=1025 BA_BOOT_TIMEOUT_SEC=120 \
   "$BIN" guest-disk "$K_DIR/Image" "$INITRD" "$DISK_IMG" open > "$R/vm.log" 2>&1 &
 VM_PID=$!
 for _ in {1..100}; do
@@ -172,7 +172,7 @@ for n in 1 2 3; do
     cat "$R/vm.log" >&2 || true
     exit 1
   fi
-  python3 - "$VSOCK_SOCK" "$n" <<'PROBE3'
+  if ! python3 - "$VSOCK_SOCK" "$n" <<'PROBE3'
 import socket, sys
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(2.0)
@@ -183,6 +183,13 @@ assert len(data) >= 9 and data[3] == 0x04, f"SETTINGS #{sys.argv[2]} bad frame: 
 s.close()
 print(f"SETTINGS_SEQ_{sys.argv[2]}=OK")
 PROBE3
+  then
+    kill -0 "$VM_PID" 2>/dev/null && echo "VM STILL ALIVE ON SETTINGS #$n FAIL" >&2 || echo "VM DEAD ON SETTINGS #$n FAIL" >&2
+    wait "$VM_PID" || echo "VM EXIT CODE=$?" >&2
+    echo "=== VM LOG AFTER SETTINGS #$n FAIL ===" >&2
+    tail -n 30 "$R/vm.log" >&2 || true
+    exit 1
+  fi
   sleep 0.2
 done
 
