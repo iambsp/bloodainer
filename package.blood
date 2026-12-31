@@ -71,6 +71,8 @@ Package {
             "ba_image_read",
             "ba_image_hash",
             "ba_image_publish",
+            "ba_image_load_tar",
+            "ba_image_export_tar",
             "ba_image_get",
             "ba_image_gzip_digest",
             "ba_image_cache",

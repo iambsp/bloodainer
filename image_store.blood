@@ -8,6 +8,8 @@ extern service ImageNative {
     fn publish(path: std.ffi.CStr, layer: [u8],
         config: [u8], manifest: [u8],
         index: [u8]) -> i32 = "ba_image_publish"
+    fn load_tar(tar: [u8], image_root: std.ffi.CStr, mut out_digest: [u8], mut out_tag: [u8], mut out_size: u64) -> i32 = "ba_image_load_tar"
+    fn export_tar(layout_path: std.ffi.CStr, mut out: [u8]) -> i64 = "ba_image_export_tar"
 }
 
 priv fn image_digest(data: [u8]) -> Result<str, str> needs { ImageNative, std.mem.Arena } {

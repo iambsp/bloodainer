@@ -380,6 +380,55 @@ class Contract(unittest.TestCase):
                 # Traversal attempt rejected
                 code, _ = _http_unix(sock_path, "GET", "/images/..%2Fsecret/get")
                 self.assertEqual(code, 400)
+
+                # Real end-to-end OCI tar load -> images/json -> images/<name>/get round-trip
+                tag = "localhost/e2e-oci:v1"
+                layer = _make_layer_tar("hello.txt", b"hello wave5\n")
+                oci_tar = _make_oci_layout_tar(tag, layer, platforms=[("linux", "arm64")])
+                code, load_body = _http_unix(sock_path, "POST", "/images/load", oci_tar)
+                self.assertEqual(code, 200, load_body.decode("utf-8", errors="replace"))
+                self.assertIn(b"Loaded image:", load_body)
+                self.assertIn(tag.encode("utf-8"), load_body)
+
+                code, list_body = _http_unix(sock_path, "GET", "/images/json")
+                self.assertEqual(code, 200)
+                imgs = json.loads(list_body.decode("utf-8"))
+                matched = [i for i in imgs if tag in i.get("RepoTags", [])]
+                self.assertEqual(len(matched), 1)
+                orig_id = matched[0]["Id"]
+                self.assertTrue(orig_id.startswith("sha256:"))
+
+                from urllib.parse import quote
+                code, exported = _http_unix(sock_path, "GET", f"/images/{quote(tag, safe='')}/get")
+                self.assertEqual(code, 200)
+                with tarfile.open(fileobj=io.BytesIO(exported), mode="r:") as tf:
+                    names = tf.getnames()
+                    self.assertIn("oci-layout", names)
+                    self.assertIn("index.json", names)
+                    orig_hex = orig_id.split(":", 1)[1]
+                    self.assertIn(f"blobs/sha256/{orig_hex}", names)
+
+                # Tampered-digest archive targeting the same tag is refused & original preserved
+                tampered_tar = _make_oci_layout_tar(tag, layer, platforms=[("linux", "arm64")], corrupt_blob=True)
+                code, _ = _http_unix(sock_path, "POST", "/images/load", tampered_tar)
+                self.assertEqual(code, 400)
+                code, list_after = _http_unix(sock_path, "GET", "/images/json")
+                self.assertEqual(code, 200)
+                imgs_after = json.loads(list_after.decode("utf-8"))
+                matched_after = [i for i in imgs_after if tag in i.get("RepoTags", [])]
+                self.assertEqual(len(matched_after), 1)
+                self.assertEqual(matched_after[0]["Id"], orig_id)
+
+                # Path-traversal tar (../evil) refused cleanly
+                trav_buf = io.BytesIO()
+                with tarfile.open(fileobj=trav_buf, mode="w") as tf:
+                    data = b"evil"
+                    info = tarfile.TarInfo(name="../evil")
+                    info.size = len(data)
+                    info.mode = 0o600
+                    tf.addfile(info, io.BytesIO(data))
+                code, _ = _http_unix(sock_path, "POST", "/images/load", trav_buf.getvalue())
+                self.assertEqual(code, 400)
             finally:
                 proc.terminate()
                 try:
