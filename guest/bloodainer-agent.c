@@ -305,7 +305,10 @@ static int start_proc(uint32_t sid, uid_t uid, gid_t gid, const char *cmdline, c
         (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
         if (gid > 0 && setgid(gid) != 0) _exit(126);
         if (uid > 0 && setuid(uid) != 0) _exit(126);
-        execl("/bin/sh", "sh", "-c", cmdline, (char *)NULL);
+        const char *script = cmdline;
+        if (strncmp(script, "/bin/sh -c ", 11) == 0) script += 11;
+        else if (strncmp(script, "sh -c ", 6) == 0) script += 6;
+        execl("/bin/sh", "sh", "-c", script, (char *)NULL);
         _exit(127);
     }
 
@@ -445,7 +448,10 @@ static int exec_into_proc(uint32_t sid, uint32_t target_sid, uid_t uid, gid_t gi
         (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
         if (gid > 0 && setgid(gid) != 0) _exit(126);
         if (uid > 0 && setuid(uid) != 0) _exit(126);
-        execl("/bin/sh", "sh", "-c", cmdline, (char *)NULL);
+        const char *script = cmdline;
+        if (strncmp(script, "/bin/sh -c ", 11) == 0) script += 11;
+        else if (strncmp(script, "sh -c ", 6) == 0) script += 6;
+        execl("/bin/sh", "sh", "-c", script, (char *)NULL);
         _exit(127);
     }
 
