@@ -10,6 +10,7 @@ Verifies:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -429,6 +430,154 @@ class Contract(unittest.TestCase):
                     tf.addfile(info, io.BytesIO(data))
                 code, _ = _http_unix(sock_path, "POST", "/images/load", trav_buf.getvalue())
                 self.assertEqual(code, 400)
+
+                # Multi-layer + gzip-compressed layer OCI archive load/list/export round-trip
+                ml_tag = "localhost/e2e-multilayer:v1"
+                ml_layer1 = _make_layer_tar("base.txt", b"layer1 base\n")
+                ml_layer2_gz = gzip.compress(_make_layer_tar("app.txt", b"layer2 gzip\n"))
+                ml_blobs: dict[str, bytes] = {}
+                l1_digest = _sha256_digest(ml_layer1)
+                l2_digest = _sha256_digest(ml_layer2_gz)
+                ml_blobs[l1_digest.split(":", 1)[1]] = ml_layer1
+                ml_blobs[l2_digest.split(":", 1)[1]] = ml_layer2_gz
+                ml_cfg = json.dumps(
+                    {
+                        "architecture": "arm64",
+                        "os": "linux",
+                        "rootfs": {"type": "layers", "diff_ids": [l1_digest, _sha256_digest(gzip.decompress(ml_layer2_gz))]},
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                ml_cfg_digest = _sha256_digest(ml_cfg)
+                ml_blobs[ml_cfg_digest.split(":", 1)[1]] = ml_cfg
+                ml_man = json.dumps(
+                    {
+                        "schemaVersion": 2,
+                        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                        "config": {
+                            "mediaType": "application/vnd.oci.image.config.v1+json",
+                            "digest": ml_cfg_digest,
+                            "size": len(ml_cfg),
+                        },
+                        "layers": [
+                            {"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": l1_digest, "size": len(ml_layer1)},
+                            {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": l2_digest, "size": len(ml_layer2_gz)},
+                        ],
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                ml_man_digest = _sha256_digest(ml_man)
+                ml_blobs[ml_man_digest.split(":", 1)[1]] = ml_man
+                ml_index = json.dumps(
+                    {
+                        "schemaVersion": 2,
+                        "mediaType": "application/vnd.oci.image.index.v1+json",
+                        "manifests": [
+                            {
+                                "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                                "digest": ml_man_digest,
+                                "size": len(ml_man),
+                                "platform": {"os": "linux", "architecture": "arm64"},
+                                "annotations": {"org.opencontainers.image.ref.name": ml_tag},
+                            }
+                        ],
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                ml_buf = io.BytesIO()
+                with tarfile.open(fileobj=ml_buf, mode="w") as tf:
+                    for name, data in (
+                        ("oci-layout", b'{"imageLayoutVersion":"1.0.0"}\n'),
+                        ("index.json", ml_index),
+                        *[(f"blobs/sha256/{h}", b) for h, b in ml_blobs.items()],
+                    ):
+                        info = tarfile.TarInfo(name=name)
+                        info.size = len(data)
+                        info.mode = 0o600
+                        tf.addfile(info, io.BytesIO(data))
+                code, ml_body = _http_unix(sock_path, "POST", "/images/load", ml_buf.getvalue())
+                self.assertEqual(code, 200, ml_body.decode("utf-8", errors="replace"))
+                self.assertIn(ml_tag.encode("utf-8"), ml_body)
+                code, ml_exported = _http_unix(sock_path, "GET", f"/images/{quote(ml_tag, safe='')}/get")
+                self.assertEqual(code, 200)
+                with tarfile.open(fileobj=io.BytesIO(ml_exported), mode="r:") as tf:
+                    names = tf.getnames()
+                    self.assertIn(f"blobs/sha256/{l1_digest.split(':', 1)[1]}", names)
+                    self.assertIn(f"blobs/sha256/{l2_digest.split(':', 1)[1]}", names)
+                    gz_member = tf.extractfile(f"blobs/sha256/{l2_digest.split(':', 1)[1]}")
+                    assert gz_member is not None
+                    raw_gz = gz_member.read()
+                    self.assertEqual(raw_gz[:2], b"\x1f\x8b")
+                    self.assertEqual(raw_gz, ml_layer2_gz)
+
+                # Tampered second layer in multi-layer archive refused cleanly; zero new tag, existing preserved
+                bad_ml_tag = "localhost/e2e-multilayer-bad:v1"
+                bad_ml_buf = io.BytesIO()
+                bad_ml_index = ml_index.replace(ml_tag.encode("utf-8"), bad_ml_tag.encode("utf-8"))
+                with tarfile.open(fileobj=bad_ml_buf, mode="w") as tf:
+                    for name, data in (
+                        ("oci-layout", b'{"imageLayoutVersion":"1.0.0"}\n'),
+                        ("index.json", bad_ml_index),
+                        *[
+                            (f"blobs/sha256/{h}", b"tampered-layer2" if h == l2_digest.split(":", 1)[1] else b)
+                            for h, b in ml_blobs.items()
+                        ],
+                    ):
+                        info = tarfile.TarInfo(name=name)
+                        info.size = len(data)
+                        info.mode = 0o600
+                        tf.addfile(info, io.BytesIO(data))
+                code, _ = _http_unix(sock_path, "POST", "/images/load", bad_ml_buf.getvalue())
+                self.assertEqual(code, 400)
+                code, list_after_bad = _http_unix(sock_path, "GET", "/images/json")
+                self.assertEqual(code, 200)
+                imgs_after_bad = json.loads(list_after_bad.decode("utf-8"))
+                self.assertFalse(any(bad_ml_tag in i.get("RepoTags", []) for i in imgs_after_bad))
+                self.assertTrue(any(ml_tag in i.get("RepoTags", []) for i in imgs_after_bad))
+
+                # Multi-RepoTags Docker-save archive with gzip layer
+                dt_tag1 = "localhost/e2e-docker-multi:v1"
+                dt_tag2 = "localhost/e2e-docker-multi:latest"
+                dt_layer_gz = gzip.compress(_make_layer_tar("multi.txt", b"multi repotags\n"))
+                dt_cfg = json.dumps(
+                    {
+                        "architecture": "arm64",
+                        "os": "linux",
+                        "rootfs": {"type": "layers", "diff_ids": [_sha256_digest(gzip.decompress(dt_layer_gz))]},
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                dt_cfg_name = f"{hashlib.sha256(dt_cfg).hexdigest()}.json"
+                dt_manifest = json.dumps(
+                    [{"Config": dt_cfg_name, "RepoTags": [dt_tag1, dt_tag2], "Layers": ["layer0.tar.gz"]}],
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                dt_buf = io.BytesIO()
+                with tarfile.open(fileobj=dt_buf, mode="w") as tf:
+                    for name, data in (
+                        ("layer0.tar.gz", dt_layer_gz),
+                        (dt_cfg_name, dt_cfg),
+                        ("manifest.json", dt_manifest),
+                    ):
+                        info = tarfile.TarInfo(name=name)
+                        info.size = len(data)
+                        info.mode = 0o600
+                        tf.addfile(info, io.BytesIO(data))
+                code, dt_body = _http_unix(sock_path, "POST", "/images/load", dt_buf.getvalue())
+                self.assertEqual(code, 200, dt_body.decode("utf-8", errors="replace"))
+                self.assertIn(dt_tag1.encode("utf-8"), dt_body)
+                code, dt_exported = _http_unix(sock_path, "GET", f"/images/{quote(dt_tag1, safe='')}/get")
+                self.assertEqual(code, 200)
+                with tarfile.open(fileobj=io.BytesIO(dt_exported), mode="r:") as tf:
+                    idx_member = tf.extractfile("index.json")
+                    assert idx_member is not None
+                    idx_json = json.loads(idx_member.read().decode("utf-8"))
+                    ann_tags = [
+                        m.get("annotations", {}).get("org.opencontainers.image.ref.name")
+                        for m in idx_json.get("manifests", [])
+                    ]
+                    self.assertIn(dt_tag1, ann_tags)
+                    self.assertIn(dt_tag2, ann_tags)
             finally:
                 proc.terminate()
                 try:
