@@ -328,13 +328,39 @@ static int start_proc(uint32_t sid, uid_t uid, gid_t gid, const char *cmdline, c
 static int exec_into_proc(uint32_t sid, uint32_t target_sid, uid_t uid, gid_t gid,
                           const char *cmdline, char *resp, size_t resp_cap) {
     ba_proc_t *target = find_proc(target_sid);
-    if (!target || target->pid <= 0 || target->exited) {
+    pid_t tpid = -1;
+    char tcg[64];
+    tcg[0] = '\0';
+    if (target && target->pid > 0 && !target->exited) {
+        tpid = target->pid;
+        memcpy(tcg, target->cgroup, sizeof(tcg));
+        if (uid == 0 && gid == 0 && (target->uid != 0 || target->gid != 0)) {
+            uid = target->uid;
+            gid = target->gid;
+        }
+    } else if (target_sid == 1u) {
+        int pfd = open("/run/workload.pid", O_RDONLY | O_CLOEXEC);
+        if (pfd >= 0) {
+            char pbuf[32];
+            ssize_t nr = read(pfd, pbuf, sizeof(pbuf) - 1);
+            close(pfd);
+            if (nr > 0) {
+                pbuf[nr] = '\0';
+                long parsed = strtol(pbuf, NULL, 10);
+                if (parsed > 0 && kill((pid_t)parsed, 0) == 0) {
+                    tpid = (pid_t)parsed;
+                    snprintf(tcg, sizeof(tcg), "workload");
+                    if (uid == 0 && gid == 0) {
+                        uid = 65534u;
+                        gid = 65534u;
+                    }
+                }
+            }
+        }
+    }
+    if (tpid <= 0) {
         snprintf(resp, resp_cap, "ERR target_not_running\n");
         return -1;
-    }
-    if (uid == 0 && gid == 0 && (target->uid != 0 || target->gid != 0)) {
-        uid = target->uid;
-        gid = target->gid;
     }
     ba_proc_t *p = find_proc(sid);
     if (p && p->pid > 0 && !p->exited) {
@@ -362,10 +388,6 @@ static int exec_into_proc(uint32_t sid, uint32_t target_sid, uid_t uid, gid_t gi
         snprintf(resp, resp_cap, "ERR pipe_failed errno=%d\n", errno);
         return -1;
     }
-
-    pid_t tpid = target->pid;
-    char tcg[64];
-    memcpy(tcg, target->cgroup, sizeof(tcg));
 
     pid_t pid = fork();
     if (pid < 0) {

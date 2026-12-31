@@ -241,8 +241,13 @@ def main():
             st_start, start_raw = api_req(sock, "POST", f"/containers/{cid}/start")
             print(f"detached start status={st_start} body={start_raw.decode('utf-8', 'replace')[:200]}")
             if st_start in (200, 204):
-                # Wait briefly for per-child BAV1 socket
-                time.sleep(0.5)
+                # Wait for per-child BAV1 socket to appear
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    if list(root.glob("*.vsock.sock")):
+                        break
+                    time.sleep(0.1)
+                time.sleep(2.0)
                 ex_ok = subprocess.run(
                     [docker, "-H", url, "exec", cid, "sh", "-c", "echo d-out; echo d-err >&2"],
                     capture_output=True, text=True, timeout=20, env=env,

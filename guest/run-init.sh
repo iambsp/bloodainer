@@ -80,6 +80,8 @@ esac
         "$bb" unshare "$isolation" /bin/launch "$@"
 ) </dev/null >/out 2>/err &
 child=$!
+"$bb" mkdir -p /run || true
+printf '%s\n' "$child" > /run/workload.pid || true
 wait "$child"
 status=$?
 if [ -n "${agent_pid:-}" ]; then
