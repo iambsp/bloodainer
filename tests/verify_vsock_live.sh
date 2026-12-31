@@ -302,7 +302,7 @@ def wait_for(predicate, timeout=10.0):
             resets.add(sid)
         if predicate():
             return
-    raise TimeoutError("timed out waiting for predicate")
+    raise TimeoutError(f"timed out waiting for predicate: ctrl={ctrl_lines} exits={exits} out={stdout_buf} err={stderr_buf} eofs={eofs}")
 
 # 1. Start long-running unprivileged workload (stream 1, uid=65534, gid=65534)
 send_ctrl("START 1 65534 65534 echo wl-marker > /tmp/wl.marker; echo wl-ready; sleep 10")
@@ -443,7 +443,7 @@ def wait_for(predicate, timeout=10.0):
             eofs.add(sid)
         if predicate():
             return
-    raise TimeoutError("timed out waiting for predicate")
+    raise TimeoutError(f"timed out waiting for predicate: ctrl={ctrl_lines} exits={exits} out={stdout_buf} err={stderr_buf} eofs={eofs}")
 
 ctrl_lines = []
 exits = {}
