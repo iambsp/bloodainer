@@ -2583,23 +2583,6 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
         if (ba_vsock_bridge_open(&vsock_bridge, getenv("BA_VSOCK_UDS_PATH"), gport) != 0) {
             goto cleanup;
         }
-        if (g_telemetry_rx.enabled) {
-        const uint64_t end_now = now_ns();
-        uint64_t stale_allow = ba_report_psi_allowance(end_now, g_telemetry_rx.last_sample_ns,
-                                                       g_telemetry_rx.last_some_bps,
-                                                       g_telemetry_rx.last_full_bps,
-                                                       &g_telemetry_rx.retry_ns);
-        uint64_t age_ms = (g_telemetry_rx.last_sample_ns > 0 && end_now >= g_telemetry_rx.last_sample_ns)
-                              ? (end_now - g_telemetry_rx.last_sample_ns) / 1000000ull
-                              : 0ull;
-        fprintf(stderr, "TELEMETRY_STATS enabled=1 rx=%llu accepted=%llu rejected=%llu last_rc=%u age_ms=%llu stale_allowance=%llu\n",
-                (unsigned long long)g_telemetry_rx.samples_rx,
-                (unsigned long long)g_telemetry_rx.samples_accepted,
-                (unsigned long long)g_telemetry_rx.samples_rejected,
-                g_telemetry_rx.last_reject_code,
-                (unsigned long long)age_ms,
-                (unsigned long long)stale_allow);
-    }
     if (vsock_bridge.enabled) {
             if (pthread_create(&bridge_thread, NULL, ba_vsock_poll_thread, &bridge_ctx) != 0) {
                 goto cleanup;
@@ -2921,23 +2904,6 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                             } else if (val == 2u) {
                                 vsock_dev.event_notifies++;
                             }
-                            if (g_telemetry_rx.enabled) {
-        const uint64_t end_now = now_ns();
-        uint64_t stale_allow = ba_report_psi_allowance(end_now, g_telemetry_rx.last_sample_ns,
-                                                       g_telemetry_rx.last_some_bps,
-                                                       g_telemetry_rx.last_full_bps,
-                                                       &g_telemetry_rx.retry_ns);
-        uint64_t age_ms = (g_telemetry_rx.last_sample_ns > 0 && end_now >= g_telemetry_rx.last_sample_ns)
-                              ? (end_now - g_telemetry_rx.last_sample_ns) / 1000000ull
-                              : 0ull;
-        fprintf(stderr, "TELEMETRY_STATS enabled=1 rx=%llu accepted=%llu rejected=%llu last_rc=%u age_ms=%llu stale_allowance=%llu\n",
-                (unsigned long long)g_telemetry_rx.samples_rx,
-                (unsigned long long)g_telemetry_rx.samples_accepted,
-                (unsigned long long)g_telemetry_rx.samples_rejected,
-                g_telemetry_rx.last_reject_code,
-                (unsigned long long)age_ms,
-                (unsigned long long)stale_allow);
-    }
     if (vsock_bridge.enabled) {
                                 ba_vsock_bridge_pump(&vsock_bridge, &vsock_dev, hva, ram_base, ram_sz);
                             }

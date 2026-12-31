@@ -13,7 +13,7 @@ BA="$REPO_ROOT/bloodainer"
 SRC_DIR="${BA_KERNEL_DIR:-/tmp/bloodainer-kernel}"
 AGENT_BIN="${BA_AGENT_BIN:-/tmp/ba-vsock-live/bloodainer-agent}"
 INST_ID="0xba0123456789abcd"
-INST_DEC="13403032995579210701"
+INST_DEC="13403032747028097997"
 WORK="$(mktemp -d /tmp/ba-psi-tel-test.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -143,7 +143,7 @@ if [[ "$PY_RC" -ne 0 ]]; then
 fi
 
 grep -q "TELEMETRY_RX connected " "$LOG" || { echo "FAIL: missing TELEMETRY_RX connected" >&2; exit 1; }
-grep -q "TELEMETRY_RX sample=1 .* rc=[1-6] allowance=0" "$LOG" || { echo "FAIL: missing sample=1 with safety gate allowance=0" >&2; exit 1; }
-grep -q "TELEMETRY_STATS enabled=1 rx=3 accepted=0 rejected=3 last_rc=[1-6] .* stale_allowance=0" "$LOG" || { echo "FAIL: missing stale refusal stats" >&2; exit 1; }
+grep -q "TELEMETRY_RX sample=1 .* rc=5 allowance=0" "$LOG" || { echo "FAIL: missing sample=1 with DMA safety gate rc=5 allowance=0" >&2; exit 1; }
+grep -q "TELEMETRY_STATS enabled=1 rx=3 accepted=0 rejected=3 last_rc=5 .* stale_allowance=0" "$LOG" || { echo "FAIL: missing stale refusal stats" >&2; exit 1; }
 
 echo "PASS: live port 1026 guest PSI telemetry receipt, DMA gate, and stale refusal verified"
