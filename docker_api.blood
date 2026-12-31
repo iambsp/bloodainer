@@ -306,6 +306,36 @@ priv fn register_compose_endpoints_from_labels(mut st: EngineState, cid: str, cn
     }
 }
 
+priv fn is_builtin_network_mode(mode: str) -> bool {
+    mode.len() == 0 || mode == "default" || mode == "bridge" || mode == "host" || mode == "none"
+}
+
+priv fn register_generic_endpoints_from_config(mut st: EngineState, cid: str, cname: str, cfg: std.json.Cursor, host: Option<std.json.Cursor>) needs { std.mem.Arena } {
+    if (host is .Some(options)) {
+        let nm = options.str_or("NetworkMode", "") catch { _ => "" }
+        if (!is_builtin_network_mode(nm)) {
+            if (find_network_idx(st, nm) is .Some(ni)) {
+                let net_name = st.networks[ni].name.clone()
+                let _ = register_network_endpoint(mut st, net_name, cid.clone(), cname.clone())
+            }
+        }
+    }
+    let nc_opt = cfg.get_field("NetworkingConfig") catch { _ => .None }
+    if (nc_opt is .Some(nc)) {
+        let ep_opt = nc.opt_field("EndpointsConfig") catch { _ => .None }
+        if (ep_opt is .Some(ep_val)) {
+            let ep_raw = std.text.from_utf8_slice(ep_val.raw() catch { _ => return }) catch { _ => "" }
+            if (ep_raw.len() > 0 && ep_raw != "null" && ep_raw != "{}") {
+                for n in st.networks {
+                    if (json_obj_has_key(ep_raw, n.name) || json_obj_has_key(ep_raw, n.id)) {
+                        let _ = register_network_endpoint(mut st, n.name.clone(), cid.clone(), cname.clone())
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn ensure_network_relay(mut st: EngineState, exe_path: str, cid: str) -> str needs { BuildApiNative, PortChildNative, std.mem.Arena } {
     if (st.runtime_state_path.len() == 0) {
         return ""
@@ -1492,6 +1522,15 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             return http_resp("200 OK", "application/json", "{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(n.labels)},\"Containers\":{}}")
         }
         if ((action == "/connect" || action == "/disconnect") && method == "POST") {
+            if (action == "/connect") {
+                let cid_or_name = extract_json_str(body, "Container", "")
+                if (cid_or_name.len() > 0) {
+                    if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
+                        let c = st.containers[cidx]
+                        let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
+                    }
+                }
+            }
             return http_resp("200 OK", "application/json", "")
         }
         if (action == "" && method == "DELETE") {
@@ -2633,7 +2672,8 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
     if (!response.starts_with("HTTP/1.1 201")) { return response }
     let id = st.containers[st.containers.len() - 1].id.clone()
     let cname = st.containers[st.containers.len() - 1].name.clone()
-    register_compose_endpoints_from_labels(mut st, id.clone(), cname, labels)
+    register_compose_endpoints_from_labels(mut st, id.clone(), cname.clone(), labels)
+    register_generic_endpoints_from_config(mut st, id.clone(), cname, cfg, host)
     let vol_root = if (st.runtime_state_path.len() > 0) { "${st.runtime_state_path}.volumes" } else { "" }
     for m in parsed_vols {
         ensure_volume(mut st, m.volume_name.clone())
