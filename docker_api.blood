@@ -1835,6 +1835,8 @@ priv fn parse_one_shot_binds(cfg: std.json.Cursor, libpod: bool) -> Result<Vec<B
             if (raw_b != "null" && raw_b != "[]") {
                 let items = binds_val.decode<Vec<str>>() catch { _ => return .Err("invalid HostConfig.Binds") }
                 for raw in items {
+                    // Named volumes (not starting with '/') are handled by parse_one_shot_volume_mounts.
+                    if (!raw.starts_with("/")) { continue }
                     match (parse_bind_spec(raw)) {
                         .Ok(spec) => {
                             out.push(BindMountSpec {
@@ -1857,6 +1859,7 @@ priv fn parse_one_shot_binds(cfg: std.json.Cursor, libpod: bool) -> Result<Vec<B
                 let mv = mounts_val
                 while (true) {
                     let .Some(item) = mv.next_elem() catch { _ => return .Err("invalid HostConfig.Mounts") } else { break }
+                    if ((item.str_or("Type", "") catch { _ => "" }) == "volume") { continue }
                     match (parse_structured_bind_mount(item, false)) {
                         .Ok(spec) => out.push(move spec),
                         .Err(msg) => return .Err(msg),
@@ -1872,6 +1875,7 @@ priv fn parse_one_shot_binds(cfg: std.json.Cursor, libpod: bool) -> Result<Vec<B
                 let lmv = lmounts
                 while (true) {
                     let .Some(item) = lmv.next_elem() catch { _ => return .Err("invalid libpod mounts") } else { break }
+                    if ((item.str_or("type", "") catch { _ => "" }) == "volume") { continue }
                     match (parse_structured_bind_mount(item, true)) {
                         .Ok(spec) => out.push(move spec),
                         .Err(msg) => return .Err(msg),
@@ -2056,7 +2060,7 @@ priv fn one_shot_send_logs(fd: i32, run: OneShotRun) needs { BaNative } {
     }
 }
 
-priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: bool) -> str {
+priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: bool) -> str needs { BuildApiNative, std.mem.Arena } {
     if (st.runs.len() >= 128) { return json_err("507 Insufficient Storage", "one-shot container limit reached") }
     let cfg = std.json.Cursor.new(std.bytes.of_str(body).view_of())
     let image_key = if (libpod) { "image" } else { "Image" }
@@ -2129,6 +2133,7 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
     let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\"}")
     if (!response.starts_with("HTTP/1.1 201")) { return response }
     let id = st.containers[st.containers.len() - 1].id.clone()
+    let vol_root = if (st.runtime_state_path.len() > 0) { "${st.runtime_state_path}.volumes" } else { "" }
     for m in parsed_vols {
         ensure_volume(mut st, m.volume_name.clone())
         st.volume_mounts.push(VolumeMountRec {
@@ -2137,6 +2142,26 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
             dest: m.dest.clone(),
             read_only: m.read_only,
         })
+        if (vol_root.len() > 0 && binds.len() < 4) {
+            let c_root = std.ffi.CStr.from_str(vol_root.clone()) catch { _ => return json_err("500 Internal Server Error", "invalid volume root path") }
+            if (BuildApiNative.private_dir(c_root) != 0) {
+                return json_err("500 Internal Server Error", "could not create volume root directory")
+            }
+            let vol_dir = "$vol_root/${m.volume_name}"
+            let c_dir = std.ffi.CStr.from_str(vol_dir.clone()) catch { _ => return json_err("500 Internal Server Error", "invalid volume directory path") }
+            if (BuildApiNative.private_dir(c_dir) != 0) {
+                return json_err("500 Internal Server Error", "could not create volume directory")
+            }
+            let tag_idx = binds.len()
+            binds.push(BindMountSpec {
+                source: vol_dir,
+                target: m.dest.clone(),
+                read_only: m.read_only,
+                tag: "project$tag_idx",
+                guest_uid: 65534,
+                guest_gid: 65534,
+            })
+        }
     }
     st.runs.push(OneShotRun {
         id,
@@ -2161,7 +2186,7 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
 }
 
 priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, raw_path: str, headers: str, body: str)
-    -> Option<str> needs { BaNative, PortChildNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    -> Option<str> needs { BaNative, PortChildNative, BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
     let libpod = path.starts_with("/libpod/")
     let normalized = if (libpod) { path[7..path.len()].clone() } else { path.clone() }
     if (normalized == "/containers/create" && method == "POST") {
