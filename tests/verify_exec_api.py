@@ -167,7 +167,7 @@ def main():
             print("PASS: built localhost/bloodainer-bb:local via stock docker build")
 
             # Verify Docker & Libpod exec create/inspect/409 lifecycle against created container
-            st, c = api_json(sock, "POST", "/containers/create?name=exec-ctr", {"Image": bb_ref, "Cmd": ["sh", "-c", "sleep 30"]})
+            st, c = api_json(sock, "POST", "/containers/create?name=exec-ctr", {"Image": bb_ref, "Cmd": ["sleep", "30"]})
             assert st == 201 and c and "Id" in c, f"create failed: {st} {c}"
             cid = c["Id"]
 
