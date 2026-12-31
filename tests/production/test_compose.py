@@ -81,10 +81,9 @@ def start_daemon(stack: ExitStack, engine: Path, sock: Path, state: Path, env: d
     for _ in range(100):
         if sock.is_socket():
             try:
-                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                s.settimeout(0.2)
-                s.connect(str(sock))
-                s.close()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.2)
+                    s.connect(str(sock))
                 break
             except OSError:
                 pass
@@ -192,6 +191,7 @@ class Contract(unittest.TestCase):
             stack.callback(lambda: (stop_ev.set(), srv.close()))
 
             def handle(cli):
+                up = None
                 try:
                     up = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                     up.connect(str(sock))
@@ -220,6 +220,11 @@ class Contract(unittest.TestCase):
                         first = b"".join(req_b).decode("utf-8", "replace").split("\r\n", 1)[0]
                         captured_requests.append(first)
                 finally:
+                    if up is not None:
+                        try:
+                            up.close()
+                        except OSError:
+                            pass
                     try:
                         cli.close()
                     except OSError:
