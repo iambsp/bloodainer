@@ -160,10 +160,10 @@ priv fn guest_unpack_ustar(layer: [u8], mut archive: std.bytes.Bytes) -> Result<
                 let original = regular.get(target) catch { _ => return .Err("hardlink must target an earlier regular file") }
                 guest_cpio_write(mut archive, "rootfs/$name", 32768 + mode, original, uid, gid, 2, layer[0..0])
             } else {
-                if (target.len() == 0 || target.starts_with("/") || target.contains("\\")) {
+                if (target.len() == 0 || target.contains("\\") || target.contains("\0")) {
                     return .Err("invalid symlink target")
                 }
-                let depth: u64 = name.split("/").len() - 1
+                let depth: u64 = if (target.starts_with("/")) { 0 } else { name.split("/").len() - 1 }
                 for part in target.split("/") {
                     if (part == "..") {
                         if (depth == 0) { return .Err("symlink escapes image root") }
