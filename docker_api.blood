@@ -2890,6 +2890,18 @@ priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) ->
         return .Some("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body_str")
     }
 
+    // POST /libpod/exec/{id}/remove
+    if (method == "POST" && path.starts_with("/libpod/exec/") && path.ends_with("/remove")) {
+        let eid = path[13..(path.len() - 7)]
+        for i in 0..st.execs.len() {
+            if (st.execs[i].id == eid) {
+                let _ = st.execs.remove(i) catch { _ => return .Some(json_err("500 Internal Server Error", "could not remove exec")) }
+                return .Some(http_resp("204 No Content", "text/plain", ""))
+            }
+        }
+        return .Some(json_err("404 Not Found", "no such exec instance"))
+    }
+
     // GET /exec/{id}/json or /libpod/exec/{id}/json
     if (method == "GET" && path.ends_with("/json") &&
         (path.starts_with("/exec/") || path.starts_with("/libpod/exec/"))) {
