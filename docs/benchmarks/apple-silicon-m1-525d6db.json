@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "suite": "wave9-bench-local",
+  "metadata": {
+    "timestamp_utc": "2026-12-31T23:55:25.456283+00:00",
+    "git_commit": "525d6db60b938accc4bdb80bf26a80a1b3b024c8",
+    "git_branch": "wave9-bench-local",
+    "binary_sha256": "51b554652c47a13bec97262bc6f60bc6071caa709633f04d05146f9b04c25fd7",
+    "compiler_path": "/Users/bhabani/.blood/bin/blood",
+    "compiler_sha256": "24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b",
+    "compiler_version": "blood 0.0.26 (#26b18274, store vintage #33f2e756)",
+    "hw_model": "MacBookAir10,1",
+    "cpu_brand": "Apple M1",
+    "ncpu": 8,
+    "mem_bytes": 8589934592,
+    "os_product": "macOS",
+    "os_version": "27.3.1",
+    "os_build": "26C91",
+    "uname": "Darwin Bhabanis-MacBook-Air.local 27.3.0 Darwin Kernel Version 27.3.0: Sat Nov 14 16:55:23 PST 2026; root:xnu-13432.61.2~6/RELEASE_ARM64_T8103 arm64"
+  },
+  "limitations": [
+    "Single 8 GiB Apple Silicon M1 Mac host.",
+    "N=1 workload; no N=10/20/50 multi-VM extrapolation performed.",
+    "Docker Desktop / Podman machine head-to-head comparison requires a separate dedicated higher-RAM host.",
+    "reclaim-bench capped at 64 MiB to avoid memory pressure on 8 GiB host."
+  ],
+  "results": {
+    "cold_start_to_ping": {
+      "trials": 10,
+      "samples_ms": [
+        6.64,
+        6.467,
+        6.531,
+        6.539,
+        6.474,
+        6.109,
+        6.186,
+        6.541,
+        5.627,
+        5.896
+      ],
+      "summary": {
+        "count": 10,
+        "min_ms": 5.627,
+        "p50_ms": 6.47,
+        "p95_ms": 6.595,
+        "p99_ms": 6.631,
+        "max_ms": 6.64,
+        "mean_ms": 6.301
+      }
+    },
+    "control_plane_api": {
+      "/v1.45/info": {
+        "count": 100,
+        "min_ms": 0.06,
+        "p50_ms": 0.067,
+        "p95_ms": 0.096,
+        "p99_ms": 0.109,
+        "max_ms": 0.121,
+        "mean_ms": 0.072,
+        "req_per_sec": 13882.54
+      },
+      "/v1.45/version": {
+        "count": 100,
+        "min_ms": 0.061,
+        "p50_ms": 0.072,
+        "p95_ms": 0.097,
+        "p99_ms": 0.136,
+        "max_ms": 0.145,
+        "mean_ms": 0.075,
+        "req_per_sec": 13221.32
+      },
+      "/v1.45/containers/json": {
+        "count": 100,
+        "min_ms": 0.06,
+        "p50_ms": 0.062,
+        "p95_ms": 0.072,
+        "p99_ms": 0.075,
+        "max_ms": 0.077,
+        "mean_ms": 0.064,
+        "req_per_sec": 15679.31
+      }
+    },
+    "rss_footprint": {
+      "idle_kib": 6208,
+      "idle_mib": 6.06,
+      "after_interop_and_lifecycle_kib": 6560,
+      "after_interop_and_lifecycle_mib": 6.41,
+      "delta_kib": 352
+    },
+    "image_interop_round_trip": {
+      "repo_tag": "bench-interop:local",
+      "input_tar_bytes": 20480,
+      "input_tar_sha256": "cdf2b2bf8005efb57cf2963e7ba0cc6d03dd3cea743ae14d1dfa76e93428b306",
+      "input_layer_sha256": "4609c5eda1b969505774ffad771f5d8119dafe7c8211bab02430a8b685d0d431",
+      "load_http_status": 200,
+      "load_ms": 2.221,
+      "load_body_preview": "{\"stream\":\"Loaded image: bench-interop:local\\n\"}\n",
+      "get_http_status": 200,
+      "get_ms": 0.398,
+      "exported_tar_bytes": 15872,
+      "exported_tar_sha256": "fc13129e8a2a0806dd45dff51e2cf280ced3e638afbd2089d3463f4957ff6217",
+      "layer_digest_matched": false
+    },
+    "container_lifecycle": {
+      "create_http_status": 201,
+      "inspect_http_status": 200,
+      "remove_http_status": 204
+    },
+    "reclaim_bench": {
+      "size_mib": 64,
+      "wall_ms": 20.731,
+      "raw_output": "bloodainer reclaim-bench (64 MiB incompressible anon pages)\n  UnmapFree (per-16KiB MADV_FREE): 5185 us\n  RemapZero (MAP_FIXED MAP_ANON) : 382 us",
+      "parsed_lines": {}
+    },
+    "ops_backup_restore_rto": {
+      "skipped": false,
+      "create_ms": 2.523,
+      "verify_ms": 0.485,
+      "restore_ms": 2.194,
+      "total_rto_ms": 5.201,
+      "backup_result": {
+        "schema_version": 1,
+        "created_at": "2026-12-31T23:55:25.673902+00:00",
+        "source_name": "live",
+        "total_files": 6,
+        "total_bytes": 11391
+      },
+      "verify_result": {
+        "created_at": "2026-12-31T23:55:25.673902+00:00",
+        "files": [
+          {
+            "path": "state.tsv",
+            "sha256": "2ff7c66056acc9c250d9225556982f855755759c8a6a0e36706ed820ab64c907",
+            "size": 179
+          },
+          {
+            "path": "state.tsv.images/93310f733f299cad70c91933a8df801fc183af230bba210c6b466a9ba0a97b99/blobs/sha256/4609c5eda1b969505774ffad771f5d8119dafe7c8211bab02430a8b685d0d431",
+            "sha256": "4609c5eda1b969505774ffad771f5d8119dafe7c8211bab02430a8b685d0d431",
+            "size": 10240
+          },
+          {
+            "path": "state.tsv.images/93310f733f299cad70c91933a8df801fc183af230bba210c6b466a9ba0a97b99/blobs/sha256/63f462482345ba57d6279a1369a3308081a44b29311f6f6baf083fa0867fa295",
+            "sha256": "63f462482345ba57d6279a1369a3308081a44b29311f6f6baf083fa0867fa295",
+            "size": 180
+          },
+          {
+            "path": "state.tsv.images/93310f733f299cad70c91933a8df801fc183af230bba210c6b466a9ba0a97b99/blobs/sha256/93310f733f299cad70c91933a8df801fc183af230bba210c6b466a9ba0a97b99",
+            "sha256": "93310f733f299cad70c91933a8df801fc183af230bba210c6b466a9ba0a97b99",
+            "size": 398
+          },
+          {
+            "path": "state.tsv.images/93310f733f299cad70c91933a8df801fc183af230bba210c6b466a9ba0a97b99/index.json",
+            "sha256": "510913df00a80fb2463bdf32461acd60a065c426c97a906efb51ef50fc7f1162",
+            "size": 363
+          },
+          {
+            "path": "state.tsv.images/93310f733f299cad70c91933a8df801fc183af230bba210c6b466a9ba0a97b99/oci-layout",
+            "sha256": "561356159fc692da9a55978e206a495b7835abcc4778fa9d13138a0530304878",
+            "size": 31
+          }
+        ],
+        "schema_version": 1,
+        "source_name": "live",
+        "total_bytes": 11391,
+        "total_files": 6
+      },
+      "restore_result": {
+        "schema_version": 1,
+        "restored_files": 6,
+        "total_bytes": 11391,
+        "rto_ms": 2.189
+      }
+    }
+  }
+}
