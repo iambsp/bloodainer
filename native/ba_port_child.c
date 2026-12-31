@@ -236,8 +236,10 @@ int32_t ba_port_child_poll_accept(int32_t listen_fd, int32_t timeout_ms) {
 int32_t ba_port_child_setenv_vsock_uds(const char *val) {
     if (!val || val[0] == '\0') {
         unsetenv("BA_VSOCK_UDS_PATH");
+        unsetenv("BA_VSOCK_GUEST_PORT");
         return 0;
     }
+    (void)setenv("BA_VSOCK_GUEST_PORT", "1024", 1);
     return setenv("BA_VSOCK_UDS_PATH", val, 1);
 }
 
