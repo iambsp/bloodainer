@@ -52,6 +52,8 @@ Package {
             "ba_port_child_getenv_adapter",
             "ba_port_child_setenv_binds",
             "ba_port_child_getenv_binds",
+            "ba_port_child_setenv_vsock_uds",
+            "ba_port_child_exec_bav1",
             "ba_port_child_spawn",
             "ba_port_child_read",
             "ba_port_child_wait_nb",

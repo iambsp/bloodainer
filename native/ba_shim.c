@@ -2586,8 +2586,8 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     bool bridge_started = false;
     struct ba_vsock_poll_ctx bridge_ctx = { .bridge = &vsock_bridge, .vcpu = vcpu };
     const char *vsock_uds_env = getenv("BA_VSOCK_UDS_PATH");
-    bool vsock_allowed = (import_fd < 0) && (!serial || (vsock_uds_env && vsock_uds_env[0]));
-    if (vsock_allowed) {
+    bool vsock_allowed = (import_fd < 0) && (!serial || (vsock_uds_env && vsock_uds_env[0] != '\0'));
+    if (vsock_allowed && !report_fixture) {
         uint32_t gport = ba_vsock_parse_guest_port(getenv("BA_VSOCK_GUEST_PORT"));
         if (ba_vsock_bridge_open(&vsock_bridge, vsock_uds_env, gport) != 0) {
             goto cleanup;
@@ -2632,7 +2632,10 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
 
     // No implicit host disk or network on a workload VM.
     if (serial || report_fixture) {
-        for (size_t i = serial ? 0 : 1; i < 4; i++) vdevs[i].device_id = 0;
+        for (size_t i = serial ? 0 : 1; i < 4; i++) {
+            if (i == 2 && vsock_bridge.enabled) continue;
+            vdevs[i].device_id = 0;
+        }
     }
     if (disk_fd >= 0) {
         vdevs[0].device_id = vdevs[2].device_id = vdevs[3].device_id = 0;
@@ -2946,6 +2949,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                         rval = ba_fs_mmio_read(&fs_mmios[slot - 4], &vdevs[slot], off, 1u << ((syn >> 22) & 3));
                     } else {
                         if (slot == 0 && !serial && disk_fd < 0) rval = ba_balloon_read(&balloon, off);
+                        if (slot == 2 && (!serial || vsock_bridge.enabled) && import_fd < 0) rval = ba_vsock_mmio_read(&vsock_dev, off);
                         if (slot == 3 && network_enabled) rval = ba_guest_net_read(&net, off);
                         if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
                             if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;

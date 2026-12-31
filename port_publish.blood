@@ -279,6 +279,20 @@ extern service PortChildNative {
     fn getenv_adapter(mut out: [u8]) -> i32 = "ba_port_child_getenv_adapter"
     fn setenv_binds(val: std.ffi.CStr) -> i32 = "ba_port_child_setenv_binds"
     fn getenv_binds(mut out: [u8]) -> i32 = "ba_port_child_getenv_binds"
+    fn setenv_vsock_uds(val: std.ffi.CStr) -> i32 = "ba_port_child_setenv_vsock_uds"
+    fn exec_bav1(
+        uds_path: std.ffi.CStr,
+        stream_id: u32,
+        target_sid: u32,
+        uid: u32,
+        gid: u32,
+        cmdline: std.ffi.CStr,
+        mut stdout_buf: [u8],
+        mut out_stdout_len: u64,
+        mut stderr_buf: [u8],
+        mut out_stderr_len: u64,
+        mut out_exit_code: i32,
+    ) -> i32 = "ba_port_child_exec_bav1"
     fn spawn(
         exe: std.ffi.CStr,
         image: std.ffi.CStr,

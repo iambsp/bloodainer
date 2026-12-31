@@ -44,6 +44,17 @@ if [ -f /bind ]; then
     done < /bind
 fi
 
+# Optional persistent BAV1 exec/supervision agent when bundled in the initramfs.
+if [ -x /bloodainer-agent ]; then
+    for mod in virtio_mmio vsock vmw_vsock_virtio_transport_common vmw_vsock_virtio_transport; do
+        if [ -f "/modules/$mod.ko" ]; then
+            "$bb" insmod "/modules/$mod.ko" 2>/dev/null || true
+        fi
+    done
+    /bloodainer-agent >/dev/null 2>&1 &
+    agent_pid=$!
+fi
+
 # argv is generated as literal quoted shell words by the initramfs packer.
 . /argv || fail
 guest_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -70,8 +81,13 @@ esac
         "$bb" unshare "$isolation" /bin/launch "$@"
 ) </dev/null >/out 2>/err &
 child=$!
+"$bb" mkdir -p /run || true
+printf '%s\n' "$child" > /run/workload.pid || true
 wait "$child"
 status=$?
+if [ -n "${agent_pid:-}" ]; then
+    "$bb" kill "$agent_pid" 2>/dev/null || true
+fi
 if [ -f /bind ]; then
     while IFS='|' read -r tag target mode; do
         [ -n "$tag" ] || continue

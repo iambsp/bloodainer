@@ -67,6 +67,7 @@ typedef struct {
     pthread_mutex_t mu;
     ba_vsock_conn_t conns[BA_VSOCK_MAX_CONNS];
     uint64_t        accepts;
+    uint32_t        next_hport;
     uint64_t        peer_rejects;
     uint64_t        bytes_h2g;
     uint64_t        bytes_g2h;

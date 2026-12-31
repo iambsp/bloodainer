@@ -147,6 +147,17 @@ pub struct EventRec {
     pub time: u64
 }
 
+pub struct ExecRec {
+    pub id: str
+    pub container_id: str
+    pub stream_id: u32
+    pub cmd: str
+    pub running: bool
+    pub exit_code: i32
+    pub stdout: std.bytes.Bytes
+    pub stderr: std.bytes.Bytes
+}
+
 /// Hardened control-plane state backing Docker Engine API v1.45+ & Podman-style security.
 pub struct EngineState {
     pub runtime_kernel: str
@@ -155,6 +166,7 @@ pub struct EngineState {
     pub runtime_adapter: str
     pub runtime_base: std.bytes.Bytes
     pub runs: Vec<OneShotRun>
+    pub execs: Vec<ExecRec>
     pub containers: Vec<ContainerRec>
     pub networks: Vec<NetworkRec>
     pub volumes: Vec<VolumeRec>
@@ -185,6 +197,7 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         runtime_adapter: "",
         runtime_base: std.bytes.Bytes.new(),
         runs: Vec.new<OneShotRun>(),
+        execs: Vec.new<ExecRec>(),
         containers: Vec.new<ContainerRec>(),
         networks: nets,
         volumes: Vec.new<VolumeRec>(),
@@ -608,7 +621,7 @@ priv fn release_container_volumes(mut st: EngineState, cid: str) {
 
 priv fn ensure_volume(mut st: EngineState, name: str) {
     if (find_volume_idx(st, name).is_none() && st.volumes.len() < MAX_VOLUMES) {
-        st.volumes.push(VolumeRec { name: name.clone(), driver: "local", labels: "" })
+        st.volumes.push(VolumeRec { name: name.clone(), driver: "local", labels: "{}" })
         push_event(mut st, "volume", "create", name.clone(), name.clone())
     }
 }
@@ -1293,11 +1306,13 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             let out = "["
             let first = true
             for v in st.volumes {
-                if (!first) { out.push(",") }
-                first = false
-                let ename = json_escape(v.name)
-                let edrv = json_escape(v.driver)
-                out.push("{\"Name\":\"$ename\",\"Driver\":\"$edrv\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
+                if (labels_match_filters(v.labels, raw_path)) {
+                    if (!first) { out.push(",") }
+                    first = false
+                    let ename = json_escape(v.name)
+                    let edrv = json_escape(v.driver)
+                    out.push("{\"Name\":\"$ename\",\"Driver\":\"$edrv\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(v.labels)}}")
+                }
             }
             out.push("]")
             return http_resp("200 OK", "application/json", out)
@@ -1992,6 +2007,8 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
     }
     if (st.runtime_kernel.len() > 0) {
+        let exec_route = try_exec_http(mut st, method, path, body)
+        if (exec_route is .Some(response)) { return response }
         let route = try_one_shot_http(mut st, fd, method, path, raw_path, headers, body)
         if (route is .Some(response)) { return response }
     } else {
@@ -2182,6 +2199,7 @@ pub struct OneShotRun {
     pub child_stdout_fd: i32
     pub child_stderr_fd: i32
     pub child_stderr_text: str
+    pub vsock_uds: str
 }
 
 priv fn has_active_children(st: EngineState) -> bool {
@@ -2386,7 +2404,8 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
     }
     let name = if (libpod) { cfg.str_or("name", "") catch { _ => "" } } else { extract_query_param(raw_path, "name", "") }
     let route = if (name.len() > 0) { "/containers/create?name=$name" } else { "/containers/create" }
-    let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\"}")
+    let labels = extract_json_labels(body)
+    let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\",\"Labels\":$labels}")
     if (!response.starts_with("HTTP/1.1 201")) { return response }
     let id = st.containers[st.containers.len() - 1].id.clone()
     let vol_root = if (st.runtime_state_path.len() > 0) { "${st.runtime_state_path}.volumes" } else { "" }
@@ -2437,6 +2456,7 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
         child_stdout_fd: -1,
         child_stderr_fd: -1,
         child_stderr_text: "",
+        vsock_uds: "",
     })
     response
 }
@@ -2555,6 +2575,9 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let binds_str = binds_buf.to_str() catch { _ => "" }
             let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
             let _ = PortChildNative.setenv_binds(c_binds)
+            let uds_path = "${st.runtime_state_path}.ba-${st.runs[i].id[0..12]}.vsock.sock"
+            let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
+            let _ = PortChildNative.setenv_vsock_uds(c_uds)
             let pid: i32 = -1
             let out_fd: i32 = -1
             let err_fd: i32 = -1
@@ -2567,6 +2590,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             if (rc != 0 || pid <= 0) {
                 return .Some(json_err("500 Internal Server Error", "failed to launch run-stored-net child"))
             }
+            st.runs[i].vsock_uds = uds_path
             st.runs[i].child_pid = pid
             st.runs[i].child_stdout_fd = out_fd
             st.runs[i].child_stderr_fd = err_fd
@@ -2606,6 +2630,78 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             }
             let _ = stop_published_run(mut st, i, 15)
             return .Some(json_err("500 Internal Server Error", "timed out waiting for GUEST_NET_LISTEN"))
+        }
+        // Detached containers without a published port launch asynchronously so the daemon
+        // stays responsive for `compose up -d`, `ps`, `logs`, `stop`, and `wait`.
+        if (st.runs[i].attach_fd < 0 && st.runtime_kernel.len() > 0 && st.runtime_base_path.len() > 0) {
+            let exe_buf = Vec.filled<u8>(4096, 0)
+            let exe_len = PortChildNative.self_exe(mut exe_buf.items.slice_mut(0, 4096))
+            if (exe_len > 0) {
+                let exe_path = std.text.from_utf8_slice(exe_buf.items.slice(0, exe_len.to_u64())) catch { _ => "" }
+                let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid executable path")) }
+                let c_img = std.ffi.CStr.from_str(st.runtime_kernel) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid kernel path")) }
+                let c_base = std.ffi.CStr.from_str(st.runtime_base_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid base path")) }
+                let c_state = std.ffi.CStr.from_str(st.runtime_state_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid state path")) }
+                let c_ref = std.ffi.CStr.from_str(st.runs[i].image.digest) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid image digest")) }
+                let c_adapter = std.ffi.CStr.from_str(st.runtime_adapter) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid adapter path")) }
+                let arg_count = st.runs[i].args.len().to_u32()
+                let args_encoded = encode_null_args(st.runs[i].args.clone())
+                let binds_buf = std.bytes.Bytes.with_capacity(256)
+                for bi in 0..st.runs[i].binds.len() {
+                    let b = st.runs[i].binds[bi]
+                    let mode = if (b.read_only) { "ro" } else { "rw" }
+                    binds_buf.push_str("${b.tag}|${b.source}|${b.target}|$mode\n")
+                }
+                let binds_str = binds_buf.to_str() catch { _ => "" }
+                let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
+                let _ = PortChildNative.setenv_binds(c_binds)
+                let uds_path = "${st.runtime_state_path}.ba-${st.runs[i].id[0..12]}.vsock.sock"
+                let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
+                let _ = PortChildNative.setenv_vsock_uds(c_uds)
+                let pid: i32 = -1
+                let out_fd: i32 = -1
+                let err_fd: i32 = -1
+                let rc = PortChildNative.spawn(
+                    c_exe, c_img, c_base, c_state, c_ref, c_adapter,
+                    0, 0,
+                    args_encoded.view_of(), arg_count,
+                    mut pid, mut out_fd, mut err_fd,
+                )
+                if (rc != 0 || pid <= 0) {
+                    return .Some(json_err("500 Internal Server Error", "failed to launch detached guest child"))
+                }
+                st.runs[i].vsock_uds = uds_path
+                st.runs[i].child_pid = pid
+                st.runs[i].child_stdout_fd = out_fd
+                st.runs[i].child_stderr_fd = err_fd
+                st.runs[i].child_stderr_text = ""
+                st.runs[i].published_port = 0
+                st.containers[container].state = "running"
+                let attempts: u32 = 0
+                while (attempts < 5) {
+                    let (eof_o, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+                    if (eof_o && st.runs[i].child_stdout_fd >= 0) {
+                        let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+                        st.runs[i].child_stdout_fd = -1
+                    }
+                    let (eof_e, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+                    if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+                    if (eof_e && st.runs[i].child_stderr_fd >= 0) {
+                        let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+                        st.runs[i].child_stderr_fd = -1
+                    }
+                    let code: i32 = 0
+                    let w = PortChildNative.wait_nb(pid, mut code)
+                    if (w == 1 || w < 0) {
+                        let final_code = if (w == 1) { code } else { 125 }
+                        finish_published_run(mut st, i, final_code)
+                        return .Some(http_resp("204 No Content", "text/plain", ""))
+                    }
+                    PortChildNative.ms_sleep(40)
+                    attempts += 1
+                }
+                return .Some(http_resp("204 No Content", "text/plain", ""))
+            }
         }
         let execution = {
             let image = st.runs[i].image.clone()
@@ -2701,4 +2797,154 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         return .Some(response)
     }
     .Some(json_err("501 Not Implemented", "operation is unsupported for one-shot guests"))
+}
+
+priv fn build_docker_stream_frame(stream_type: u8, data: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let n = data.len()
+    out.push(stream_type)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(((n >> 24) & 255).to_u8())
+    out.push(((n >> 16) & 255).to_u8())
+    out.push(((n >> 8) & 255).to_u8())
+    out.push((n & 255).to_u8())
+    for b in data { out.push(b) }
+    out
+}
+
+priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) -> Option<str> needs { PortChildNative, std.mem.Arena } {
+    // POST /containers/{id}/exec or /libpod/containers/{id}/exec
+    if (method == "POST" && path.ends_with("/exec") &&
+        (path.starts_with("/containers/") || path.starts_with("/libpod/containers/"))) {
+        let prefix_len = if (path.starts_with("/libpod/")) { 19 } else { 12 }
+        let cid_part = path[prefix_len..(path.len() - 5)]
+        let .Some(cidx_val) = find_container_idx(st, cid_part) else {
+            return .Some(json_err("404 Not Found", "no such container"))
+        }
+        let cid = st.containers[cidx_val].id.clone()
+        let cfg = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+        let cmd_args = match (cfg.opt_field("Cmd") catch { _ => .None }) {
+            .Some(command) => command.decode<Vec<str>>() catch { _ => Vec.new<str>() },
+            .None => Vec.new<str>(),
+        }
+        let cmdline = if (cmd_args.len() > 0) {
+            let joined = ""
+            for i in 0..cmd_args.len() {
+                if (i > 0) { joined.push(" ") }
+                joined.push(cmd_args[i])
+            }
+            joined
+        } else {
+            "true"
+        }
+        let exec_id = "exec-${st.next_seq}"
+        let stream_id = (100 + st.next_seq).to_u32()
+        st.next_seq = st.next_seq + 1
+        st.execs.push(ExecRec {
+            id: exec_id.clone(),
+            container_id: cid,
+            stream_id: stream_id,
+            cmd: cmdline,
+            running: false,
+            exit_code: 0,
+            stdout: std.bytes.Bytes.new(),
+            stderr: std.bytes.Bytes.new(),
+        })
+        return .Some(http_resp("201 Created", "application/json", "{\"Id\":\"$exec_id\"}"))
+    }
+
+    // POST /exec/{id}/start or /libpod/exec/{id}/start
+    if (method == "POST" && path.ends_with("/start") &&
+        (path.starts_with("/exec/") || path.starts_with("/libpod/exec/"))) {
+        let prefix_len = if (path.starts_with("/libpod/")) { 13 } else { 6 }
+        let eid = path[prefix_len..(path.len() - 6)]
+        let found: Option<u64> = .None
+        for i in 0..st.execs.len() {
+            if (st.execs[i].id == eid) { found = .Some(i); break }
+        }
+        let .Some(ei) = found else {
+            return .Some(json_err("404 Not Found", "no such exec instance"))
+        }
+        let cid = st.execs[ei].container_id.clone()
+        let uds_path = ""
+        for r in st.runs {
+            if (r.id == cid || r.id.starts_with(cid) || cid.starts_with(r.id)) {
+                uds_path = r.vsock_uds.clone()
+                break
+            }
+        }
+        if (uds_path.len() == 0) {
+            return .Some(json_err("409 Conflict", "container does not have an active BAV1 exec socket"))
+        }
+        let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
+        let c_cmd = std.ffi.CStr.from_str(st.execs[ei].cmd) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid exec command")) }
+        let out_buf = Vec.filled<u8>(65536, 0)
+        let err_buf = Vec.filled<u8>(65536, 0)
+        let out_len: u64 = 0
+        let err_len: u64 = 0
+        let exit_code: i32 = 0
+        st.execs[ei].running = true
+        let rc = PortChildNative.exec_bav1(
+            c_uds, st.execs[ei].stream_id, 1, 0, 0, c_cmd,
+            mut out_buf.items.slice_mut(0, 65536), mut out_len,
+            mut err_buf.items.slice_mut(0, 65536), mut err_len,
+            mut exit_code,
+        )
+        st.execs[ei].running = false
+        if (rc != 0) {
+            return .Some(json_err("502 Bad Gateway", "guest BAV1 exec failed"))
+        }
+        st.execs[ei].exit_code = exit_code
+        let out_slice = out_buf.items.slice(0, out_len)
+        let err_slice = err_buf.items.slice(0, err_len)
+        let out_vec = Vec.new<u8>()
+        for b in out_slice { out_vec.push(b) }
+        st.execs[ei].stdout = std.bytes.Bytes.from_vec(move out_vec)
+        let err_vec = Vec.new<u8>()
+        for b in err_slice { err_vec.push(b) }
+        st.execs[ei].stderr = std.bytes.Bytes.from_vec(move err_vec)
+
+        let mux = Vec.new<u8>()
+        if (out_len > 0) {
+            let f = build_docker_stream_frame(1, out_buf.items.slice(0, out_len))
+            for b in f { mux.push(b) }
+        }
+        if (err_len > 0) {
+            let f = build_docker_stream_frame(2, err_buf.items.slice(0, err_len))
+            for b in f { mux.push(b) }
+        }
+        let body_str = std.text.from_utf8_slice(mux.items.slice(0, mux.len())) catch { _ => "" }
+        return .Some("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body_str")
+    }
+
+    // POST /libpod/exec/{id}/remove
+    if (method == "POST" && path.starts_with("/libpod/exec/") && path.ends_with("/remove")) {
+        let eid = path[13..(path.len() - 7)]
+        for i in 0..st.execs.len() {
+            if (st.execs[i].id == eid) {
+                let _ = st.execs.remove(i) catch { _ => return .Some(json_err("500 Internal Server Error", "could not remove exec")) }
+                return .Some(http_resp("204 No Content", "text/plain", ""))
+            }
+        }
+        return .Some(json_err("404 Not Found", "no such exec instance"))
+    }
+
+    // GET /exec/{id}/json or /libpod/exec/{id}/json
+    if (method == "GET" && path.ends_with("/json") &&
+        (path.starts_with("/exec/") || path.starts_with("/libpod/exec/"))) {
+        let prefix_len = if (path.starts_with("/libpod/")) { 13 } else { 6 }
+        let eid = path[prefix_len..(path.len() - 5)]
+        for e in st.execs {
+            if (e.id == eid) {
+                let run_s = if (e.running) { "true" } else { "false" }
+                let json = "{\"ID\":\"${e.id}\",\"Running\":$run_s,\"ExitCode\":${e.exit_code},\"ContainerID\":\"${e.container_id}\"}"
+                return .Some(http_resp("200 OK", "application/json", json))
+            }
+        }
+        return .Some(json_err("404 Not Found", "no such exec instance"))
+    }
+
+    .None
 }
