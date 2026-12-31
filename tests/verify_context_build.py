@@ -13,7 +13,7 @@ import subprocess
 
 BIN = os.path.abspath("./bloodainer")
 KERNEL = "/tmp/bloodainer-kernel/Image"
-INITRD = "/tmp/bloodainer-kernel/initramfs.cpio.gz"
+INITRD = "/tmp/ba-workload-base.gz"
 BUSYBOX_APK = "/tmp/bloodainer-kernel/busybox-static.apk"
 PODMAN = "/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman"
 
