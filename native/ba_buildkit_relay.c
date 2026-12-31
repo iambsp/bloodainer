@@ -3,6 +3,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -201,6 +202,9 @@ static void *relay_thread(void *arg) {
     int client_shutdown_wr = 0;
     uint64_t start = now_ms();
     uint64_t last_activity = start;
+    uint64_t c2g_bytes = 0;
+    uint64_t g2c_bytes = 0;
+    const char *exit_reason = "eof";
 
     set_nosigpipe(s->client_fd);
     set_nosigpipe(s->guest_fd);
@@ -275,16 +279,20 @@ static void *relay_thread(void *arg) {
         if (pfds[1].revents & POLLOUT) {
             ssize_t n = ring_send(&s->c2g, s->guest_fd);
             if (n > 0) {
+                c2g_bytes += (uint64_t)n;
                 last_activity = now_ms();
             } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                exit_reason = "guest_send_err";
                 break;
             }
         }
         if (pfds[0].revents & POLLOUT) {
             ssize_t n = ring_send(&s->g2c, s->client_fd);
             if (n > 0) {
+                g2c_bytes += (uint64_t)n;
                 last_activity = now_ms();
             } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                exit_reason = "client_send_err";
                 break;
             }
         }
@@ -300,6 +308,9 @@ static void *relay_thread(void *arg) {
     }
 
 done:
+    fprintf(stderr, "BUILDKIT_RELAY done reason=%s c2g=%llu g2c=%llu client_eof=%d guest_eof=%d\n",
+            exit_reason, (unsigned long long)c2g_bytes, (unsigned long long)g2c_bytes,
+            client_eof, guest_eof);
     close(s->client_fd);
     close(s->guest_fd);
     free(s);
@@ -378,6 +389,8 @@ int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t
     if (!should_strip && head && head_len > 0) {
         (void)ring_push(&s->c2g, head, (size_t)head_len);
     }
+    fprintf(stderr, "BUILDKIT_RELAY start status=101 strip=%d head_len=%llu\n",
+            should_strip, (unsigned long long)head_len);
 
     pthread_attr_t attr;
     pthread_t tid;

@@ -1335,9 +1335,11 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     if (path == "/grpc" || path == "/session") {
         let error = buildkit_upgrade_error(method, parts[2], headers)
         if (error != "") {
+            std.sys.Stdio.eprintln("BUILDKIT_UPGRADE rejected: $error")
             return json_err("400 Bad Request", error)
         }
         let rc = BuildKitRelayNative.start(fd, header.items.slice(0, n.to_u64()))
+        std.sys.Stdio.eprintln("BUILDKIT_UPGRADE rc=$rc")
         if (rc == 0) {
             return ""
         }
