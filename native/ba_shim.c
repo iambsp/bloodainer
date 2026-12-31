@@ -2915,7 +2915,7 @@ int64_t ba_hvf_boot_fs_multi(const char *image_path, const uint8_t *initrd, uint
     for (uint32_t i = 0; i < count; i++) {
         char src[PATH_MAX], tag[64], mode[16];
         if (ba_split_line(&sp, src, sizeof(src)) != 1 ||
-            ba_split_line(&tp, tag, sizeof(tp)) != 1 ||
+            ba_split_line(&tp, tag, sizeof(tag)) != 1 ||
             ba_split_line(&mp, mode, sizeof(mode)) != 1) {
             for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
             return -21;
