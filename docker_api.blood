@@ -1970,12 +1970,58 @@ priv fn api_image_load(mut st: EngineState, state_path: str, data: [u8]) -> str 
     }
     let hex = digest[7..71]
     let destination = "${st.image_root}/$hex"
-    match (api_tag_layout(mut st, state_path, destination, digest, tag, "")) {
-        .Ok(_) => ()
-        .Err(message) => return json_err("500 Internal Server Error", message)
+    let tags = read_oci_index_tags(destination)
+    if (tags.len() == 0) {
+        match (api_tag_layout(mut st, state_path, destination, digest, tag, "")) {
+            .Ok(_) => ()
+            .Err(message) => return json_err("500 Internal Server Error", message)
+        }
+    } else {
+        for rtag in tags {
+            match (api_tag_layout(mut st, state_path, destination, digest, rtag, "")) {
+                .Ok(_) => ()
+                .Err(message) => return json_err("500 Internal Server Error", message)
+            }
+        }
     }
     let esc_tag = json_escape(tag)
     http_resp("200 OK", "application/json", "{\"stream\":\"Loaded image: $esc_tag\\n\"}\n")
+}
+
+priv fn read_oci_index_tags(layout: str) -> Vec<str> needs { std.mem.Arena, std.sys.Fs } {
+    let out = Vec.new<str>()
+    let path = "$layout/index.json"
+    let raw_bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) catch {
+        _ => return out
+    }
+    let raw = std.text.from_utf8_slice(raw_bytes.view_of()) catch {
+        _ => return out
+    }
+    let needle = "\"org.opencontainers.image.ref.name\":\""
+    let nlen = needle.len()
+    let pos: u64 = 0
+    while (pos < raw.len()) {
+        let rest = raw[pos..raw.len()]
+        let rel = rest.find(needle) catch { _ => break }
+        let vstart = pos + rel + nlen
+        let vrest = raw[vstart..raw.len()]
+        let vlen = vrest.find("\"") catch { _ => break }
+        let rtag = raw[vstart..(vstart + vlen)]
+        if (rtag.len() > 0 && !vec_contains_str(out, rtag)) {
+            out.push(rtag.clone())
+        }
+        pos = vstart + vlen + 1
+    }
+    out
+}
+
+priv fn vec_contains_str(items: Vec<str>, needle: str) -> bool {
+    for item in items {
+        if (item == needle) {
+            return true
+        }
+    }
+    false
 }
 
 priv fn api_image_get(st: EngineState, target: str) -> std.Vec<u8> needs { ImageNative, std.mem.Arena } {
