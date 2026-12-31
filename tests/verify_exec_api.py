@@ -94,24 +94,71 @@ def start_daemon(stack, engine: Path, sock: Path, state: Path, kernel: Path, ini
     return p
 
 
+def build_agent_initramfs(repo: Path, kernel_dir: Path, agent_bin: Path, out_path: Path):
+    """Build a private workload initramfs bundling guest/run-init.sh, bloodainer-agent, and vsock modules."""
+    busybox_apk = kernel_dir / "busybox-static.apk"
+    kernel_apk = kernel_dir / "linux-virt-6.18.71-r0.apk"
+    with tempfile.TemporaryDirectory(prefix="ba-agent-rd-", dir="/tmp") as td:
+        stage = Path(td)
+        for sub in ("bin", "dev", "proc", "sys", "rootfs", "modules", "tmp"):
+            (stage / sub).mkdir(exist_ok=True)
+        (stage / "tmp").chmod(0o1777)
+        bb = subprocess.check_output(["tar", "-xOzf", str(busybox_apk), "bin/busybox.static"])
+        bb_path = stage / "bin" / "busybox"
+        bb_path.write_bytes(bb)
+        bb_path.chmod(0o755)
+        for cmd in ("sh", "echo", "sleep", "id", "cat"):
+            (stage / "bin" / cmd).symlink_to("busybox")
+        subprocess.run(
+            [sys.executable, str(repo / "scripts/build-arm64-elf.py"),
+             str(repo / "guest/launch.S"), str(stage / "bin" / "launch")],
+            check=True,
+        )
+        init_path = stage / "init"
+        init_path.write_bytes((repo / "guest/run-init.sh").read_bytes())
+        init_path.chmod(0o755)
+        ag_path = stage / "bloodainer-agent"
+        ag_path.write_bytes(agent_bin.read_bytes())
+        ag_path.chmod(0o755)
+        mods = (
+            "lib/modules/6.18.71-0-virt/kernel/drivers/virtio/virtio_mmio.ko.gz",
+            "lib/modules/6.18.71-0-virt/kernel/net/vmw_vsock/vsock.ko.gz",
+            "lib/modules/6.18.71-0-virt/kernel/net/vmw_vsock/vmw_vsock_virtio_transport_common.ko.gz",
+            "lib/modules/6.18.71-0-virt/kernel/net/vmw_vsock/vmw_vsock_virtio_transport.ko.gz",
+        )
+        for m in mods:
+            gz = subprocess.check_output(["tar", "-xOzf", str(kernel_apk), m])
+            ko = subprocess.check_output(["gzip", "-dc"], input=gz)
+            name = Path(m).name[:-3]
+            (stage / "modules" / name).write_bytes(ko)
+        with out_path.open("wb") as outf:
+            find_p = subprocess.Popen(["find", "."], cwd=str(stage), stdout=subprocess.PIPE)
+            cpio_p = subprocess.Popen(["cpio", "-o", "-H", "newc", "--quiet"], cwd=str(stage),
+                                      stdin=find_p.stdout, stdout=subprocess.PIPE)
+            find_p.stdout.close()
+            gzip_p = subprocess.Popen(["gzip", "-n"], stdin=cpio_p.stdout, stdout=outf)
+            cpio_p.stdout.close()
+            assert find_p.wait() == 0 and cpio_p.wait() == 0 and gzip_p.wait() == 0
+
+
 def main():
     repo = Path(__file__).resolve().parent.parent
     engine = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else repo / "bloodainer"
     kernel = Path("/tmp/bloodainer-kernel/Image")
-    initrd = Path("/tmp/ba-workload-base.gz")
-    if not initrd.is_file():
-        initrd = Path("/tmp/bloodainer-kernel/initramfs.cpio.gz")
+    agent_bin = Path("/tmp/ba-vsock-live/bloodainer-agent")
     busybox_apk = kernel.parent / "busybox-static.apk"
     docker = "/usr/local/bin/docker"
     podman = "/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman"
     assert engine.is_file(), f"missing engine binary {engine}"
     assert kernel.is_file(), f"missing kernel {kernel}"
-    assert initrd.is_file(), f"missing initrd {initrd}"
+    assert agent_bin.is_file(), f"missing agent binary {agent_bin}"
 
     with tempfile.TemporaryDirectory(prefix="ba-exec-api-", dir="/tmp") as td, ExitStack() as stack:
         root = Path(td)
         for d in ("home", "config", "docker", "bb-ctx"):
             (root / d).mkdir()
+        initrd = root / "agent-workload-base.gz"
+        build_agent_initramfs(repo, kernel.parent, agent_bin, initrd)
         sock = root / "engine.sock"
         state = root / "state"
         log_path = root / "daemon.log"
