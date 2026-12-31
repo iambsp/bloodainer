@@ -164,6 +164,27 @@ if ! kill -0 "$VM_PID" 2>/dev/null; then
 fi
 [[ -S "$VSOCK_SOCK" ]]
 echo "VM READY (vsock_sock=$VSOCK_SOCK, h2 SETTINGS verified)"
+# Verify 3 sequential SETTINGS exchanges survive client disconnect
+for n in 1 2 3; do
+  if ! kill -0 "$VM_PID" 2>/dev/null; then
+    wait "$VM_PID" || vm_rc=$?
+    echo "VM EXITED BEFORE SETTINGS #$n rc=${vm_rc:-0}" >&2
+    cat "$R/vm.log" >&2 || true
+    exit 1
+  fi
+  python3 - "$VSOCK_SOCK" "$n" <<'PROBE3'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(2.0)
+s.connect(sys.argv[1])
+s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+data = s.recv(9)
+assert len(data) >= 9 and data[3] == 0x04, f"SETTINGS #{sys.argv[2]} bad frame: {data!r}"
+s.close()
+print(f"SETTINGS_SEQ_{sys.argv[2]}=OK")
+PROBE3
+  sleep 0.2
+done
 
 # 4. Start Bloodainer docker-api with BuildKit relay wired to $VSOCK_SOCK.
 API_SOCK="$R/engine.sock"

@@ -181,6 +181,12 @@ static inline int ba_vsock_bridge_accept(ba_vsock_bridge_t *b) {
         return -1;
     }
     (void)fcntl(cfd, F_SETFL, O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    {
+        int one = 1;
+        (void)setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    }
+#endif
 
     pthread_mutex_lock(&b->mu);
     int slot = -1;
