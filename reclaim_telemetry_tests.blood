@@ -146,3 +146,76 @@ test "high-bit instance ID matches exactly and reaches DMA gate rc=5" {
     assert(validate_guest_telemetry_raw(now, inst, 0, inst, 1, now, 1, 0, 0) == 5)
     assert(validate_guest_telemetry_raw(now, inst, 0, inst, 1, now, 1, 1, 0) == 0)
 }
+
+test "stale or non-monotonic generation is refused with zero reclaim action" {
+    let st = ControllerState.initial(.UnmapFree)
+    let t = Telemetry {
+        host_pressure: .Critical,
+        guest_total_mib: 2048,
+        guest_active_anon_mib: 256,
+        guest_inactive_file_mib: 512,
+        guest_slab_reclaim_mib: 64,
+        guest_balloon_mib: 0,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 120,
+        running_containers: 0,
+    }
+
+    // Generation 0 is rejected
+    let (s0, a0) = step_reclaim_gen(st, 0, t)
+    assert(s0.generation == 0)
+    assert(a0.cgroup_reclaim_mib == 0)
+    assert(a0.balloon_inflate_mib == 0)
+    assert(a0.balloon_deflate_mib == 0)
+    assert(a0.sleep_vm == false)
+    assert(a0.pause_background == false)
+    assert(a0.reason == "stale_generation")
+
+    // Monotonic generation 5 accepted
+    let (s1, a1) = step_reclaim_gen(s0, 5, t)
+    assert(s1.generation == 5)
+    assert(a1.sleep_vm == true)
+
+    // Duplicate (5) and regressed (4) generations rejected with unchanged state
+    let (s2, a2) = step_reclaim_gen(s1, 5, t)
+    assert(s2.generation == 5)
+    assert(a2.sleep_vm == false)
+    assert(a2.cgroup_reclaim_mib == 0)
+    assert(a2.balloon_inflate_mib == 0)
+    assert(a2.reason == "stale_generation")
+
+    let (s3, a3) = step_reclaim_gen(s2, 4, t)
+    assert(s3.generation == 5)
+    assert(a3.sleep_vm == false)
+    assert(a3.cgroup_reclaim_mib == 0)
+    assert(a3.balloon_inflate_mib == 0)
+    assert(a3.reason == "stale_generation")
+}
+
+test "configured vs effective limit separation and exact observed OOM accounting" {
+    let st = ControllerState.initial(.UnmapFree)
+    let t = Telemetry {
+        host_pressure: .Critical,
+        guest_total_mib: 2048,
+        guest_active_anon_mib: 256,
+        guest_inactive_file_mib: 256,
+        guest_slab_reclaim_mib: 0,
+        guest_balloon_mib: 256,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 0,
+        running_containers: 1,
+    }
+    let (s1, a1) = step_reclaim_gen(st, 1, t)
+    assert(s1.configured_limit_mib == 2048)
+    assert(a1.balloon_inflate_mib > 0)
+    assert(s1.effective_limit_mib == 2048 - s1.total_balloon_mib)
+    assert(s1.effective_limit_mib < s1.configured_limit_mib)
+    assert(s1.oom_events_observed == 0)
+    assert(s1.killed_groups_observed == 0)
+
+    let s2 = record_observed_oom(s1, 2, 1)
+    assert(s2.oom_events_observed == 2)
+    assert(s2.killed_groups_observed == 1)
+}

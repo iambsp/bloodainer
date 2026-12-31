@@ -80,3 +80,33 @@ test "missing telemetry increments gate counter and returns zero allowance" {
     let s1 = record_telemetry_gate(s0, allow, 0)
     assert(s1.missing_telemetry_gates == 1)
 }
+
+test "active Listener lease blocks idle sleep/drain until explicitly released" {
+    let s0 = IdleLeaseState.initial(60)
+    let t0: u64 = 100 * NS_PER_SEC
+    let (s1, d1) = acquire_lease(s0, .Listener, t0)
+    assert(d1.should_launch == true)
+    assert(s1.listener_leases == 1)
+    assert(s1.total_leases() == 1)
+
+    let (s2, _) = mark_vm_ready(s1, t0, t0)
+    assert(s2.lifecycle == .Running)
+
+    // Even after long idle time, active Listener lease prevents drain/sleep
+    let (s3, d3) = poll_idle_release(s2, t0 + 600 * NS_PER_SEC)
+    assert(d3.should_release == false)
+    assert(s3.lifecycle == .Running)
+
+    // Releasing the Listener lease transitions to Draining
+    let t_rel = t0 + 601 * NS_PER_SEC
+    let (s4, d4) = release_lease(s3, .Listener, t_rel)
+    assert(s4.listener_leases == 0)
+    assert(s4.total_leases() == 0)
+    assert(s4.lifecycle == .Draining)
+    assert(d4.should_release == false)
+
+    // After grace period elapses, VM is released
+    let (s5, d5) = poll_idle_release(s4, t_rel + 60 * NS_PER_SEC)
+    assert(d5.should_release == true)
+    assert(s5.lifecycle == .Stopped)
+}
