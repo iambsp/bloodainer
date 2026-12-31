@@ -3132,17 +3132,29 @@ priv fn try_exec_http(mut st: EngineState, method: str, path: str, body: str) ->
         for b in err_slice { err_vec.push(b) }
         st.execs[ei].stderr = std.bytes.Bytes.from_vec(move err_vec)
 
-        let mux = Vec.new<u8>()
-        if (out_len > 0) {
-            let f = build_docker_stream_frame(1, out_buf.items.slice(0, out_len))
-            for b in f { mux.push(b) }
+        let is_libpod = path.starts_with("/libpod/")
+        let use_mux = exec_stream_use_mux(is_libpod, false)
+        let content_type = exec_stream_content_type(is_libpod, false)
+        let payload = Vec.new<u8>()
+        if (use_mux) {
+            if (out_len > 0) {
+                let f = build_docker_stream_frame(1, out_buf.items.slice(0, out_len))
+                for b in f { payload.push(b) }
+            }
+            if (err_len > 0) {
+                let f = build_docker_stream_frame(2, err_buf.items.slice(0, err_len))
+                for b in f { payload.push(b) }
+            }
+        } else {
+            if (out_len > 0) {
+                for b in out_buf.items.slice(0, out_len) { payload.push(b) }
+            }
+            if (err_len > 0) {
+                for b in err_buf.items.slice(0, err_len) { payload.push(b) }
+            }
         }
-        if (err_len > 0) {
-            let f = build_docker_stream_frame(2, err_buf.items.slice(0, err_len))
-            for b in f { mux.push(b) }
-        }
-        let body_str = std.text.from_utf8_slice(mux.items.slice(0, mux.len())) catch { _ => "" }
-        return .Some("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body_str")
+        let body_str = std.text.from_utf8_slice(payload.items.slice(0, payload.len())) catch { _ => "" }
+        return .Some("HTTP/1.1 101 UPGRADED\r\nContent-Type: $content_type\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n$body_str")
     }
 
     // POST /libpod/exec/{id}/remove
