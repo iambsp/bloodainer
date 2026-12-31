@@ -110,6 +110,10 @@ priv fn storage_tar_path(value: str, directory: bool) -> Result<str, str> {
     }
     if (end <= start) { return .Err("empty tar name") }
     let path = value[start..end].clone()
+    let lower = path.lower()
+    if (lower.contains("%2e%2e") || lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00")) {
+        return .Err("encoded traversal in tar path")
+    }
     for part in path.split("/") {
         if (part == "." || part == ".." || part.len() == 0) { return .Err("unsafe tar path") }
         for index in 0..part.len() {
