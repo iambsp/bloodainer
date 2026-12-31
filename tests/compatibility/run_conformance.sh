@@ -6,9 +6,19 @@ set -euo pipefail
 # Never touches existing engines, default sockets, or user contexts.
 
 BIN="${1:-}"
+KERNEL_IMG="${2:-}"
+BASE_INITRAMFS="${3:-}"
 if [[ -z "$BIN" || ! -x "$BIN" ]]; then
-  echo "usage: $0 /path/to/signed-bloodainer"
+  echo "usage: $0 /path/to/signed-bloodainer [/path/to/Image /path/to/base-initramfs]"
   exit 2
+fi
+if [[ -n "$KERNEL_IMG" && -z "$BASE_INITRAMFS" ]] || [[ -z "$KERNEL_IMG" && -n "$BASE_INITRAMFS" ]]; then
+  echo "usage: $0 /path/to/signed-bloodainer [/path/to/Image /path/to/base-initramfs]"
+  exit 2
+fi
+if [[ -n "$KERNEL_IMG" ]]; then
+  [[ -r "$KERNEL_IMG" ]] || { echo "FAIL: unreadable kernel image: $KERNEL_IMG"; exit 2; }
+  [[ -r "$BASE_INITRAMFS" ]] || { echo "FAIL: unreadable base initramfs: $BASE_INITRAMFS"; exit 2; }
 fi
 
 DOCKER="${DOCKER_BIN:-/usr/local/bin/docker}"
@@ -39,7 +49,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-"$BIN" docker-api "$SOCK" "$STATE" >"$LOG" 2>&1 &
+if [[ -n "$KERNEL_IMG" ]]; then
+  "$BIN" docker-api "$SOCK" "$STATE" "$KERNEL_IMG" "$BASE_INITRAMFS" >"$LOG" 2>&1 &
+else
+  "$BIN" docker-api "$SOCK" "$STATE" >"$LOG" 2>&1 &
+fi
 DPID=$!
 for _ in $(seq 1 30); do
   [[ -S "$SOCK" ]] && break
