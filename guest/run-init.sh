@@ -30,6 +30,19 @@ case " $("$bb" cat /proc/cmdline) " in
         ;;
 esac
 
+# Optional validated virtio-fs bind mounts packed by the host (tag|target|mode per line).
+if [ -f /bind ]; then
+    [ -d /sys/module/virtio_mmio ] || "$bb" insmod /modules/virtio_mmio.ko || fail
+    [ -d /sys/module/fuse ] || "$bb" insmod /modules/fuse.ko || fail
+    [ -d /sys/module/virtiofs ] || "$bb" insmod /modules/virtiofs.ko || fail
+    "$bb" sleep 0.2 || fail
+    while IFS='|' read -r tag target mode; do
+        [ -n "$tag" ] || continue
+        "$bb" mkdir -p "/rootfs$target" || fail
+        "$bb" mount -t virtiofs -o "$mode" "$tag" "/rootfs$target" || fail
+    done < /bind
+fi
+
 # argv is generated as literal quoted shell words by the initramfs packer.
 . /argv || fail
 guest_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -58,6 +71,12 @@ esac
 child=$!
 wait "$child"
 status=$?
+if [ -f /bind ]; then
+    while IFS='|' read -r tag target mode; do
+        [ -n "$tag" ] || continue
+        "$bb" umount "/rootfs$target" || true
+    done < /bind
+fi
 printf '1\n' > "$cg/cgroup.kill" || fail
 "$bb" rmdir "$cg" || fail
 out=$("$bb" base64 -w 0 /out) || fail

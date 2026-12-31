@@ -43,6 +43,24 @@ int32_t ba_port_child_getenv_adapter(uint8_t *out, uint64_t cap) {
     return (int32_t)len;
 }
 
+int32_t ba_port_child_setenv_binds(const char *val) {
+    if (!val || val[0] == '\0') {
+        unsetenv("BLOODAINER_BINDS");
+        return 0;
+    }
+    return setenv("BLOODAINER_BINDS", val, 1);
+}
+
+int32_t ba_port_child_getenv_binds(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return -1;
+    const char *val = getenv("BLOODAINER_BINDS");
+    if (!val || val[0] == '\0') return 0;
+    size_t len = strlen(val);
+    if (len >= cap) return -1;
+    memcpy(out, val, len);
+    return (int32_t)len;
+}
+
 int32_t ba_port_child_spawn(
     const char *exe,
     const char *image,

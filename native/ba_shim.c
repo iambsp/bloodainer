@@ -1944,10 +1944,14 @@ static void *ba_boot_watch(void *opaque) {
 
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
+#define BA_FS_WITH_VIRTIO 1
+#include "ba_guest_fs.h"
+
 static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
-                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap,
-                    uint64_t udp_port, const char *backend_path, uint64_t tcp_ports,
-                    int disk_fd, int import_fd) {
+                                const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap,
+                                uint64_t udp_port, const char *backend_path, uint64_t tcp_ports,
+                                int disk_fd, int import_fd,
+                                ba_fs_mmio_t *fs_mmios, size_t fs_count) {
     if (serial_cap == 0) serial = NULL;
     const char *fixture = getenv("BLOODAINER_REPORT_FIXTURE");
     const bool report_fixture = disk_fd < 0 && !serial && fixture && strcmp(fixture, "1") == 0 &&
@@ -2044,8 +2048,8 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
         return -11;
     }
 
-    // 4-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net)
-    ba_virtio_dev_t vdevs[4];
+    // 8-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net, 4x fs)
+    ba_virtio_dev_t vdevs[8];
     memset(vdevs, 0, sizeof(vdevs));
     vdevs[0].base_gpa = 0x0A000000ull; vdevs[0].device_id = 5u;  // balloon
     ba_balloon_report balloon = {0};
@@ -2056,6 +2060,11 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
     vdevs[2].device_features = (1ull << 32);                     // VERSION_1
     vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
     vdevs[3].device_features = (1ull << 32);                     // VERSION_1
+    for (size_t fi = 0; fi < 4; fi++) {
+        vdevs[4 + fi].base_gpa = 0x0A004000ull + (uint64_t)fi * 0x1000ull;
+        vdevs[4 + fi].device_id = (fs_mmios && fi < fs_count) ? 26u : 0u;
+        vdevs[4 + fi].device_features = BA_FS_FEATURES;
+    }
 
     // Assign CPU 0's affinity before running it. Without this, HVF cannot bind
     // the vCPU to its redistributor and Linux's local timer interrupt never wakes it.
@@ -2239,7 +2248,7 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                     }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
-            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x4000ull) {
+            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x8000ull) {
                 uint64_t slot = (ipa - virtio_gpa) / 0x1000ull;
                 uint64_t off = (ipa - virtio_gpa) % 0x1000ull;
                 if (wnr) {
@@ -2317,17 +2326,40 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
                             result = -17;
                             break;
                         }
+                    } else if (slot >= 4 && slot < 8 && fs_mmios && (slot - 4) < fs_count) {
+                        size_t fi = (size_t)(slot - 4);
+                        ba_fs_mmio_t *fm = &fs_mmios[fi];
+                        ba_virtio_dev_t *fdev = &vdevs[slot];
+                        if (off == 0x050) {
+                            int io = ba_fs_mmio_notify(fm, hva, ram_base, ram_sz, (uint32_t)val);
+                            if (io < 0) {
+                                fprintf(stderr, "boot: invalid virtio-fs queue\n");
+                                result = -20;
+                                break;
+                            }
+                            if (io > 0) fdev->interrupt_status |= 1;
+                        } else {
+                            ba_fs_mmio_write(fm, fdev, off, (uint32_t)val);
+                        }
+                        if (hv_gic_set_spi((uint32_t)(52 + fi), fdev->interrupt_status != 0) != HV_SUCCESS) {
+                            result = -20;
+                            break;
+                        }
                     } else {
                         ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
                     }
                 } else if (srt < 31) {
                     const ba_virtio_dev_t *device = &vdevs[slot];
                     uint32_t rval = ba_virtio_read(device, off);
-                    if (slot == 0 && !serial && disk_fd < 0) rval = ba_balloon_read(&balloon, off);
-                    if (slot == 3 && network_enabled) rval = ba_guest_net_read(&net, off);
-                    if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
-                        if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;
-                        if (off >= 0x100) rval = ba_disk_read_config(off, 1u << ((syn >> 22) & 3));
+                    if (slot >= 4 && slot < 8 && fs_mmios && (slot - 4) < fs_count) {
+                        rval = ba_fs_mmio_read(&fs_mmios[slot - 4], &vdevs[slot], off, 1u << ((syn >> 22) & 3));
+                    } else {
+                        if (slot == 0 && !serial && disk_fd < 0) rval = ba_balloon_read(&balloon, off);
+                        if (slot == 3 && network_enabled) rval = ba_guest_net_read(&net, off);
+                        if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
+                            if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;
+                            if (off >= 0x100) rval = ba_disk_read_config(off, 1u << ((syn >> 22) & 3));
+                        }
                     }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
@@ -2396,7 +2428,7 @@ int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t init
                     const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap,
                     uint64_t udp_port, const char *backend_path, uint64_t tcp_ports) {
     return ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap,
-                            udp_port, backend_path, tcp_ports, -1, -1);
+                            udp_port, backend_path, tcp_ports, -1, -1, NULL, 0);
 }
 
 int64_t ba_hvf_boot_disk(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
@@ -2405,9 +2437,72 @@ int64_t ba_hvf_boot_disk(const char *image_path, const uint8_t *initrd, uint64_t
     int fd = ba_disk_open(path, create != 0);
     if (fd < 0) return -18;
     int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap,
-                                      0, NULL, 0, fd, import_fd);
+                                      0, NULL, 0, fd, import_fd, NULL, 0);
     if (fsync(fd) != 0) result = -19;
     if (close(fd) != 0) result = -19;
+    return result;
+}
+
+int64_t ba_hvf_boot_fs(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
+                       uint64_t ram_mb, const uint8_t *dtb, uint64_t dlen,
+                       uint8_t *serial, uint64_t serial_cap,
+                       const char *mount_root, const char *tag, uint32_t read_only,
+                       uint32_t guest_uid, uint32_t guest_gid) {
+    ba_fs_mmio_t fs_mmio;
+    if (ba_fs_mmio_open(&fs_mmio, mount_root, tag, read_only != 0, guest_uid, guest_gid) != 0) {
+        return -21;
+    }
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap,
+                                      0, NULL, 0, -1, -1, &fs_mmio, 1);
+    ba_fs_mmio_close(&fs_mmio);
+    return result;
+}
+
+static int ba_split_line(const char **cursor, char *buf, size_t cap) {
+    const char *p = *cursor;
+    if (!p || !*p) return 0;
+    const char *nl = strchr(p, '\n');
+    size_t len = nl ? (size_t)(nl - p) : strlen(p);
+    if (len == 0 || len >= cap) return -1;
+    memcpy(buf, p, len);
+    buf[len] = '\0';
+    *cursor = nl ? nl + 1 : p + len;
+    return 1;
+}
+
+int64_t ba_hvf_boot_fs_multi(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
+                             uint64_t ram_mb, const uint8_t *dtb, uint64_t dlen,
+                             uint8_t *serial, uint64_t serial_cap,
+                             const char *sources, const char *tags, const char *modes,
+                             uint32_t count, uint32_t guest_uid, uint32_t guest_gid,
+                             uint64_t udp_port, const char *backend_path, uint64_t tcp_ports) {
+    if (count == 0 || count > 4 || !sources || !tags || !modes) return -21;
+    ba_fs_mmio_t fs_mmios[4];
+    memset(fs_mmios, 0, sizeof(fs_mmios));
+    size_t opened = 0;
+    const char *sp = sources, *tp = tags, *mp = modes;
+    for (uint32_t i = 0; i < count; i++) {
+        char src[PATH_MAX], tag[64], mode[16];
+        if (ba_split_line(&sp, src, sizeof(src)) != 1 ||
+            ba_split_line(&tp, tag, sizeof(tp)) != 1 ||
+            ba_split_line(&mp, mode, sizeof(mode)) != 1) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        bool ro = (strcmp(mode, "ro") == 0);
+        if (!ro && strcmp(mode, "rw") != 0) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        if (ba_fs_mmio_open(&fs_mmios[i], src, tag, ro, guest_uid, guest_gid) != 0) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        opened++;
+    }
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap,
+                                      udp_port, backend_path, tcp_ports, -1, -1, fs_mmios, opened);
+    for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
     return result;
 }
 

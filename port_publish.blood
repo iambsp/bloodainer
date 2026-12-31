@@ -277,6 +277,8 @@ pub fn inject_inspect_ports(
 extern service PortChildNative {
     fn self_exe(mut out: [u8]) -> i32 = "ba_port_child_self_exe"
     fn getenv_adapter(mut out: [u8]) -> i32 = "ba_port_child_getenv_adapter"
+    fn setenv_binds(val: std.ffi.CStr) -> i32 = "ba_port_child_setenv_binds"
+    fn getenv_binds(mut out: [u8]) -> i32 = "ba_port_child_getenv_binds"
     fn spawn(
         exe: std.ffi.CStr,
         image: std.ffi.CStr,

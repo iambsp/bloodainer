@@ -648,6 +648,14 @@ priv fn volumes_json(st: EngineState) -> str {
     out
 }
 
+priv fn api_image_count(st: EngineState) -> u64 {
+    let seen = Vec.new<str>()
+    for img in st.images {
+        if (!seen.contains(img.id)) { seen.push(img.id.clone()) }
+    }
+    seen.len()
+}
+
 priv fn images_json(st: EngineState, libpod: bool) -> str {
     let out = "["
     let seen = Vec.new<str>()
@@ -771,10 +779,10 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     // Native Libpod and Docker-compatible discovery have different response schemas.
     if (method == "GET" && path == "/libpod/version") {
-        return http_resp("200 OK", "application/json", "{\"Version\":\"0.9.5\",\"APIVersion\":\"6.2.1\",\"Os\":\"linux\",\"OsArch\":\"linux/arm64\"}")
+        return http_resp("200 OK", "application/json", "{\"Version\":\"0.9.5\",\"APIVersion\":\"6.2.1\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}")
     }
     if (method == "GET" && path == "/version") {
-        let json = "{\"Platform\":{\"Name\":\"Bloodainer\"},\"Version\":\"0.9.5\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"0.9.5\",\"Details\":{\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Os\":\"linux\",\"Arch\":\"arm64\"}}],\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}"
+        let json = "{\"Platform\":{\"Name\":\"Bloodainer\"},\"Version\":\"0.9.5\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"0.9.5\",\"Details\":{\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Experimental\":\"false\",\"Os\":\"linux\",\"Arch\":\"arm64\"}}],\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}"
         return http_resp("200 OK", "application/json", json)
     }
 
@@ -782,7 +790,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         let total = st.containers.len()
         let (run, paused) = status_counts(st)
         let stopped = total - run - paused
-        let imgs = st.images.len()
+        let imgs = api_image_count(st)
         let root = json_escape(st.image_root)
         if (path == "/libpod/info") {
             let json = "{\"host\":{\"arch\":\"arm64\",\"os\":\"linux\",\"cpus\":${st.ncpu},\"memTotal\":${st.mem_total_bytes},\"memFree\":${st.mem_free_bytes},\"security\":{\"rootless\":true}},\"store\":{\"graphDriverName\":\"oci-layout\",\"graphRoot\":\"$root\",\"imageStore\":{\"number\":$imgs},\"containerStore\":{\"number\":$total,\"running\":$run,\"paused\":$paused,\"stopped\":$stopped}},\"version\":{\"APIVersion\":\"6.2.1\",\"Version\":\"0.9.5\",\"Os\":\"linux\",\"OsArch\":\"linux/arm64\"}}"
@@ -929,6 +937,12 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             let is_paused = if (rec.state == "paused") { "true" } else { "false" }
             let ro = if (rec.readonly_rootfs) { "true" } else { "false" }
             let mounts_json = format_volume_mounts_json(st.volume_mounts, rec.id)
+            for r in st.runs.view_of() {
+                if (r.id == rec.id && r.binds.len() > 0) {
+                    mounts_json = format_mounts_json(r.binds.view_of())
+                    break
+                }
+            }
             let json = "{\"Id\":\"${json_escape(rec.id)}\",\"Name\":\"/${json_escape(rec.name)}\",\"State\":{\"Status\":\"${json_escape(rec.state)}\",\"Running\":$is_run,\"Paused\":$is_paused,\"ExitCode\":0},\"HostConfig\":{\"ReadonlyRootfs\":$ro,\"Privileged\":false,\"Memory\":${rec.mem_limit_bytes}},\"Config\":{\"Image\":\"${json_escape(rec.image)}\"},\"NetworkSettings\":{\"Networks\":{}},\"Mounts\":$mounts_json}"
             return http_resp("200 OK", "application/json", json)
         }
@@ -1506,6 +1520,12 @@ priv fn api_build(mut st: EngineState, fd: i32, state_path: str, raw_path: str, 
     if (!libpod && version != "" && version != "1") {
         return json_err("501 Not Implemented", "BuildKit build transport is unsupported")
     }
+    let query_start = raw_path.find("?") catch { NotFound => raw_path.len() - 1 }
+    let tags: u64 = 0
+    for param in raw_path[(query_start + 1)..raw_path.len()].clone().split("&") {
+        if (param.starts_with("t=")) { tags += 1 }
+    }
+    if (tags != 1) { return json_err("400 Bad Request", "one valid build tag is required") }
     let tag_raw = extract_query_param(raw_path, "t", "")
     let tag = stored_tag(api_url_value(tag_raw))
     if (tag_raw == "" || !api_tag_valid(tag)) {
@@ -1744,10 +1764,151 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     response
 }
 
+priv fn format_mounts_json(binds: [BindMountSpec]) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_str("[")
+    for i in 0..binds.len() {
+        if (i > 0) { out.push_str(",") }
+        let b = binds[i]
+        let rw = if (b.read_only) { "false" } else { "true" }
+        let mode = if (b.read_only) { "ro" } else { "rw" }
+        out.push_str("{\"Type\":\"bind\",\"Source\":\"${json_escape(b.source)}\",\"Destination\":\"${json_escape(b.target)}\",\"Mode\":\"$mode\",\"RW\":$rw,\"Propagation\":\"rprivate\"}")
+    }
+    out.push_str("]")
+    out.to_str() catch { std.Malformed { .. } => "[]" }
+}
+
+priv fn parse_structured_bind_mount(item: std.json.Cursor, libpod: bool) -> Result<BindMountSpec, str> {
+    let kind = if (libpod) {
+        item.str_or("type", "bind") catch { _ => "" }
+    } else {
+        item.str_or("Type", "") catch { _ => "" }
+    }
+    if (kind != "bind") {
+        return .Err("only bind mounts are supported")
+    }
+    let src_raw = if (libpod) {
+        item.str_or("source", "") catch { _ => "" }
+    } else {
+        item.str_or("Source", "") catch { _ => "" }
+    }
+    let dst_raw = if (libpod) {
+        let d = item.str_or("destination", "") catch { _ => "" }
+        if (d.len() > 0) { d } else { item.str_or("target", "") catch { _ => "" } }
+    } else {
+        item.str_or("Target", "") catch { _ => "" }
+    }
+    let .Ok(src) = validate_bind_source_root(src_raw) else {
+        return .Err("bind source rejected by allowlist")
+    }
+    let .Ok(dst) = validate_bind_target(dst_raw) else {
+        return .Err("bind target rejected")
+    }
+    let read_only = if (libpod) {
+        let ro = false
+        if ((item.opt_field("options") catch { _ => .None }) is .Some(opts_val)) {
+            let opts = opts_val.decode<Vec<str>>() catch { _ => return .Err("invalid mount options") }
+            for o in opts {
+                if (o == "ro") { ro = true }
+            }
+        }
+        ro
+    } else {
+        item.bool_or("ReadOnly", false) catch { _ => false }
+    }
+    .Ok(BindMountSpec {
+        source: src,
+        target: dst,
+        read_only,
+        tag: VIRTIO_FS_DEFAULT_TAG.clone(),
+        guest_uid: 65534,
+        guest_gid: 65534,
+    })
+}
+
+priv fn parse_one_shot_binds(cfg: std.json.Cursor, libpod: bool) -> Result<Vec<BindMountSpec>, str> {
+    let out = Vec.new<BindMountSpec>()
+    let host = cfg.get_field("HostConfig") catch { _ => .None }
+    if (host is .Some(options)) {
+        if ((options.opt_field("Binds") catch { _ => .None }) is .Some(binds_val)) {
+            let raw_b = std.text.from_utf8_slice(binds_val.raw() catch { _ => return .Err("invalid HostConfig.Binds") }) catch { _ => "" }
+            if (raw_b != "null" && raw_b != "[]") {
+                let items = binds_val.decode<Vec<str>>() catch { _ => return .Err("invalid HostConfig.Binds") }
+                for raw in items {
+                    match (parse_bind_spec(raw)) {
+                        .Ok(spec) => {
+                            out.push(BindMountSpec {
+                                source: spec.source,
+                                target: spec.target,
+                                read_only: spec.read_only,
+                                tag: spec.tag,
+                                guest_uid: 65534,
+                                guest_gid: 65534,
+                            })
+                        },
+                        .Err(msg) => return .Err(msg),
+                    }
+                }
+            }
+        }
+        if ((options.opt_field("Mounts") catch { _ => .None }) is .Some(mounts_val)) {
+            let raw_m = std.text.from_utf8_slice(mounts_val.raw() catch { _ => return .Err("invalid HostConfig.Mounts") }) catch { _ => "" }
+            if (raw_m != "null" && raw_m != "[]") {
+                let mv = mounts_val
+                while (true) {
+                    let .Some(item) = mv.next_elem() catch { _ => return .Err("invalid HostConfig.Mounts") } else { break }
+                    match (parse_structured_bind_mount(item, false)) {
+                        .Ok(spec) => out.push(move spec),
+                        .Err(msg) => return .Err(msg),
+                    }
+                }
+            }
+        }
+    }
+    if (libpod) {
+        if ((cfg.opt_field("mounts") catch { _ => .None }) is .Some(lmounts)) {
+            let raw_lm = std.text.from_utf8_slice(lmounts.raw() catch { _ => return .Err("invalid libpod mounts") }) catch { _ => "" }
+            if (raw_lm != "null" && raw_lm != "[]") {
+                let lmv = lmounts
+                while (true) {
+                    let .Some(item) = lmv.next_elem() catch { _ => return .Err("invalid libpod mounts") } else { break }
+                    match (parse_structured_bind_mount(item, true)) {
+                        .Ok(spec) => out.push(move spec),
+                        .Err(msg) => return .Err(msg),
+                    }
+                }
+            }
+        }
+    }
+    // Validate uniqueness of destinations, max 4 mounts, and assign distinct virtio-fs tags.
+    let final_out = Vec.new<BindMountSpec>()
+    for i in 0..out.len() {
+        if (i >= 4) {
+            return .Err("at most 4 bind mounts are supported")
+        }
+        let b = out[i]
+        for j in 0..final_out.len() {
+            if (final_out[j].target == b.target) {
+                return .Err("duplicate bind mount destination")
+            }
+        }
+        final_out.push(BindMountSpec {
+            source: b.source.clone(),
+            target: b.target.clone(),
+            read_only: b.read_only,
+            tag: "project$i",
+            guest_uid: 65534,
+            guest_gid: 65534,
+        })
+    }
+    .Ok(final_out)
+}
+
 pub struct OneShotRun {
     pub id: str
     pub image: StoredImage
     pub args: Vec<str>
+    pub binds: Vec<BindMountSpec>
     pub attach_fd: i32
     pub wait_fd: i32
     pub wait_libpod: bool
@@ -1955,6 +2116,9 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
             .Err(msg) => return json_err("501 Not Implemented", msg),
         }
     }
+    let .Ok(binds) = parse_one_shot_binds(cfg, libpod) else {
+        return json_err("400 Bad Request", "invalid or disallowed bind mount specification")
+    }
     let cmd_key = if (libpod) { "command" } else { "Cmd" }
     let args = match (cfg.opt_field(cmd_key) catch { _ => .None }) {
         .Some(command) => command.decode<Vec<str>>() catch { _ => return json_err("400 Bad Request", "invalid command") },
@@ -1978,6 +2142,7 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
         id,
         image: move stored,
         args: move args,
+        binds: move binds,
         attach_fd: -1,
         wait_fd: -1,
         wait_libpod: false,
@@ -2100,6 +2265,15 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let c_adapter = std.ffi.CStr.from_str(st.runtime_adapter) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid adapter path")) }
             let arg_count = st.runs[i].args.len().to_u32()
             let args_encoded = encode_null_args(st.runs[i].args.clone())
+            let binds_buf = std.bytes.Bytes.with_capacity(256)
+            for bi in 0..st.runs[i].binds.len() {
+                let b = st.runs[i].binds[bi]
+                let mode = if (b.read_only) { "ro" } else { "rw" }
+                binds_buf.push_str("${b.tag}|${b.source}|${b.target}|$mode\n")
+            }
+            let binds_str = binds_buf.to_str() catch { _ => "" }
+            let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
+            let _ = PortChildNative.setenv_binds(c_binds)
             let pid: i32 = -1
             let out_fd: i32 = -1
             let err_fd: i32 = -1
@@ -2155,9 +2329,10 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
         let execution = {
             let image = st.runs[i].image.clone()
             let args = st.runs[i].args.clone()
+            let binds = st.runs[i].binds.clone()
             let base = st.runtime_base.clone()
-            run_verified_oci_capture(st.runtime_kernel.clone(), base.view_of(), image.layout, image.reference,
-                image.digest, args.items.slice_mut(0, args.len()))
+            run_verified_oci_capture_binds(st.runtime_kernel.clone(), base.view_of(), image.layout, image.reference,
+                image.digest, args.items.slice_mut(0, args.len()), binds.view_of())
         }
         match (execution) {
             .Ok(result) => {

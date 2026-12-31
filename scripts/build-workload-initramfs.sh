@@ -2,7 +2,13 @@
 set -euo pipefail
 tool_dir="$(cd "$(dirname "$0")" && pwd)"
 base_only=0
-if [[ $# == 3 && "$1" == --base ]]; then
+kernel_apk=""
+if [[ $# == 5 && "$1" == --base && "$2" == --modules ]]; then
+  base_only=1
+  kernel_apk="$3"
+  apk="$4"
+  output="$5"
+elif [[ $# == 3 && "$1" == --base ]]; then
   base_only=1
   apk="$2"
   output="$3"
@@ -12,7 +18,7 @@ elif [[ $# -ge 4 && "$4" == /* ]]; then
   output="$3"
   shift 3
 else
-  echo "usage: $0 --base <busybox-static.apk> <initramfs-out>" >&2
+  echo "usage: $0 --base [--modules <linux-virt.apk>] <busybox-static.apk> <initramfs-out>" >&2
   echo "       $0 <busybox-static.apk> <rootfs-dir> <initramfs-out> <absolute-command> [args...]" >&2
   exit 2
 fi
@@ -31,6 +37,13 @@ chmod 0755 "$stage/bin/busybox" "$stage/rootfs"
 python3 "$tool_dir/build-arm64-elf.py" "$tool_dir/../guest/launch.S" "$stage/bin/launch"
 cp "$tool_dir/../guest/run-init.sh" "$stage/init"
 chmod 0755 "$stage/init"
+if [[ -n "$kernel_apk" ]]; then
+  mkdir -p "$stage/modules"
+  for module in drivers/virtio/virtio_mmio fs/fuse/fuse fs/fuse/virtiofs; do
+    tar -xOzf "$kernel_apk" "lib/modules/6.18.71-0-virt/kernel/$module.ko.gz" |
+      gzip -dc > "$stage/modules/${module##*/}.ko"
+  done
+fi
 if [[ -n "${BLOODAINER_NET_MODULES:-}" ]]; then
   mkdir "$stage/net-modules"
   for module in virtio_mmio failover net_failover virtio_net; do

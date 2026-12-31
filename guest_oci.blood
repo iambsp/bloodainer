@@ -238,7 +238,7 @@ priv fn guest_oci_manifest(index: std.json.Cursor, reference: str) -> Option<std
     selected
 }
 
-priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, expected_manifest: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
+priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, expected_manifest: str, override: [str], base: [u8], binds: [BindMountSpec]) -> Result<std.bytes.Bytes, str>
     needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
     let index = std.json.Cursor.new(index_bytes)
     let version = index.field("schemaVersion").as_u64() catch { _ => 0 }
@@ -319,11 +319,28 @@ priv fn guest_oci_pack(fd: i32, index_bytes: [u8], reference: str, expected_mani
     let bytes = std.bytes.of_str(argv)
     let empty = std.bytes.Bytes.new()
     guest_cpio_write(mut archive, "argv", 33152, inode, 0, 0, 1, bytes.view_of())
-    guest_cpio_write(mut archive, "TRAILER!!!", 0, inode + 1, 0, 0, 1, empty.view_of())
+    let next_inode = inode + 1
+    if (binds.len() > 0) {
+        let bind_cfg = std.bytes.Bytes.with_capacity(256)
+        for i in 0..binds.len() {
+            let b = binds[i]
+            let mode = if (b.read_only) { "ro" } else { "rw" }
+            bind_cfg.push_str("${b.tag}|${b.target}|$mode\n")
+        }
+        guest_cpio_write(mut archive, "bind", 33152, next_inode, 0, 0, 1, bind_cfg.view_of())
+        next_inode += 1
+    }
+    guest_cpio_write(mut archive, "TRAILER!!!", 0, next_inode, 0, 0, 1, empty.view_of())
     .Ok(move archive)
 }
 
 pub fn prepare_guest_oci(layout: str, reference: str, expected_manifest: str, override: [str], base: [u8]) -> Result<std.bytes.Bytes, str>
+    needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let empty_binds = Vec.new<BindMountSpec>()
+    prepare_guest_oci_binds(layout, reference, expected_manifest, override, base, empty_binds.view_of())
+}
+
+pub fn prepare_guest_oci_binds(layout: str, reference: str, expected_manifest: str, override: [str], base: [u8], binds: [BindMountSpec]) -> Result<std.bytes.Bytes, str>
     needs { ImageNative, ImageRegistryNative, std.mem.Arena } {
     if (reference.len() == 0 || base.len() == 0) { return .Err("missing OCI reference or trusted base initramfs") }
     let cpath = std.ffi.CStr.from_str(layout) catch { _ => return .Err("invalid OCI layout path") }
@@ -338,7 +355,7 @@ pub fn prepare_guest_oci(layout: str, reference: str, expected_manifest: str, ov
             } else {
                 match (guest_oci_read(fd, "index.json", 65536)) {
                     .Err(message) => .Err(message),
-                    .Ok(index) => guest_oci_pack(fd, index.view_of(), reference, expected_manifest, override, base),
+                    .Ok(index) => guest_oci_pack(fd, index.view_of(), reference, expected_manifest, override, base, binds),
                 }
             }
         },
