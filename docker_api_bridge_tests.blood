@@ -24,3 +24,19 @@ test "guest agent vsock commands and stats JSON format cleanly" {
     assert(j.contains("\"limit\":536870912"))
     assert(j.contains("\"reclaimed_mib\":128"))
 }
+
+test "network endpoint DNS registry isolates aliases per network and cleans up on remove" {
+    let st = EngineState.new(1073741824, 4, 501)
+    let _ = handle_docker_http(mut st, "POST", "/networks/create", "{\"Name\":\"alpha_default\"}")
+    let _ = handle_docker_http(mut st, "POST", "/networks/create", "{\"Name\":\"beta_default\"}")
+    let ip_a = register_network_endpoint(mut st, "alpha_default", "c-alpha-be", "backend")
+    let ip_b = register_network_endpoint(mut st, "beta_default", "c-beta-be", "backend")
+    assert(ip_a != ip_b)
+    assert(resolve_network_dns(st, "alpha_default", "backend") == .Some(ip_a.clone()))
+    assert(resolve_network_dns(st, "beta_default", "backend") == .Some(ip_b.clone()))
+    assert(resolve_network_dns(st, "gamma_default", "backend") == .None)
+    assert(resolve_network_dns(st, "alpha_default", "missing") == .None)
+    remove_container_endpoints(mut st, "c-alpha-be")
+    assert(resolve_network_dns(st, "alpha_default", "backend") == .None)
+    assert(resolve_network_dns(st, "beta_default", "backend") == .Some(ip_b))
+}

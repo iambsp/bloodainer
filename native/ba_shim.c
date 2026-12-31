@@ -2682,7 +2682,12 @@ static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, u
         fflush(stderr);
         result = -12;
     }
-    bool network_enabled = net.fd >= 0 || net.backend_fd >= 0;
+    const char *relay_env = getenv("BLOODAINER_NET_SOCK");
+    bool relay_enabled = (relay_env && relay_env[0] != '\0');
+    bool network_enabled = net.fd >= 0 || net.backend_fd >= 0 || relay_enabled;
+    if (relay_enabled) {
+        ba_guest_net_connect_relay(&net);
+    }
     int64_t exits = 0;
     int64_t canceled_exits = 0;
     const char *break_reason = "loop_cap";
