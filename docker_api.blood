@@ -26,6 +26,7 @@ pub struct ContainerRec {
     pub created: u64
     pub mem_limit_bytes: u64
     pub readonly_rootfs: bool
+    pub labels: str
 }
 
 pub struct NetworkRec {
@@ -33,11 +34,13 @@ pub struct NetworkRec {
     pub name: str
     pub driver: str
     pub builtin: bool
+    pub labels: str
 }
 
 pub struct VolumeRec {
     pub name: str
     pub driver: str
+    pub labels: str
 }
 
 pub struct VolumeMountRec {
@@ -171,9 +174,9 @@ pub struct EngineState {
 
 pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> EngineState {
     let nets = Vec.new<NetworkRec>()
-    nets.push(NetworkRec { id: "ba-net-bridge", name: "bridge", driver: "bridge", builtin: true })
-    nets.push(NetworkRec { id: "ba-net-host", name: "host", driver: "host", builtin: true })
-    nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true })
+    nets.push(NetworkRec { id: "ba-net-bridge", name: "bridge", driver: "bridge", builtin: true, labels: "{}" })
+    nets.push(NetworkRec { id: "ba-net-host", name: "host", driver: "host", builtin: true, labels: "{}" })
+    nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true, labels: "{}" })
     EngineState {
         runtime_kernel: "",
         runtime_base_path: "",
@@ -226,15 +229,15 @@ priv fn serialize_state_images(st: EngineState, images: Vec<ImageRec>) -> str {
     let out = "SEQ\t${st.next_seq}\n"
     for c in st.containers {
         let ro = if (c.readonly_rootfs) { "1" } else { "0" }
-        out.push("C\t${tsv_clean(c.id)}\t${tsv_clean(c.name)}\t${tsv_clean(c.image)}\t${tsv_clean(c.state)}\t${c.created}\t${c.mem_limit_bytes}\t$ro\n")
+        out.push("C\t${tsv_clean(c.id)}\t${tsv_clean(c.name)}\t${tsv_clean(c.image)}\t${tsv_clean(c.state)}\t${c.created}\t${c.mem_limit_bytes}\t$ro\t${tsv_clean(labels_or_empty(c.labels))}\n")
     }
     for n in st.networks {
         if (!n.builtin) {
-            out.push("N\t${tsv_clean(n.id)}\t${tsv_clean(n.name)}\t${tsv_clean(n.driver)}\n")
+            out.push("N\t${tsv_clean(n.id)}\t${tsv_clean(n.name)}\t${tsv_clean(n.driver)}\t${tsv_clean(labels_or_empty(n.labels))}\n")
         }
     }
     for v in st.volumes {
-        out.push("V\t${tsv_clean(v.name)}\t${tsv_clean(v.driver)}\n")
+        out.push("V\t${tsv_clean(v.name)}\t${tsv_clean(v.driver)}\t${tsv_clean(labels_or_empty(v.labels))}\n")
     }
     for m in st.volume_mounts {
         let ro = if (m.read_only) { "1" } else { "0" }
@@ -258,6 +261,7 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
             }
         } else if (parts.len() >= 8 && parts[0] == "C") {
             if (st.containers.len() < MAX_CONTAINERS && is_safe_name(parts[2])) {
+                let lbls = if (parts.len() >= 9) { labels_or_empty(parts[8]) } else { "{}" }
                 st.containers.push(ContainerRec {
                     id: parts[1].clone(),
                     name: parts[2].clone(),
@@ -266,22 +270,27 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
                     created: std.num.parse_u64(parts[5]) catch { _ => 0 },
                     mem_limit_bytes: std.num.parse_u64(parts[6]) catch { _ => 0 },
                     readonly_rootfs: parts[7] == "1",
+                    labels: lbls,
                 })
             }
         } else if (parts.len() >= 4 && parts[0] == "N") {
             if (st.networks.len() < MAX_NETWORKS && is_safe_name(parts[2])) {
+                let lbls = if (parts.len() >= 5) { labels_or_empty(parts[4]) } else { "{}" }
                 st.networks.push(NetworkRec {
                     id: parts[1].clone(),
                     name: parts[2].clone(),
                     driver: parts[3].clone(),
                     builtin: false,
+                    labels: lbls,
                 })
             }
         } else if (parts.len() >= 3 && parts[0] == "V") {
             if (st.volumes.len() < MAX_VOLUMES && is_safe_name(parts[1])) {
+                let lbls = if (parts.len() >= 4) { labels_or_empty(parts[3]) } else { "{}" }
                 st.volumes.push(VolumeRec {
                     name: parts[1].clone(),
                     driver: parts[2].clone(),
+                    labels: lbls,
                 })
             }
         } else if (parts.len() >= 5 && parts[0] == "M") {
@@ -365,31 +374,207 @@ priv fn status_counts(st: EngineState) -> (u64, u64) {
     (run, paused)
 }
 
-priv fn containers_json(st: EngineState, include_all: bool) -> str {
+priv fn containers_json(st: EngineState, include_all: bool, raw_path: str) -> str {
     let out = "["
     let first = true
     for rec in st.containers {
-        if (include_all || rec.state == "running" || rec.state == "paused") {
+        if ((include_all || rec.state == "running" || rec.state == "paused") && labels_match_filters(rec.labels, raw_path)) {
             if (!first) {
                 out.push(",")
             }
             first = false
-            out.push("{\"Id\":\"${json_escape(rec.id)}\",\"Names\":[\"/${json_escape(rec.name)}\"],\"Image\":\"${json_escape(rec.image)}\",\"State\":\"${json_escape(rec.state)}\",\"Status\":\"${json_escape(rec.state)}\",\"Created\":${rec.created},\"Labels\":{}}")
+            out.push("{\"Id\":\"${json_escape(rec.id)}\",\"Names\":[\"/${json_escape(rec.name)}\"],\"Image\":\"${json_escape(rec.image)}\",\"State\":\"${json_escape(rec.state)}\",\"Status\":\"${json_escape(rec.state)}\",\"Created\":${rec.created},\"Labels\":${labels_or_empty(rec.labels)}}")
         }
     }
     out.push("]")
     out
 }
 
-priv fn networks_json(st: EngineState) -> str {
+priv fn labels_or_empty(raw: str) -> str {
+    let trimmed = raw.trim()
+    if (trimmed.len() >= 2 && trimmed.starts_with("{") && trimmed.ends_with("}")) {
+        trimmed.clone()
+    } else {
+        "{}"
+    }
+}
+
+priv fn extract_json_object_raw(body: str, key: str) -> str {
+    let needle = "\"$key\":"
+    let start = body.find(needle) catch { NotFound => return "{}" }
+    let i = start + needle.len()
+    while (i < body.len() && (body.byte(i) == 32 || body.byte(i) == 9 || body.byte(i) == 10 || body.byte(i) == 13)) {
+        i += 1
+    }
+    if (i >= body.len() || body.byte(i) != 123) {
+        return "{}"
+    }
+    let obj_start = i
+    let depth: u64 = 0
+    let in_str = false
+    let esc = false
+    while (i < body.len()) {
+        let b = body.byte(i)
+        if (in_str) {
+            if (esc) {
+                esc = false
+            } else if (b == 92) {
+                esc = true
+            } else if (b == 34) {
+                in_str = false
+            }
+        } else {
+            if (b == 34) {
+                in_str = true
+            } else if (b == 123) {
+                depth += 1
+            } else if (b == 125) {
+                if (depth > 0) {
+                    depth -= 1
+                }
+                if (depth == 0) {
+                    return body[obj_start..(i + 1)].clone()
+                }
+            }
+        }
+        i += 1
+    }
+    "{}"
+}
+
+priv fn extract_json_labels(body: str) -> str {
+    labels_or_empty(extract_json_object_raw(body, "Labels"))
+}
+
+priv fn json_obj_has_key(obj: str, key: str) -> bool {
+    let needle = "\"${json_escape(key)}\":"
+    obj.contains(needle)
+}
+
+priv fn json_obj_get_str_exact(obj: str, key: str) -> Option<str> {
+    let needle = "\"${json_escape(key)}\":"
+    let pos = obj.find(needle) catch { NotFound => return .None }
+    let i = pos + needle.len()
+    while (i < obj.len() && (obj.byte(i) == 32 || obj.byte(i) == 9)) {
+        i += 1
+    }
+    if (i >= obj.len() || obj.byte(i) != 34) {
+        return .None
+    }
+    i += 1
+    let val_start = i
+    let esc = false
+    while (i < obj.len()) {
+        let b = obj.byte(i)
+        if (esc) {
+            esc = false
+        } else if (b == 92) {
+            esc = true
+        } else if (b == 34) {
+            return .Some(obj[val_start..i].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn label_entry_matches(labels_json: str, entry: str) -> bool {
+    let eq = entry.find("=") catch { NotFound => entry.len() }
+    if (eq == entry.len()) {
+        return json_obj_has_key(labels_json, entry)
+    }
+    let k = entry[0..eq].clone()
+    let v = entry[(eq + 1)..entry.len()].clone()
+    match (json_obj_get_str_exact(labels_json, k)) {
+        .Some(actual) => actual == v,
+        .None => false,
+    }
+}
+
+priv fn parse_filter_label_keys(raw_path: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let raw = extract_query_param(raw_path, "filters", "")
+    if (raw == "") {
+        return out
+    }
+    let decoded = api_url_value(raw)
+    let needle = "\"label\":"
+    let pos = decoded.find(needle) catch { NotFound => return out }
+    let i = pos + needle.len()
+    while (i < decoded.len() && (decoded.byte(i) == 32 || decoded.byte(i) == 9)) {
+        i += 1
+    }
+    if (i >= decoded.len()) {
+        return out
+    }
+    let open_b = decoded.byte(i)
+    if (open_b != 123 && open_b != 91) {
+        return out
+    }
+    let close_b: u8 = if (open_b == 123) { 125 } else { 93 }
+    i += 1
+    while (i < decoded.len()) {
+        while (i < decoded.len() && decoded.byte(i) != 34 && decoded.byte(i) != close_b) {
+            i += 1
+        }
+        if (i >= decoded.len() || decoded.byte(i) == close_b) {
+            break
+        }
+        i += 1
+        let s_start = i
+        let esc = false
+        while (i < decoded.len()) {
+            let b = decoded.byte(i)
+            if (esc) {
+                esc = false
+            } else if (b == 92) {
+                esc = true
+            } else if (b == 34) {
+                break
+            }
+            i += 1
+        }
+        if (i >= decoded.len()) {
+            break
+        }
+        let item = decoded[s_start..i].clone()
+        i += 1
+        if (open_b == 123) {
+            // In map format {"k=v":true}, skip :true/:false until ',' or '}'
+            while (i < decoded.len() && decoded.byte(i) != 44 && decoded.byte(i) != 125) {
+                i += 1
+            }
+        }
+        out.push(item)
+    }
+    out
+}
+
+priv fn labels_match_filters(labels_json: str, raw_path: str) -> bool {
+    let reqs = parse_filter_label_keys(raw_path)
+    if (reqs.len() == 0) {
+        return true
+    }
+    let norm = labels_or_empty(labels_json)
+    for r in reqs {
+        if (!label_entry_matches(norm, r)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn networks_json(st: EngineState, raw_path: str) -> str {
     let out = "["
     let first = true
     for n in st.networks {
-        if (!first) {
-            out.push(",")
+        if (labels_match_filters(n.labels, raw_path)) {
+            if (!first) {
+                out.push(",")
+            }
+            first = false
+            out.push("{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"EnableIPv6\":false,\"Labels\":${labels_or_empty(n.labels)}}")
         }
-        first = false
-        out.push("{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"EnableIPv6\":false}")
     }
     out.push("]")
     out
@@ -421,7 +606,7 @@ priv fn release_container_volumes(mut st: EngineState, cid: str) {
 
 priv fn ensure_volume(mut st: EngineState, name: str) {
     if (find_volume_idx(st, name).is_none() && st.volumes.len() < MAX_VOLUMES) {
-        st.volumes.push(VolumeRec { name: name.clone(), driver: "local" })
+        st.volumes.push(VolumeRec { name: name.clone(), driver: "local", labels: "" })
         push_event(mut st, "volume", "create", name.clone(), name.clone())
     }
 }
@@ -633,16 +818,18 @@ priv fn format_volume_mounts_json(mounts: Vec<VolumeMountRec>, cid: str) -> str 
     out
 }
 
-priv fn volumes_json(st: EngineState) -> str {
+priv fn volumes_json(st: EngineState, raw_path: str) -> str {
     let out = "{\"Volumes\":["
     let first = true
     for v in st.volumes {
-        if (!first) {
-            out.push(",")
+        if (labels_match_filters(v.labels, raw_path)) {
+            if (!first) {
+                out.push(",")
+            }
+            first = false
+            let ename = json_escape(v.name)
+            out.push("{\"Name\":\"$ename\",\"Driver\":\"${json_escape(v.driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Labels\":${labels_or_empty(v.labels)}}")
         }
-        first = false
-        let ename = json_escape(v.name)
-        out.push("{\"Name\":\"$ename\",\"Driver\":\"${json_escape(v.driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
     }
     out.push("],\"Warnings\":null}")
     out
@@ -811,7 +998,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     // --- Containers ---
     if (path == "/containers/json" && method == "GET") {
         let include_all = is_query_true(raw_path, "all")
-        return http_resp("200 OK", "application/json", containers_json(st, include_all))
+        return http_resp("200 OK", "application/json", containers_json(st, include_all, raw_path))
     }
 
     if (path == "/containers/prune" && method == "POST") {
@@ -828,6 +1015,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                     created: rec.created,
                     mem_limit_bytes: rec.mem_limit_bytes,
                     readonly_rootfs: rec.readonly_rootfs,
+                    labels: rec.labels.clone(),
                 })
             } else {
                 if (!first) {
@@ -863,6 +1051,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         let id = "ba0000000000000000000000000000000000000000000000000000000000$seq"
         let ro = extract_json_bool(body, "ReadonlyRootfs", false)
         let mem_lim = extract_json_u64(body, "Memory", 0)
+        let labels = extract_json_labels(body)
         st.containers.push(ContainerRec {
             id: id.clone(),
             name: name.clone(),
@@ -871,6 +1060,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             created: 1767050000 + seq,
             mem_limit_bytes: mem_lim,
             readonly_rootfs: ro,
+            labels: labels,
         })
         push_event(mut st, "container", "create", id.clone(), name)
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warnings\":[]}")
@@ -991,7 +1181,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     // --- Networks ---
     if (path == "/networks" && method == "GET") {
-        return http_resp("200 OK", "application/json", networks_json(st))
+        return http_resp("200 OK", "application/json", networks_json(st, raw_path))
     }
 
     if (path == "/networks/create" && method == "POST") {
@@ -1008,7 +1198,8 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         st.next_seq += 1
         let id = "ba-net-$seq"
-        st.networks.push(NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false })
+        let labels = extract_json_labels(body)
+        st.networks.push(NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false, labels: labels })
         push_event(mut st, "network", "create", id.clone(), name)
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warning\":\"\"}")
     }
@@ -1024,6 +1215,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                     name: n.name.clone(),
                     driver: n.driver.clone(),
                     builtin: n.builtin,
+                    labels: n.labels.clone(),
                 })
             } else {
                 if (!first) {
@@ -1048,7 +1240,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         if (action == "" && method == "GET") {
             let n = st.networks[i]
-            return http_resp("200 OK", "application/json", "{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"Containers\":{}}")
+            return http_resp("200 OK", "application/json", "{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(n.labels)},\"Containers\":{}}")
         }
         if ((action == "/connect" || action == "/disconnect") && method == "POST") {
             return http_resp("200 OK", "application/json", "")
@@ -1081,7 +1273,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             out.push("]")
             return http_resp("200 OK", "application/json", out)
         }
-        return http_resp("200 OK", "application/json", volumes_json(st))
+        return http_resp("200 OK", "application/json", volumes_json(st, raw_path))
     }
 
     if ((path == "/volumes/create" || path == "/libpod/volumes/create") && method == "POST") {
@@ -1095,11 +1287,13 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         if (find_volume_idx(st, name).is_none()) {
             st.next_seq += 1
-            st.volumes.push(VolumeRec { name: name.clone(), driver: "local" })
+            let labels = extract_json_labels(body)
+            st.volumes.push(VolumeRec { name: name.clone(), driver: "local", labels: labels })
             push_event(mut st, "volume", "create", name.clone(), name.clone())
         }
         let ename = json_escape(name)
-        return http_resp("201 Created", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
+        let elabels = labels_or_empty(extract_json_labels(body))
+        return http_resp("201 Created", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\",\"Labels\":$elabels}")
     }
 
     if ((path == "/volumes/prune" || path == "/libpod/volumes/prune") && method == "POST") {
@@ -1108,7 +1302,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         let first = true
         for v in st.volumes {
             if (volume_in_use(st, v.name)) {
-                kept.push(VolumeRec { name: v.name.clone(), driver: v.driver.clone() })
+                kept.push(VolumeRec { name: v.name.clone(), driver: v.driver.clone(), labels: v.labels.clone() })
             } else {
                 if (!first) {
                     deleted.push(",")
@@ -1174,7 +1368,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         if (method == "GET") {
             let ename = json_escape(st.volumes[i].name)
-            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"${json_escape(st.volumes[i].driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
+            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"${json_escape(st.volumes[i].driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(st.volumes[i].labels)}}")
         }
         if (method == "DELETE") {
             if (volume_in_use(st, st.volumes[i].name)) {
