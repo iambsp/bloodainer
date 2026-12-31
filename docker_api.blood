@@ -1965,6 +1965,13 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     if (st.runtime_kernel.len() > 0) {
         let route = try_one_shot_http(mut st, fd, method, path, raw_path, headers, body)
         if (route is .Some(response)) { return response }
+    } else {
+        if (path == "/libpod/containers/json" && method == "GET") {
+            return json_err("501 Not Implemented", "guest kernel and base initramfs are required for live /libpod/containers/json; start docker-api with <Image> <base-initramfs>")
+        }
+        if ((path.starts_with("/containers/") || path.starts_with("/libpod/containers/")) && path.ends_with("/attach") && method == "POST") {
+            return json_err("501 Not Implemented", "guest kernel and base initramfs are required to attach containers; start docker-api with <Image> <base-initramfs>")
+        }
     }
     if (path.starts_with("/_bloodainer/") || path == "/info" || path == "/libpod/info") {
         st.mem_free_bytes = BaNative.host_free_bytes()
