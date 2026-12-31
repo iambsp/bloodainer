@@ -2326,7 +2326,8 @@ priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: b
     }
     let name = if (libpod) { cfg.str_or("name", "") catch { _ => "" } } else { extract_query_param(raw_path, "name", "") }
     let route = if (name.len() > 0) { "/containers/create?name=$name" } else { "/containers/create" }
-    let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\"}")
+    let labels = extract_json_labels(body)
+    let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\",\"Labels\":$labels}")
     if (!response.starts_with("HTTP/1.1 201")) { return response }
     let id = st.containers[st.containers.len() - 1].id.clone()
     let vol_root = if (st.runtime_state_path.len() > 0) { "${st.runtime_state_path}.volumes" } else { "" }
