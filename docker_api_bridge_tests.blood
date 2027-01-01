@@ -1,0 +1,42 @@
+namespace bloodainer
+
+test "encode_docker_log_frame writes 8-byte Docker multiplexed header" {
+    let payload = std.bytes.of_str("hello\n")
+    let frame = encode_docker_log_frame(1, payload.view_of())
+    let v = frame.view_of()
+    assert(v.len() == 14)
+    assert(v[0] == 1) // stdout
+    assert(v[1] == 0 && v[2] == 0 && v[3] == 0)
+    assert(v[4] == 0 && v[5] == 0 && v[6] == 0 && v[7] == 6)
+    assert(v[8] == 104) // 'h'
+}
+
+test "guest agent vsock commands and stats JSON format cleanly" {
+    assert(agent_cmd_ping() == "PING")
+    assert(agent_cmd_psi_get() == "PSI_GET")
+    assert(agent_cmd_mem_reclaim(67108864) == "MEM_RECLAIM 67108864")
+    assert(agent_cmd_stats("web-1") == "STATS web-1")
+    assert(agent_cmd_logs("web-1") == "LOGS web-1")
+    assert(agent_cmd_exec_start("exec-1") == "EXEC_START exec-1")
+    assert(agent_cmd_poweroff() == "POWEROFF")
+    let j = build_container_stats_json("web-1", 1048576, 536870912, 128, 15)
+    assert(j.contains("\"usage\":1048576"))
+    assert(j.contains("\"limit\":536870912"))
+    assert(j.contains("\"reclaimed_mib\":128"))
+}
+
+test "network endpoint DNS registry isolates aliases per network and cleans up on remove" {
+    let st = EngineState.new(1073741824, 4, 501)
+    let _ = handle_docker_http(mut st, "POST", "/networks/create", "{\"Name\":\"alpha_default\"}")
+    let _ = handle_docker_http(mut st, "POST", "/networks/create", "{\"Name\":\"beta_default\"}")
+    let ip_a = register_network_endpoint(mut st, "alpha_default", "c-alpha-be", "backend")
+    let ip_b = register_network_endpoint(mut st, "beta_default", "c-beta-be", "backend")
+    assert(ip_a != ip_b)
+    assert(resolve_network_dns(st, "alpha_default", "backend") == .Some(ip_a.clone()))
+    assert(resolve_network_dns(st, "beta_default", "backend") == .Some(ip_b.clone()))
+    assert(resolve_network_dns(st, "gamma_default", "backend") == .None)
+    assert(resolve_network_dns(st, "alpha_default", "missing") == .None)
+    remove_container_endpoints(mut st, "c-alpha-be")
+    assert(resolve_network_dns(st, "alpha_default", "backend") == .None)
+    assert(resolve_network_dns(st, "beta_default", "backend") == .Some(ip_b))
+}

@@ -5,6 +5,17 @@ priv const MAX_NETWORKS: u64 = 256
 priv const MAX_VOLUMES: u64 = 512
 priv const MAX_IMAGES: u64 = 512
 priv const MAX_EVENTS: u64 = 256
+extern service BuildApiNative {
+    fn lock(path: std.ffi.CStr) -> i32 = "ba_api_lock"
+    fn remove_stale_socket(path: std.ffi.CStr) -> i32 = "ba_api_remove_stale_socket"
+    fn head(fd: i32, mut out: [u8]) -> i32 = "ba_api_head"
+    fn private_dir(path: std.ffi.CStr) -> i32 = "ba_api_private_dir"
+    fn prepare(root: std.ffi.CStr, mut out: [u8]) -> i32 = "ba_api_prepare"
+    fn stage(fd: i32, length: i64, root: std.ffi.CStr, mut out: [u8]) -> i32 = "ba_api_stage"
+    fn cleanup(path: std.ffi.CStr) -> i32 = "ba_api_cleanup"
+    fn commit_layout(source: std.ffi.CStr, destination: std.ffi.CStr) -> i32 = "ba_api_commit_layout"
+}
+
 priv const MAX_HTTP_BODY: u64 = 262144
 
 pub struct ContainerRec {
@@ -15,6 +26,7 @@ pub struct ContainerRec {
     pub created: u64
     pub mem_limit_bytes: u64
     pub readonly_rootfs: bool
+    pub labels: str
 }
 
 pub struct NetworkRec {
@@ -22,17 +34,118 @@ pub struct NetworkRec {
     pub name: str
     pub driver: str
     pub builtin: bool
+    pub labels: str
+    pub relay_pid: i32
+    pub relay_sock: str
 }
 
 pub struct VolumeRec {
     pub name: str
     pub driver: str
+    pub labels: str
+}
+
+pub struct VolumeMountRec {
+    pub container_id: str
+    pub volume_name: str
+    pub dest: str
+    pub read_only: bool
 }
 
 pub struct ImageRec {
     pub id: str
     pub repo_tag: str
+    pub config_id: str
+    pub registry_digest: str
     pub size_bytes: u64
+}
+
+pub struct StoredImage {
+    pub layout: str
+    pub reference: str
+    pub digest: str
+}
+
+priv fn stored_digest_valid(digest: str) -> bool {
+    if (digest.len() != 71 || !digest.starts_with("sha256:")) {
+        return false
+    }
+    for i in 7..71 {
+        let b = digest.byte(i)
+        if (!((b >= 48 && b <= 57) || (b >= 97 && b <= 102))) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn stored_tag(target: str) -> str {
+    let last = target.split("/")
+    let leaf = last[last.len() - 1]
+    if (leaf.contains(":")) { target.clone() } else { "$target:latest" }
+}
+
+priv fn stored_name_key(target: str) -> str {
+    let tag = stored_tag(target)
+    if (tag.starts_with("localhost/")) {
+        return tag[10..tag.len()].clone()
+    }
+    let short = if (tag.starts_with("docker.io/")) { tag[10..tag.len()].clone() } else { tag }
+    if (short.starts_with("library/") && !short[8..short.len()].contains("/")) {
+        return short[8..short.len()].clone()
+    }
+    short
+}
+
+priv fn stored_repository(tag: str) -> str {
+    let at = tag.find("@") catch { NotFound => tag.len() }
+    if (at < tag.len()) { return tag[0..at].clone() }
+    let colon = tag.rfind(":") catch { NotFound => tag.len() }
+    let slash = tag.rfind("/") catch { NotFound => 0 }
+    if (colon > slash) { tag[0..colon].clone() } else { tag.clone() }
+}
+
+/// Resolve a local tag to a digest-addressed OCI layout and its index reference.
+/// The consumer must independently verify the OCI descriptors before loading layers.
+pub fn resolve_stored_image(st: EngineState, target: str) -> Option<StoredImage> {
+    if (st.image_root.len() == 0) { return .None }
+    let tag = stored_tag(target)
+    let key = stored_name_key(target)
+    let selected = ""
+    for img in st.images {
+        if (!stored_digest_valid(img.id)) { continue }
+        let config_match = stored_digest_valid(img.config_id) &&
+            (img.config_id == target || (target.len() >= 12 && img.config_id[7..71].starts_with(target)))
+        if (img.repo_tag == tag || img.id == target || img.id[7..71] == target || config_match) {
+            if (img.repo_tag == tag) {
+                return .Some(StoredImage { layout: "${st.image_root}/${img.id[7..71]}", reference: "image", digest: img.id.clone() })
+            }
+            if (selected != "" && selected != img.id) { return .None }
+            selected = img.id.clone()
+        }
+    }
+    if (selected == "") {
+        for img in st.images {
+            if (!stored_digest_valid(img.id)) { continue }
+            let repository = stored_repository(img.repo_tag)
+            let repo_digest = "$repository@${img.registry_digest}"
+            let registry_match = img.registry_digest != "" &&
+                (target == img.registry_digest || key == stored_name_key(repo_digest))
+            if (stored_name_key(img.repo_tag) == key || registry_match) {
+                if (selected != "" && selected != img.id) { return .None }
+                selected = img.id.clone()
+            }
+        }
+    }
+    if (selected == "") { return .None }
+    .Some(StoredImage { layout: "${st.image_root}/${selected[7..71]}", reference: "image", digest: selected })
+}
+
+pub struct NetworkEndpointRec {
+    pub network_id: str
+    pub container_id: str
+    pub alias: str
+    pub ipv4: str
 }
 
 pub struct EventRec {
@@ -43,12 +156,34 @@ pub struct EventRec {
     pub time: u64
 }
 
+pub struct ExecRec {
+    pub id: str
+    pub container_id: str
+    pub stream_id: u32
+    pub cmd: str
+    pub tty: bool
+    pub running: bool
+    pub exit_code: i32
+    pub stdout: std.bytes.Bytes
+    pub stderr: std.bytes.Bytes
+}
+
 /// Hardened control-plane state backing Docker Engine API v1.45+ & Podman-style security.
 pub struct EngineState {
+    pub runtime_kernel: str
+    pub runtime_base_path: str
+    pub runtime_state_path: str
+    pub runtime_adapter: str
+    pub runtime_base: std.bytes.Bytes
+    pub runs: Vec<OneShotRun>
+    pub execs: Vec<ExecRec>
     pub containers: Vec<ContainerRec>
     pub networks: Vec<NetworkRec>
+    pub endpoints: Vec<NetworkEndpointRec>
     pub volumes: Vec<VolumeRec>
+    pub volume_mounts: Vec<VolumeMountRec>
     pub images: Vec<ImageRec>
+    pub image_root: str
     pub events: Vec<EventRec>
     pub next_seq: u64
     pub mem_total_bytes: u64
@@ -57,19 +192,30 @@ pub struct EngineState {
     pub pressure_level: u32
     pub ncpu: u32
     pub reclaim_state: ControllerState
+    pub idle_state: IdleLeaseState
     pub owner_uid: u32
 }
 
 pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> EngineState {
     let nets = Vec.new<NetworkRec>()
-    nets.push(NetworkRec { id: "ba-net-bridge", name: "bridge", driver: "bridge", builtin: true })
-    nets.push(NetworkRec { id: "ba-net-host", name: "host", driver: "host", builtin: true })
-    nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true })
+    nets.push(NetworkRec { id: "ba-net-bridge", name: "bridge", driver: "bridge", builtin: true, labels: "{}", relay_pid: -1, relay_sock: "" })
+    nets.push(NetworkRec { id: "ba-net-host", name: "host", driver: "host", builtin: true, labels: "{}", relay_pid: -1, relay_sock: "" })
+    nets.push(NetworkRec { id: "ba-net-none", name: "none", driver: "null", builtin: true, labels: "{}", relay_pid: -1, relay_sock: "" })
     EngineState {
+        runtime_kernel: "",
+        runtime_base_path: "",
+        runtime_state_path: "",
+        runtime_adapter: "",
+        runtime_base: std.bytes.Bytes.new(),
+        runs: Vec.new<OneShotRun>(),
+        execs: Vec.new<ExecRec>(),
         containers: Vec.new<ContainerRec>(),
         networks: nets,
+        endpoints: Vec.new<NetworkEndpointRec>(),
         volumes: Vec.new<VolumeRec>(),
+        volume_mounts: Vec.new<VolumeMountRec>(),
         images: Vec.new<ImageRec>(),
+        image_root: "",
         events: Vec.new<EventRec>(),
         next_seq: 1,
         mem_total_bytes: mem_total_bytes,
@@ -78,8 +224,212 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         pressure_level: 0,
         ncpu: ncpu,
         reclaim_state: ControllerState.initial(.UnmapFree),
+        idle_state: IdleLeaseState.initial(DEFAULT_IDLE_GRACE_SECS),
         owner_uid: owner_uid,
     }
+}
+
+priv fn allocate_network_ipv4(st: EngineState, network_id: str) -> str {
+    let net_idx: u64 = 1
+    for i in 0..st.networks.len() {
+        if (st.networks[i].id == network_id || st.networks[i].name == network_id) {
+            net_idx = (i % 250) + 1
+            break
+        }
+    }
+    let host: u64 = 2
+    while (host < 254) {
+        let candidate = "10.89.$net_idx.$host"
+        let used = false
+        for ep in st.endpoints {
+            if (ep.network_id == network_id && ep.ipv4 == candidate) {
+                used = true
+                break
+            }
+        }
+        if (!used) {
+            return candidate
+        }
+        host += 1
+    }
+    "10.89.$net_idx.254"
+}
+
+pub fn register_network_endpoint(mut st: EngineState, network_id: str, container_id: str, alias: str) -> str {
+    for ep in st.endpoints {
+        if (ep.network_id == network_id && ep.container_id == container_id) {
+            let ip = ep.ipv4.clone()
+            let exists = false
+            for e2 in st.endpoints {
+                if (e2.network_id == network_id && e2.container_id == container_id && e2.alias == alias) {
+                    exists = true
+                    break
+                }
+            }
+            if (!exists) {
+                st.endpoints.push(NetworkEndpointRec {
+                    network_id: network_id.clone(),
+                    container_id: container_id.clone(),
+                    alias: alias.clone(),
+                    ipv4: ip.clone(),
+                })
+            }
+            return ip
+        }
+    }
+    let ip = allocate_network_ipv4(st, network_id)
+    st.endpoints.push(NetworkEndpointRec {
+        network_id: network_id.clone(),
+        container_id: container_id.clone(),
+        alias: alias.clone(),
+        ipv4: ip.clone(),
+    })
+    ip
+}
+
+priv fn register_compose_endpoints_from_labels(mut st: EngineState, cid: str, cname: str, labels_json: str) {
+    let norm = labels_or_empty(labels_json)
+    let project = match (json_obj_get_str_exact(norm, "com.docker.compose.project")) {
+        .Some(p) => p,
+        .None => return,
+    }
+    let net_name = "${project}_default"
+    if (find_network_idx(st, net_name).is_none()) {
+        return
+    }
+    if (cname.len() > 0) {
+        let _ = register_network_endpoint(mut st, net_name.clone(), cid.clone(), cname)
+    }
+    if (json_obj_get_str_exact(norm, "com.docker.compose.service") is .Some(svc)) {
+        if (svc.len() > 0) {
+            let _ = register_network_endpoint(mut st, net_name, cid, svc)
+        }
+    }
+}
+
+priv fn is_builtin_network_mode(mode: str) -> bool {
+    mode.len() == 0 || mode == "default" || mode == "bridge" || mode == "host" || mode == "none"
+}
+
+priv fn register_generic_endpoints_from_config(mut st: EngineState, cid: str, cname: str, cfg: std.json.Cursor, host: Option<std.json.Cursor>) needs { std.mem.Arena } {
+    if (host is .Some(options)) {
+        let nm = options.str_or("NetworkMode", "") catch { _ => "" }
+        if (!is_builtin_network_mode(nm)) {
+            if (find_network_idx(st, nm) is .Some(ni)) {
+                let net_name = st.networks[ni].name.clone()
+                let _ = register_network_endpoint(mut st, net_name, cid.clone(), cname.clone())
+            }
+        }
+    }
+    let nc_opt = cfg.get_field("NetworkingConfig") catch { _ => .None }
+    if (nc_opt is .Some(nc)) {
+        let ep_opt = nc.opt_field("EndpointsConfig") catch { _ => .None }
+        if (ep_opt is .Some(ep_val)) {
+            let ep_raw = std.text.from_utf8_slice(ep_val.raw() catch { _ => return }) catch { _ => "" }
+            if (ep_raw.len() > 0 && ep_raw != "null" && ep_raw != "{}") {
+                for n in st.networks {
+                    if (json_obj_has_key(ep_raw, n.name) || json_obj_has_key(ep_raw, n.id)) {
+                        let _ = register_network_endpoint(mut st, n.name.clone(), cid.clone(), cname.clone())
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn ensure_network_relay(mut st: EngineState, exe_path: str, cid: str) -> str needs { BuildApiNative, PortChildNative, std.mem.Arena } {
+    if (st.runtime_state_path.len() == 0) {
+        return ""
+    }
+    let net_name = ""
+    for ep in st.endpoints {
+        if (ep.container_id == cid) {
+            net_name = ep.network_id.clone()
+            break
+        }
+    }
+    if (net_name.len() == 0) {
+        return ""
+    }
+    let .Some(ni) = find_network_idx(st, net_name) else {
+        return ""
+    }
+    if (st.networks[ni].builtin) {
+        return ""
+    }
+    if (st.networks[ni].relay_pid > 0 && st.networks[ni].relay_sock.len() > 0) {
+        return st.networks[ni].relay_sock.clone()
+    }
+    let relay_dir = "${st.runtime_state_path}.nets"
+    let c_dir = std.ffi.CStr.from_str(relay_dir.clone()) catch { _ => return "" }
+    if (BuildApiNative.private_dir(c_dir) != 0) {
+        return ""
+    }
+    let sock_path = "$relay_dir/${st.networks[ni].id}.sock"
+    let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return "" }
+    let c_sock = std.ffi.CStr.from_str(sock_path.clone()) catch { _ => return "" }
+    let pid = PortChildNative.spawn_relay(c_exe, c_sock)
+    if (pid <= 0) {
+        return ""
+    }
+    PortChildNative.ms_sleep(40)
+    st.networks[ni].relay_pid = pid
+    st.networks[ni].relay_sock = sock_path.clone()
+    sock_path
+}
+
+priv fn container_self_ip(st: EngineState, cid: str) -> str {
+    for ep in st.endpoints {
+        if (ep.container_id == cid) {
+            return ep.ipv4.clone()
+        }
+    }
+    ""
+}
+
+priv fn build_container_dns_env(st: EngineState, cid: str) -> str {
+    let net_ids = Vec.new<str>()
+    for ep in st.endpoints {
+        if (ep.container_id == cid && !net_ids.contains(ep.network_id)) {
+            net_ids.push(ep.network_id.clone())
+        }
+    }
+    if (net_ids.len() == 0) {
+        return ""
+    }
+    let out = ""
+    for ep in st.endpoints {
+        if (net_ids.contains(ep.network_id)) {
+            out.push("${ep.alias}=${ep.ipv4}\n")
+        }
+    }
+    out
+}
+
+priv fn remove_container_endpoints(mut st: EngineState, container_id: str) {
+    let kept = Vec.new<NetworkEndpointRec>()
+    for ep in st.endpoints {
+        if (ep.container_id != container_id) {
+            kept.push(NetworkEndpointRec {
+                network_id: ep.network_id.clone(),
+                container_id: ep.container_id.clone(),
+                alias: ep.alias.clone(),
+                ipv4: ep.ipv4.clone(),
+            })
+        }
+    }
+    st.endpoints = kept
+}
+
+/// Resolves a DNS alias strictly within the given network identity.
+/// Returns None if the alias does not exist on that network (preventing cross-project leaks).
+pub fn resolve_network_dns(st: EngineState, network_id: str, alias: str) -> Option<str> {
+    for ep in st.endpoints {
+        if (ep.network_id == network_id && ep.alias == alias) {
+            return .Some(ep.ipv4.clone())
+        }
+    }
+    .None
 }
 
 priv fn push_event(mut st: EngineState, kind: str, action: str, actor_id: str, actor_name: str) {
@@ -102,21 +452,29 @@ priv fn push_event(mut st: EngineState, kind: str, action: str, actor_id: str, a
 
 /// Serializes persistent state (containers, custom networks, volumes, images) to TSV.
 pub fn serialize_state(st: EngineState) -> str {
+    serialize_state_images(st, st.images)
+}
+
+priv fn serialize_state_images(st: EngineState, images: Vec<ImageRec>) -> str {
     let out = "SEQ\t${st.next_seq}\n"
     for c in st.containers {
         let ro = if (c.readonly_rootfs) { "1" } else { "0" }
-        out.push("C\t${tsv_clean(c.id)}\t${tsv_clean(c.name)}\t${tsv_clean(c.image)}\t${tsv_clean(c.state)}\t${c.created}\t${c.mem_limit_bytes}\t$ro\n")
+        out.push("C\t${tsv_clean(c.id)}\t${tsv_clean(c.name)}\t${tsv_clean(c.image)}\t${tsv_clean(c.state)}\t${c.created}\t${c.mem_limit_bytes}\t$ro\t${tsv_clean(labels_or_empty(c.labels))}\n")
     }
     for n in st.networks {
         if (!n.builtin) {
-            out.push("N\t${tsv_clean(n.id)}\t${tsv_clean(n.name)}\t${tsv_clean(n.driver)}\n")
+            out.push("N\t${tsv_clean(n.id)}\t${tsv_clean(n.name)}\t${tsv_clean(n.driver)}\t${tsv_clean(labels_or_empty(n.labels))}\n")
         }
     }
     for v in st.volumes {
-        out.push("V\t${tsv_clean(v.name)}\t${tsv_clean(v.driver)}\n")
+        out.push("V\t${tsv_clean(v.name)}\t${tsv_clean(v.driver)}\t${tsv_clean(labels_or_empty(v.labels))}\n")
     }
-    for img in st.images {
-        out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\n")
+    for m in st.volume_mounts {
+        let ro = if (m.read_only) { "1" } else { "0" }
+        out.push("M\t${tsv_clean(m.container_id)}\t${tsv_clean(m.volume_name)}\t${tsv_clean(m.dest)}\t$ro\n")
+    }
+    for img in images {
+        out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\t${img.config_id}\t${img.registry_digest}\n")
     }
     out
 }
@@ -133,6 +491,7 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
             }
         } else if (parts.len() >= 8 && parts[0] == "C") {
             if (st.containers.len() < MAX_CONTAINERS && is_safe_name(parts[2])) {
+                let lbls = if (parts.len() >= 9) { labels_or_empty(parts[8]) } else { "{}" }
                 st.containers.push(ContainerRec {
                     id: parts[1].clone(),
                     name: parts[2].clone(),
@@ -141,29 +500,47 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
                     created: std.num.parse_u64(parts[5]) catch { _ => 0 },
                     mem_limit_bytes: std.num.parse_u64(parts[6]) catch { _ => 0 },
                     readonly_rootfs: parts[7] == "1",
+                    labels: lbls,
                 })
             }
         } else if (parts.len() >= 4 && parts[0] == "N") {
             if (st.networks.len() < MAX_NETWORKS && is_safe_name(parts[2])) {
+                let lbls = if (parts.len() >= 5) { labels_or_empty(parts[4]) } else { "{}" }
                 st.networks.push(NetworkRec {
                     id: parts[1].clone(),
                     name: parts[2].clone(),
                     driver: parts[3].clone(),
                     builtin: false,
+                    labels: lbls,
+                    relay_pid: -1,
+                    relay_sock: "",
                 })
             }
         } else if (parts.len() >= 3 && parts[0] == "V") {
             if (st.volumes.len() < MAX_VOLUMES && is_safe_name(parts[1])) {
+                let lbls = if (parts.len() >= 4) { labels_or_empty(parts[3]) } else { "{}" }
                 st.volumes.push(VolumeRec {
                     name: parts[1].clone(),
                     driver: parts[2].clone(),
+                    labels: lbls,
+                })
+            }
+        } else if (parts.len() >= 5 && parts[0] == "M") {
+            if (is_safe_name(parts[2])) {
+                st.volume_mounts.push(VolumeMountRec {
+                    container_id: parts[1].clone(),
+                    volume_name: parts[2].clone(),
+                    dest: parts[3].clone(),
+                    read_only: parts[4] == "1",
                 })
             }
         } else if (parts.len() >= 4 && parts[0] == "I") {
-            if (st.images.len() < MAX_IMAGES) {
+            if (st.images.len() < MAX_IMAGES && stored_digest_valid(parts[1])) {
                 st.images.push(ImageRec {
                     id: parts[1].clone(),
                     repo_tag: parts[2].clone(),
+                    config_id: if (parts.len() > 4) { parts[4].clone() } else { parts[1].clone() },
+                    registry_digest: if (parts.len() > 5) { parts[5].clone() } else { "" },
                     size_bytes: std.num.parse_u64(parts[3]) catch { _ => 0 },
                 })
             }
@@ -189,7 +566,16 @@ pub fn strip_api_version(raw_path: str) -> str {
                 minor_digits += 1
                 i += 1
             }
-            if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 47) {
+            if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 46) {
+                i += 1
+                let start = i
+                while (i < qpos && raw_path.byte(i) >= 48 && raw_path.byte(i) <= 57) {
+                    i += 1
+                }
+                if (i > start && raw_path[i..qpos].starts_with("/libpod/")) {
+                    return raw_path[i..qpos].clone()
+                }
+            } else if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 47) {
                 return raw_path[i..qpos].clone()
             }
         }
@@ -199,7 +585,7 @@ pub fn strip_api_version(raw_path: str) -> str {
 
 priv fn http_resp(status: str, content_type: str, body: str) -> str {
     let blen = body.len()
-    "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nAPI-Version: 1.45\r\nDocker-Experimental: false\r\nOSType: linux\r\nServer: bloodainer/0.2.0 (Blood)\r\nX-Bloodainer-Rootless: true\r\nContent-Length: $blen\r\nConnection: close\r\n\r\n$body"
+    "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nAPI-Version: 1.45\r\nLibpod-API-Version: 6.2.1\r\nDocker-Experimental: false\r\nOSType: linux\r\nServer: bloodainer/0.2.0 (Blood)\r\nX-Bloodainer-Rootless: true\r\nContent-Length: $blen\r\nConnection: close\r\n\r\n$body"
 }
 
 priv fn json_err(status: str, msg: str) -> str {
@@ -220,60 +606,505 @@ priv fn status_counts(st: EngineState) -> (u64, u64) {
     (run, paused)
 }
 
-priv fn containers_json(st: EngineState, include_all: bool) -> str {
+priv fn containers_json(st: EngineState, include_all: bool, raw_path: str) -> str {
+    let status_reqs = parse_filter_values(raw_path, "status")
+    let has_status_filter = status_reqs.len() > 0
     let out = "["
     let first = true
     for rec in st.containers {
-        if (include_all || rec.state == "running" || rec.state == "paused") {
+        let state_ok = (include_all || has_status_filter || rec.state == "running" || rec.state == "paused") && state_in_list(rec.state, status_reqs)
+        if (state_ok && labels_match_filters(rec.labels, raw_path)) {
             if (!first) {
                 out.push(",")
             }
             first = false
-            out.push("{\"Id\":\"${json_escape(rec.id)}\",\"Names\":[\"/${json_escape(rec.name)}\"],\"Image\":\"${json_escape(rec.image)}\",\"State\":\"${json_escape(rec.state)}\",\"Status\":\"${json_escape(rec.state)}\",\"Created\":${rec.created},\"Labels\":{}}")
+            out.push("{\"Id\":\"${json_escape(rec.id)}\",\"Names\":[\"/${json_escape(rec.name)}\"],\"Image\":\"${json_escape(rec.image)}\",\"State\":\"${json_escape(rec.state)}\",\"Status\":\"${json_escape(rec.state)}\",\"Created\":${rec.created},\"Labels\":${labels_or_empty(rec.labels)}}")
         }
     }
     out.push("]")
     out
 }
 
-priv fn networks_json(st: EngineState) -> str {
+priv fn labels_or_empty(raw: str) -> str {
+    let trimmed = raw.trim()
+    if (trimmed.len() >= 2 && trimmed.starts_with("{") && trimmed.ends_with("}")) {
+        trimmed.clone()
+    } else {
+        "{}"
+    }
+}
+
+priv fn extract_json_object_raw(body: str, key: str) -> str {
+    let needle = "\"$key\":"
+    let start = body.find(needle) catch { NotFound => return "{}" }
+    let i = start + needle.len()
+    while (i < body.len() && (body.byte(i) == 32 || body.byte(i) == 9 || body.byte(i) == 10 || body.byte(i) == 13)) {
+        i += 1
+    }
+    if (i >= body.len() || body.byte(i) != 123) {
+        return "{}"
+    }
+    let obj_start = i
+    let depth: u64 = 0
+    let in_str = false
+    let esc = false
+    while (i < body.len()) {
+        let b = body.byte(i)
+        if (in_str) {
+            if (esc) {
+                esc = false
+            } else if (b == 92) {
+                esc = true
+            } else if (b == 34) {
+                in_str = false
+            }
+        } else {
+            if (b == 34) {
+                in_str = true
+            } else if (b == 123) {
+                depth += 1
+            } else if (b == 125) {
+                if (depth > 0) {
+                    depth -= 1
+                }
+                if (depth == 0) {
+                    return body[obj_start..(i + 1)].clone()
+                }
+            }
+        }
+        i += 1
+    }
+    "{}"
+}
+
+priv fn extract_json_labels(body: str) -> str {
+    labels_or_empty(extract_json_object_raw(body, "Labels"))
+}
+
+priv fn json_obj_has_key(obj: str, key: str) -> bool {
+    let needle = "\"${json_escape(key)}\":"
+    obj.contains(needle)
+}
+
+priv fn json_obj_get_str_exact(obj: str, key: str) -> Option<str> {
+    let needle = "\"${json_escape(key)}\":"
+    let pos = obj.find(needle) catch { NotFound => return .None }
+    let i = pos + needle.len()
+    while (i < obj.len() && (obj.byte(i) == 32 || obj.byte(i) == 9)) {
+        i += 1
+    }
+    if (i >= obj.len() || obj.byte(i) != 34) {
+        return .None
+    }
+    i += 1
+    let val_start = i
+    let esc = false
+    while (i < obj.len()) {
+        let b = obj.byte(i)
+        if (esc) {
+            esc = false
+        } else if (b == 92) {
+            esc = true
+        } else if (b == 34) {
+            return .Some(obj[val_start..i].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn label_entry_matches(labels_json: str, entry: str) -> bool {
+    let eq = entry.find("=") catch { NotFound => entry.len() }
+    if (eq == entry.len()) {
+        return json_obj_has_key(labels_json, entry)
+    }
+    let k = entry[0..eq].clone()
+    let v = entry[(eq + 1)..entry.len()].clone()
+    match (json_obj_get_str_exact(labels_json, k)) {
+        .Some(actual) => actual == v,
+        .None => false,
+    }
+}
+
+priv fn state_in_list(state: str, reqs: Vec<str>) -> bool {
+    if (reqs.len() == 0) {
+        return true
+    }
+    for r in reqs {
+        if (r == state) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_filter_values(raw_path: str, filter_key: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let raw = extract_query_param(raw_path, "filters", "")
+    if (raw == "") {
+        return out
+    }
+    let decoded = api_url_value(raw)
+    let needle = "\"$filter_key\":"
+    let pos = decoded.find(needle) catch { NotFound => return out }
+    let i = pos + needle.len()
+    while (i < decoded.len() && (decoded.byte(i) == 32 || decoded.byte(i) == 9)) {
+        i += 1
+    }
+    if (i >= decoded.len()) {
+        return out
+    }
+    let open_b = decoded.byte(i)
+    if (open_b != 123 && open_b != 91) {
+        return out
+    }
+    let close_b: u8 = if (open_b == 123) { 125 } else { 93 }
+    i += 1
+    while (i < decoded.len()) {
+        while (i < decoded.len() && decoded.byte(i) != 34 && decoded.byte(i) != close_b) {
+            i += 1
+        }
+        if (i >= decoded.len() || decoded.byte(i) == close_b) {
+            break
+        }
+        i += 1
+        let s_start = i
+        let esc = false
+        while (i < decoded.len()) {
+            let b = decoded.byte(i)
+            if (esc) {
+                esc = false
+            } else if (b == 92) {
+                esc = true
+            } else if (b == 34) {
+                break
+            }
+            i += 1
+        }
+        if (i >= decoded.len()) {
+            break
+        }
+        let item = decoded[s_start..i].clone()
+        i += 1
+        if (open_b == 123) {
+            // In map format {"k=v":true}, skip :true/:false until ',' or '}'
+            while (i < decoded.len() && decoded.byte(i) != 44 && decoded.byte(i) != 125) {
+                i += 1
+            }
+        }
+        out.push(item)
+    }
+    out
+}
+
+priv fn parse_filter_label_keys(raw_path: str) -> Vec<str> {
+    parse_filter_values(raw_path, "label")
+}
+
+priv fn labels_match_filters(labels_json: str, raw_path: str) -> bool {
+    let reqs = parse_filter_label_keys(raw_path)
+    if (reqs.len() == 0) {
+        return true
+    }
+    let norm = labels_or_empty(labels_json)
+    for r in reqs {
+        if (!label_entry_matches(norm, r)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn networks_json(st: EngineState, raw_path: str) -> str {
     let out = "["
     let first = true
     for n in st.networks {
-        if (!first) {
-            out.push(",")
+        if (labels_match_filters(n.labels, raw_path)) {
+            if (!first) {
+                out.push(",")
+            }
+            first = false
+            out.push("{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"EnableIPv6\":false,\"Labels\":${labels_or_empty(n.labels)}}")
         }
-        first = false
-        out.push("{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"EnableIPv6\":false}")
     }
     out.push("]")
     out
 }
 
-priv fn volumes_json(st: EngineState) -> str {
+priv fn volume_in_use(st: EngineState, name: str) -> bool {
+    for m in st.volume_mounts {
+        if (m.volume_name == name) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn release_container_volumes(mut st: EngineState, cid: str) {
+    let kept = Vec.new<VolumeMountRec>()
+    for m in st.volume_mounts {
+        if (m.container_id != cid) {
+            kept.push(VolumeMountRec {
+                container_id: m.container_id.clone(),
+                volume_name: m.volume_name.clone(),
+                dest: m.dest.clone(),
+                read_only: m.read_only,
+            })
+        }
+    }
+    st.volume_mounts = kept
+}
+
+priv fn ensure_volume(mut st: EngineState, name: str) {
+    if (find_volume_idx(st, name).is_none() && st.volumes.len() < MAX_VOLUMES) {
+        st.volumes.push(VolumeRec { name: name.clone(), driver: "local", labels: "{}" })
+        push_event(mut st, "volume", "create", name.clone(), name.clone())
+    }
+}
+
+priv fn is_valid_volume_dest(dest: str) -> bool {
+    if (dest.len() < 2 || !dest.starts_with("/")) {
+        return false
+    }
+    if (dest.contains("..") || dest.contains(":") || dest.contains(",") || dest.contains(" ") || dest.contains("\t")) {
+        return false
+    }
+    true
+}
+
+priv fn parse_named_volume_bind(spec: str) -> Result<Option<VolumeMountRec>, str> {
+    let parts = spec.split(":")
+    if (parts.len() < 2 || parts.len() > 3) {
+        return .Err("invalid volume bind spec")
+    }
+    let src = parts[0]
+    if (src.starts_with("/")) {
+        return .Ok(.None)
+    }
+    if (!is_safe_name(src)) {
+        return .Err("invalid named volume name")
+    }
+    let dst = parts[1]
+    if (!is_valid_volume_dest(dst)) {
+        return .Err("invalid volume destination")
+    }
+    let ro = false
+    if (parts.len() == 3) {
+        let mode = parts[2]
+        if (mode == "ro") {
+            ro = true
+        } else if (mode != "rw" && mode != "") {
+            return .Err("unsupported volume bind mode")
+        }
+    }
+    .Ok(.Some(VolumeMountRec {
+        container_id: "",
+        volume_name: src.clone(),
+        dest: dst.clone(),
+        read_only: ro,
+    }))
+}
+
+priv fn json_find_obj_end(s: str, start: u64) -> Option<u64> {
+    let bytes = std.bytes.of_str(s)
+    let depth: u64 = 0
+    let in_str = false
+    let esc = false
+    let i = start
+    while (i < bytes.len()) {
+        let b = bytes[i]
+        if (in_str) {
+            if (esc) { esc = false }
+            else if (b == 92) { esc = true }
+            else if (b == 34) { in_str = false }
+        } else {
+            if (b == 34) { in_str = true }
+            else if (b == 123) { depth += 1 }
+            else if (b == 125) {
+                if (depth == 0) { return .None }
+                depth -= 1
+                if (depth == 0) { return .Some(i) }
+            }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn json_array_objects(raw: str) -> Result<Vec<str>, str> {
+    let out = Vec.new<str>()
+    let trimmed = raw.trim()
+    if (trimmed.len() < 2 || !trimmed.starts_with("[") || !trimmed.ends_with("]")) {
+        return .Err("expected JSON array")
+    }
+    let pos: u64 = 1
+    let end = trimmed.len() - 1
+    while (pos < end) {
+        let rest = trimmed[pos..end].trim()
+        if (rest.len() == 0) { break }
+        if (rest.starts_with(",")) {
+            pos += (trimmed[pos..end].len() - rest.len()) + 1
+            continue
+        }
+        if (!rest.starts_with("{")) {
+            return .Err("expected JSON object in array")
+        }
+        let obj_start = pos + (trimmed[pos..end].len() - rest.len())
+        let .Some(obj_end) = json_find_obj_end(trimmed, obj_start) else {
+            return .Err("unterminated JSON object in array")
+        }
+        out.push(trimmed[obj_start..obj_end + 1].clone())
+        pos = obj_end + 1
+    }
+    .Ok(out)
+}
+
+priv fn parse_one_shot_volume_mounts(cfg: std.json.Cursor, host_opt: Option<std.json.Cursor>, libpod: bool)
+    -> Result<Vec<VolumeMountRec>, str> {
+    let out = Vec.new<VolumeMountRec>()
+    if (!libpod && host_opt is .Some(options)) {
+        // Docker HostConfig.Binds: ["vol:/dest[:ro|rw]", ...]
+        let binds_opt = options.opt_field("Binds") catch { _ => .None }
+        if (binds_opt is .Some(value)) {
+            let items = value.decode<Vec<str>>() catch { _ => Vec.new<str>() }
+            for item in items {
+                match (parse_named_volume_bind(item)) {
+                    .Ok(.Some(m)) => out.push(m),
+                    .Ok(.None) => (),
+                    .Err(msg) => return .Err(msg),
+                }
+            }
+        }
+        // Docker HostConfig.Mounts: [{"Type":"volume","Source":"vol","Target":"/dest","ReadOnly":bool}]
+        let mounts_opt = options.opt_field("Mounts") catch { _ => .None }
+        if (mounts_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return .Err("invalid Mounts") }) catch { _ => return .Err("invalid Mounts UTF-8") }
+            if (raw != "[]" && raw != "null") {
+                let objs = json_array_objects(raw)?
+                for obj in objs {
+                    let item = std.json.Cursor.new(std.bytes.of_str(obj).view_of())
+                    let mtype = item.str_or("Type", "") catch { _ => "" }
+                    if (mtype == "volume") {
+                        let src = item.str_or("Source", "") catch { _ => "" }
+                        let dst = item.str_or("Target", "") catch { _ => "" }
+                        let ro = item.bool_or("ReadOnly", false) catch { _ => false }
+                        if (!is_safe_name(src)) { return .Err("invalid named volume name") }
+                        if (!is_valid_volume_dest(dst)) { return .Err("invalid volume destination") }
+                        out.push(VolumeMountRec { container_id: "", volume_name: src, dest: dst, read_only: ro })
+                    }
+                }
+            }
+        }
+    }
+    if (libpod) {
+        // Libpod volumes: [{"Name":"vol","Dest":"/dest","Options":["ro"]}]
+        let vols_opt = cfg.opt_field("volumes") catch { _ => .None }
+        if (vols_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return .Err("invalid volumes") }) catch { _ => return .Err("invalid volumes UTF-8") }
+            if (raw != "[]" && raw != "null") {
+                let objs = json_array_objects(raw)?
+                for obj in objs {
+                    let item = std.json.Cursor.new(std.bytes.of_str(obj).view_of())
+                    let src = item.str_or("Name", item.str_or("name", "") catch { _ => "" }) catch { _ => "" }
+                    let dst = item.str_or("Dest", item.str_or("dest", "") catch { _ => "" }) catch { _ => "" }
+                    if (!is_safe_name(src)) { return .Err("invalid named volume name") }
+                    if (!is_valid_volume_dest(dst)) { return .Err("invalid volume destination") }
+                    let ro = false
+                    let opts_opt = item.opt_field("Options") catch { _ => .None }
+                    if (opts_opt is .Some(opts_val)) {
+                        let opts = opts_val.decode<Vec<str>>() catch { _ => Vec.new<str>() }
+                        for o in opts {
+                            if (o == "ro") { ro = true }
+                        }
+                    }
+                    out.push(VolumeMountRec { container_id: "", volume_name: src, dest: dst, read_only: ro })
+                }
+            }
+        }
+        // Libpod mounts: [{"type":"volume","source":"vol","destination":"/dest","options":["ro"]}]
+        let mounts_opt = cfg.opt_field("mounts") catch { _ => .None }
+        if (mounts_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return .Err("invalid mounts") }) catch { _ => return .Err("invalid mounts UTF-8") }
+            if (raw != "[]" && raw != "null") {
+                let objs = json_array_objects(raw)?
+                for obj in objs {
+                    let item = std.json.Cursor.new(std.bytes.of_str(obj).view_of())
+                    let mtype = item.str_or("type", "") catch { _ => "" }
+                    if (mtype == "volume") {
+                        let src = item.str_or("source", "") catch { _ => "" }
+                        let dst = item.str_or("destination", "") catch { _ => "" }
+                        if (!is_safe_name(src)) { return .Err("invalid named volume name") }
+                        if (!is_valid_volume_dest(dst)) { return .Err("invalid volume destination") }
+                        let ro = false
+                        let opts_opt = item.opt_field("options") catch { _ => .None }
+                        if (opts_opt is .Some(opts_val)) {
+                            let opts = opts_val.decode<Vec<str>>() catch { _ => Vec.new<str>() }
+                            for o in opts {
+                                if (o == "ro") { ro = true }
+                            }
+                        }
+                        out.push(VolumeMountRec { container_id: "", volume_name: src, dest: dst, read_only: ro })
+                    }
+                }
+            }
+        }
+    }
+    .Ok(out)
+}
+
+priv fn format_volume_mounts_json(mounts: Vec<VolumeMountRec>, cid: str) -> str {
+    let out = "["
+    let first = true
+    for m in mounts {
+        if (m.container_id != cid) { continue }
+        if (!first) { out.push(",") }
+        first = false
+        let ename = json_escape(m.volume_name)
+        let edst = json_escape(m.dest)
+        let rw = if (m.read_only) { "false" } else { "true" }
+        let mode = if (m.read_only) { "ro" } else { "rw" }
+        out.push("{\"Type\":\"volume\",\"Name\":\"$ename\",\"Source\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Destination\":\"$edst\",\"Driver\":\"local\",\"Mode\":\"$mode\",\"RW\":$rw}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn volumes_json(st: EngineState, raw_path: str) -> str {
     let out = "{\"Volumes\":["
     let first = true
     for v in st.volumes {
-        if (!first) {
-            out.push(",")
+        if (labels_match_filters(v.labels, raw_path)) {
+            if (!first) {
+                out.push(",")
+            }
+            first = false
+            let ename = json_escape(v.name)
+            out.push("{\"Name\":\"$ename\",\"Driver\":\"${json_escape(v.driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Labels\":${labels_or_empty(v.labels)}}")
         }
-        first = false
-        let ename = json_escape(v.name)
-        out.push("{\"Name\":\"$ename\",\"Driver\":\"${json_escape(v.driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
     }
     out.push("],\"Warnings\":null}")
     out
 }
 
-priv fn images_json(st: EngineState) -> str {
-    let out = "["
-    let first = true
+priv fn api_image_count(st: EngineState) -> u64 {
+    let seen = Vec.new<str>()
     for img in st.images {
-        if (!first) {
-            out.push(",")
-        }
-        first = false
-        out.push("{\"Id\":\"${json_escape(img.id)}\",\"RepoTags\":[\"${json_escape(img.repo_tag)}\"],\"Size\":${img.size_bytes},\"Created\":1767050000}")
+        if (!seen.contains(img.id)) { seen.push(img.id.clone()) }
+    }
+    seen.len()
+}
+
+priv fn images_json(st: EngineState, libpod: bool) -> str {
+    let out = "["
+    let seen = Vec.new<str>()
+    for img in st.images {
+        if (seen.contains(img.id)) { continue }
+        if (seen.len() > 0) { out.push(",") }
+        seen.push(img.id.clone())
+        let id = if (libpod && stored_digest_valid(img.config_id)) { img.config_id[7..71].clone() } else { json_escape(img.config_id) }
+        let tags = api_image_tags(st, img.id)
+        let repo_digests = api_repo_digests(st, img.id)
+        out.push("{\"Id\":\"$id\",\"RepoTags\":$tags,\"RepoDigests\":$repo_digests,\"Size\":${img.size_bytes},\"Created\":0}")
     }
     out.push("]")
     out
@@ -341,7 +1172,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     }
 
     // --- Health & Bloodainer telemetry endpoints ---
-    if (path == "/_ping") {
+    if ((path == "/_ping" || path == "/libpod/_ping") && (method == "HEAD" || method == "GET")) {
         if (method == "HEAD") {
             return http_resp("200 OK", "text/plain", "")
         }
@@ -360,6 +1191,12 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         let free_mib = st.mem_free_bytes / (1024 * 1024)
         let comp_mib = st.mem_compressor_bytes / (1024 * 1024)
         let json = "{\"total_mib\":$total_mib,\"free_mib\":$free_mib,\"compressor_mib\":$comp_mib,\"pressure\":\"${std.text.show(p)}\",\"reclaimed_mib\":${st.reclaim_state.total_reclaimed_mib},\"oom_kills_avoided\":${st.reclaim_state.oom_kills_avoided}}"
+        return http_resp("200 OK", "application/json", json)
+    }
+
+    if (path == "/_bloodainer/idle" && method == "GET") {
+        let s = st.idle_state
+        let json = "{\"lifecycle\":\"${std.text.show(s.lifecycle)}\",\"grace_secs\":${s.grace_secs},\"container_leases\":${s.container_leases},\"build_leases\":${s.build_leases},\"pending_io_leases\":${s.pending_io_leases},\"wake_gen\":${s.wake_gen},\"launches\":${s.launches},\"releases\":${s.releases},\"concurrent_wakes_coalesced\":${s.concurrent_wakes_coalesced},\"last_clock_drift_ns\":${s.last_clock_drift_ns},\"clock_steps\":${s.clock_steps},\"missing_telemetry_gates\":${s.missing_telemetry_gates}}"
         return http_resp("200 OK", "application/json", json)
     }
 
@@ -384,18 +1221,26 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         return http_resp("200 OK", "application/json", json)
     }
 
-    // --- Core Docker / Podman info endpoints ---
-    if (path == "/version" && method == "GET") {
-        let json = "{\"Platform\":{\"Name\":\"Bloodainer Engine (Blood 0.0.26 + HVF, rootless)\"},\"Version\":\"27.4.0-bloodainer\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"GitCommit\":\"bloodainer-0.2.0\",\"GoVersion\":\"blood0.0.26\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"KernelVersion\":\"6.18.0-bloodainer\"}"
+    // Native Libpod and Docker-compatible discovery have different response schemas.
+    if (method == "GET" && path == "/libpod/version") {
+        return http_resp("200 OK", "application/json", "{\"Version\":\"0.9.5\",\"APIVersion\":\"6.2.1\",\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}")
+    }
+    if (method == "GET" && path == "/version") {
+        let json = "{\"Platform\":{\"Name\":\"Bloodainer\"},\"Version\":\"0.9.5\",\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Components\":[{\"Name\":\"Engine\",\"Version\":\"0.9.5\",\"Details\":{\"ApiVersion\":\"1.45\",\"MinAPIVersion\":\"1.24\",\"Experimental\":\"false\",\"Os\":\"linux\",\"Arch\":\"arm64\"}}],\"Os\":\"linux\",\"Arch\":\"arm64\",\"OsArch\":\"linux/arm64\"}"
         return http_resp("200 OK", "application/json", json)
     }
 
-    if (path == "/info" && method == "GET") {
+    if (method == "GET" && (path == "/info" || path == "/libpod/info")) {
         let total = st.containers.len()
         let (run, paused) = status_counts(st)
         let stopped = total - run - paused
-        let imgs = st.images.len()
-        let json = "{\"ID\":\"bloodainer-local\",\"Containers\":$total,\"ContainersRunning\":$run,\"ContainersPaused\":$paused,\"ContainersStopped\":$stopped,\"Images\":$imgs,\"Driver\":\"overlay2\",\"CgroupDriver\":\"cgroupfs\",\"CgroupVersion\":\"2\",\"SecurityOptions\":[\"name=rootless\",\"name=seccomp,profile=default\"],\"MemTotal\":${st.mem_total_bytes},\"NCPU\":${st.ncpu},\"OperatingSystem\":\"Bloodainer Linux\",\"OSType\":\"linux\",\"Architecture\":\"aarch64\",\"Name\":\"bloodainer\",\"ServerVersion\":\"27.4.0-bloodainer\"}"
+        let imgs = api_image_count(st)
+        let root = json_escape(st.image_root)
+        if (path == "/libpod/info") {
+            let json = "{\"host\":{\"arch\":\"arm64\",\"os\":\"linux\",\"cpus\":${st.ncpu},\"memTotal\":${st.mem_total_bytes},\"memFree\":${st.mem_free_bytes},\"security\":{\"rootless\":true}},\"store\":{\"graphDriverName\":\"oci-layout\",\"graphRoot\":\"$root\",\"imageStore\":{\"number\":$imgs},\"containerStore\":{\"number\":$total,\"running\":$run,\"paused\":$paused,\"stopped\":$stopped}},\"version\":{\"APIVersion\":\"6.2.1\",\"Version\":\"0.9.5\",\"Os\":\"linux\",\"OsArch\":\"linux/arm64\"}}"
+            return http_resp("200 OK", "application/json", json)
+        }
+        let json = "{\"ID\":\"bloodainer-local\",\"Containers\":$total,\"ContainersRunning\":$run,\"ContainersPaused\":$paused,\"ContainersStopped\":$stopped,\"Images\":$imgs,\"Driver\":\"oci-layout\",\"DockerRootDir\":\"$root\",\"SecurityOptions\":[\"name=rootless\"],\"MemTotal\":${st.mem_total_bytes},\"NCPU\":${st.ncpu},\"OperatingSystem\":\"Bloodainer Linux guests\",\"OSType\":\"linux\",\"Architecture\":\"aarch64\",\"Name\":\"bloodainer\",\"ServerVersion\":\"0.9.5\"}"
         return http_resp("200 OK", "application/json", json)
     }
 
@@ -410,7 +1255,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     // --- Containers ---
     if (path == "/containers/json" && method == "GET") {
         let include_all = is_query_true(raw_path, "all")
-        return http_resp("200 OK", "application/json", containers_json(st, include_all))
+        return http_resp("200 OK", "application/json", containers_json(st, include_all, raw_path))
     }
 
     if (path == "/containers/prune" && method == "POST") {
@@ -427,6 +1272,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                     created: rec.created,
                     mem_limit_bytes: rec.mem_limit_bytes,
                     readonly_rootfs: rec.readonly_rootfs,
+                    labels: rec.labels.clone(),
                 })
             } else {
                 if (!first) {
@@ -458,10 +1304,32 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         if (!is_safe_image_ref(img)) {
             return json_err("400 Bad Request", "invalid image reference")
         }
+        // Enforce loopback-only port publish policy before any state mutation.
+        let cfg_check = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+        let hc_opt = cfg_check.get_field("HostConfig") catch { _ => .None }
+        if (hc_opt is .Some(hc_val)) {
+            let pb_opt = hc_val.opt_field("PortBindings") catch { _ => .None }
+            if (pb_opt is .Some(pb_val)) {
+                let raw = std.text.from_utf8_slice(pb_val.raw() catch { _ => return json_err("400 Bad Request", "invalid PortBindings") }) catch { _ => return json_err("400 Bad Request", "invalid PortBindings UTF-8") }
+                match (parse_docker_port_bindings(raw)) {
+                    .Ok(_) => (),
+                    .Err(msg) => return json_err("501 Not Implemented", msg),
+                }
+            }
+        }
+        let pm_opt = cfg_check.opt_field("portmappings") catch { _ => .None }
+        if (pm_opt is .Some(pm_val)) {
+            let raw = std.text.from_utf8_slice(pm_val.raw() catch { _ => return json_err("400 Bad Request", "invalid portmappings") }) catch { _ => return json_err("400 Bad Request", "invalid portmappings UTF-8") }
+            match (parse_libpod_port_mappings(raw)) {
+                .Ok(_) => (),
+                .Err(msg) => return json_err("501 Not Implemented", msg),
+            }
+        }
         st.next_seq += 1
         let id = "ba0000000000000000000000000000000000000000000000000000000000$seq"
         let ro = extract_json_bool(body, "ReadonlyRootfs", false)
         let mem_lim = extract_json_u64(body, "Memory", 0)
+        let labels = extract_json_labels(body)
         st.containers.push(ContainerRec {
             id: id.clone(),
             name: name.clone(),
@@ -470,6 +1338,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             created: 1767050000 + seq,
             mem_limit_bytes: mem_lim,
             readonly_rootfs: ro,
+            labels: labels,
         })
         push_event(mut st, "container", "create", id.clone(), name)
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warnings\":[]}")
@@ -487,6 +1356,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
 
         if (action == "/start" && method == "POST") {
+            if (st.containers[i].state == "running") {
+                return http_resp("304 Not Modified", "text/plain", "")
+            }
             st.containers[i].state = "running"
             let cid = st.containers[i].id.clone()
             let cname = st.containers[i].name.clone()
@@ -494,6 +1366,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             return http_resp("204 No Content", "text/plain", "")
         }
         if ((action == "/stop" || action == "/kill") && method == "POST") {
+            if (st.containers[i].state != "running" && st.containers[i].state != "paused") {
+                return http_resp("304 Not Modified", "text/plain", "")
+            }
             st.containers[i].state = "exited"
             let cid = st.containers[i].id.clone()
             let cname = st.containers[i].name.clone()
@@ -535,7 +1410,14 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             let is_run = if (rec.state == "running") { "true" } else { "false" }
             let is_paused = if (rec.state == "paused") { "true" } else { "false" }
             let ro = if (rec.readonly_rootfs) { "true" } else { "false" }
-            let json = "{\"Id\":\"${json_escape(rec.id)}\",\"Name\":\"/${json_escape(rec.name)}\",\"State\":{\"Status\":\"${json_escape(rec.state)}\",\"Running\":$is_run,\"Paused\":$is_paused,\"ExitCode\":0},\"HostConfig\":{\"ReadonlyRootfs\":$ro,\"Privileged\":false,\"Memory\":${rec.mem_limit_bytes}},\"Config\":{\"Image\":\"${json_escape(rec.image)}\"},\"NetworkSettings\":{\"Networks\":{}},\"Mounts\":[]}"
+            let mounts_json = format_volume_mounts_json(st.volume_mounts, rec.id)
+            for r in st.runs.view_of() {
+                if (r.id == rec.id && r.binds.len() > 0) {
+                    mounts_json = format_mounts_json(r.binds.view_of())
+                    break
+                }
+            }
+            let json = "{\"Id\":\"${json_escape(rec.id)}\",\"Name\":\"/${json_escape(rec.name)}\",\"State\":{\"Status\":\"${json_escape(rec.state)}\",\"Running\":$is_run,\"Paused\":$is_paused,\"ExitCode\":0},\"HostConfig\":{\"ReadonlyRootfs\":$ro,\"Privileged\":false,\"Memory\":${rec.mem_limit_bytes}},\"Config\":{\"Image\":\"${json_escape(rec.image)}\"},\"NetworkSettings\":{\"Networks\":{}},\"Mounts\":$mounts_json}"
             return http_resp("200 OK", "application/json", json)
         }
         if (action == "/stats" && method == "GET") {
@@ -561,6 +1443,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             } catch {
                 std.NotFound { .. } => ()
             }
+            release_container_volumes(mut st, cid.clone())
             push_event(mut st, "container", "destroy", cid, cname)
             return http_resp("204 No Content", "text/plain", "")
         }
@@ -568,25 +1451,12 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     }
 
     // --- Images ---
-    if (path == "/images/json" && method == "GET") {
-        return http_resp("200 OK", "application/json", images_json(st))
+    if ((path == "/images/json" || path == "/libpod/images/json") && method == "GET") {
+        return http_resp("200 OK", "application/json", images_json(st, path.starts_with("/libpod/")))
     }
 
     if (path == "/images/create" && method == "POST") {
-        if (st.images.len() >= MAX_IMAGES) {
-            return json_err("507 Insufficient Storage", "image limit reached")
-        }
-        let from_img = extract_query_param(raw_path, "fromImage", "")
-        let tag = extract_query_param(raw_path, "tag", "latest")
-        if (!is_safe_image_ref(from_img) || !is_safe_image_ref(tag)) {
-            return json_err("400 Bad Request", "invalid image reference")
-        }
-        let repo_tag = "$from_img:$tag"
-        let seq = st.next_seq
-        st.next_seq += 1
-        let id = "sha256:ba0000000000000000000000000000000000000000000000000000000$seq"
-        st.images.push(ImageRec { id: id, repo_tag: repo_tag.clone(), size_bytes: 0 })
-        return http_resp("200 OK", "application/json", "{\"status\":\"Registered control-plane image ref (OCI pull pending guest kernel)\",\"id\":\"${json_escape(repo_tag)}\"}\n")
+        return json_err("501 Not Implemented", "registry image pulls are unsupported")
     }
 
     if (path == "/images/prune" && method == "POST") {
@@ -595,7 +1465,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     // --- Networks ---
     if (path == "/networks" && method == "GET") {
-        return http_resp("200 OK", "application/json", networks_json(st))
+        return http_resp("200 OK", "application/json", networks_json(st, raw_path))
     }
 
     if (path == "/networks/create" && method == "POST") {
@@ -612,7 +1482,8 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         st.next_seq += 1
         let id = "ba-net-$seq"
-        st.networks.push(NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false })
+        let labels = extract_json_labels(body)
+        st.networks.push(NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false, labels: labels, relay_pid: -1, relay_sock: "" })
         push_event(mut st, "network", "create", id.clone(), name)
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warning\":\"\"}")
     }
@@ -628,6 +1499,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                     name: n.name.clone(),
                     driver: n.driver.clone(),
                     builtin: n.builtin,
+                    labels: n.labels.clone(),
+                    relay_pid: n.relay_pid,
+                    relay_sock: n.relay_sock.clone(),
                 })
             } else {
                 if (!first) {
@@ -652,9 +1526,18 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         if (action == "" && method == "GET") {
             let n = st.networks[i]
-            return http_resp("200 OK", "application/json", "{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"Containers\":{}}")
+            return http_resp("200 OK", "application/json", "{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(n.labels)},\"Containers\":{}}")
         }
         if ((action == "/connect" || action == "/disconnect") && method == "POST") {
+            if (action == "/connect") {
+                let cid_or_name = extract_json_str(body, "Container", "")
+                if (cid_or_name.len() > 0) {
+                    if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
+                        let c = st.containers[cidx]
+                        let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
+                    }
+                }
+            }
             return http_resp("200 OK", "application/json", "")
         }
         if (action == "" && method == "DELETE") {
@@ -670,42 +1553,109 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
     }
 
-    // --- Volumes ---
-    if (path == "/volumes" && method == "GET") {
-        return http_resp("200 OK", "application/json", volumes_json(st))
+    // --- Volumes (Docker + Libpod) ---
+    if ((path == "/volumes" || path == "/libpod/volumes/json") && method == "GET") {
+        if (path == "/libpod/volumes/json") {
+            let out = "["
+            let first = true
+            for v in st.volumes {
+                if (labels_match_filters(v.labels, raw_path)) {
+                    if (!first) { out.push(",") }
+                    first = false
+                    let ename = json_escape(v.name)
+                    let edrv = json_escape(v.driver)
+                    out.push("{\"Name\":\"$ename\",\"Driver\":\"$edrv\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(v.labels)}}")
+                }
+            }
+            out.push("]")
+            return http_resp("200 OK", "application/json", out)
+        }
+        return http_resp("200 OK", "application/json", volumes_json(st, raw_path))
     }
 
-    if (path == "/volumes/create" && method == "POST") {
+    if ((path == "/volumes/create" || path == "/libpod/volumes/create") && method == "POST") {
         if (st.volumes.len() >= MAX_VOLUMES) {
             return json_err("507 Insufficient Storage", "volume limit reached")
         }
         let seq = st.next_seq
-        let name = extract_json_str(body, "Name", "ba-vol-$seq")
+        let name = extract_json_str(body, "Name", extract_json_str(body, "name", "ba-vol-$seq"))
         if (!is_safe_name(name)) {
             return json_err("400 Bad Request", "invalid volume name")
         }
         if (find_volume_idx(st, name).is_none()) {
             st.next_seq += 1
-            st.volumes.push(VolumeRec { name: name.clone(), driver: "local" })
+            let labels = extract_json_labels(body)
+            st.volumes.push(VolumeRec { name: name.clone(), driver: "local", labels: labels })
             push_event(mut st, "volume", "create", name.clone(), name.clone())
         }
         let ename = json_escape(name)
-        return http_resp("201 Created", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
+        let elabels = labels_or_empty(extract_json_labels(body))
+        return http_resp("201 Created", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"local\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\",\"Labels\":$elabels}")
     }
 
-    if (path == "/volumes/prune" && method == "POST") {
+    if ((path == "/volumes/prune" || path == "/libpod/volumes/prune") && method == "POST") {
         let deleted = "["
+        let kept = Vec.new<VolumeRec>()
         let first = true
         for v in st.volumes {
-            if (!first) {
-                deleted.push(",")
+            if (volume_in_use(st, v.name)) {
+                kept.push(VolumeRec { name: v.name.clone(), driver: v.driver.clone(), labels: v.labels.clone() })
+            } else {
+                if (!first) {
+                    deleted.push(",")
+                }
+                first = false
+                let ename = json_escape(v.name)
+                if (path == "/libpod/volumes/prune") {
+                    deleted.push("{\"Id\":\"$ename\",\"Size\":0}")
+                } else {
+                    deleted.push("\"$ename\"")
+                }
+                push_event(mut st, "volume", "destroy", v.name.clone(), v.name.clone())
             }
-            first = false
-            deleted.push("\"${json_escape(v.name)}\"")
         }
         deleted.push("]")
-        st.volumes.clear()
+        st.volumes = kept
+        if (path == "/libpod/volumes/prune") {
+            return http_resp("200 OK", "application/json", deleted)
+        }
         return http_resp("200 OK", "application/json", "{\"VolumesDeleted\":$deleted,\"SpaceReclaimed\":0}")
+    }
+
+    if (path.starts_with("/libpod/volumes/")) {
+        let rest = path[16..path.len()].clone()
+        if (rest.ends_with("/exists") && method == "GET") {
+            let target = rest[0..rest.len() - 7].clone()
+            if (find_volume_idx(st, target).is_some()) {
+                return http_resp("204 No Content", "text/plain", "")
+            }
+            return json_err("404 Not Found", "no such volume: $target")
+        }
+        if (rest.ends_with("/json") && method == "GET") {
+            let target = rest[0..rest.len() - 5].clone()
+            let .Some(i) = find_volume_idx(st, target) else {
+                return json_err("404 Not Found", "no such volume: $target")
+            }
+            let ename = json_escape(st.volumes[i].name)
+            let edrv = json_escape(st.volumes[i].driver)
+            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"$edrv\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
+        }
+        if (method == "DELETE") {
+            let .Some(i) = find_volume_idx(st, rest) else {
+                return json_err("404 Not Found", "no such volume: $rest")
+            }
+            if (volume_in_use(st, st.volumes[i].name)) {
+                return json_err("409 Conflict", "volume is in use: $rest")
+            }
+            let vname = st.volumes[i].name.clone()
+            try {
+                let _ = st.volumes.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            push_event(mut st, "volume", "destroy", vname.clone(), vname)
+            return http_resp("204 No Content", "text/plain", "")
+        }
     }
 
     if (path.starts_with("/volumes/")) {
@@ -715,14 +1665,19 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         if (method == "GET") {
             let ename = json_escape(st.volumes[i].name)
-            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"${json_escape(st.volumes[i].driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\"}")
+            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"${json_escape(st.volumes[i].driver)}\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(st.volumes[i].labels)}}")
         }
         if (method == "DELETE") {
+            if (volume_in_use(st, st.volumes[i].name)) {
+                return json_err("409 Conflict", "volume is in use: $target")
+            }
+            let vname = st.volumes[i].name.clone()
             try {
                 let _ = st.volumes.remove(i)?
             } catch {
                 std.NotFound { .. } => ()
             }
+            push_event(mut st, "volume", "destroy", vname.clone(), vname)
             return http_resp("204 No Content", "text/plain", "")
         }
     }
@@ -745,25 +1700,71 @@ pub fn serve_docker_api(
     mem_total_bytes: u64,
     ncpu: u32,
     owner_uid: u32,
-) -> u8 needs { BaNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
-    // Clean up any stale socket left after a crash before atomic 0600 bind.
+    kernel: str,
+    base: str,
+) -> u8 needs { BuildApiNative, BuildKitRelayNative, ImageNative, ImageRegistryNative, BaNative, PortChildNative, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let socket_lock = -1
+    let state_lock = -1
     provide { std.mem.Arena } {
-        let c_sock = std.ffi.CStr.from_str(sock_path) catch {
-            std.Malformed { .. } => {
-                std.sys.Stdio.eprintln("invalid socket path")
+        let c_sock = std.ffi.CStr.from_str(sock_path) catch { _ => return 1 }
+        socket_lock = BuildApiNative.lock(c_sock)
+        if (socket_lock < 0) {
+            std.sys.Stdio.eprintln("docker-api socket lock unavailable")
+            return 1
+        }
+        if (state_path.len() > 0) {
+            let c_state = std.ffi.CStr.from_str(state_path) catch {
+                _ => {
+                    let _ = ImageNative.close(socket_lock)
+                    return 1
+                }
+            }
+            state_lock = BuildApiNative.lock(c_state)
+            if (state_lock < 0) {
+                let _ = ImageNative.close(socket_lock)
+                std.sys.Stdio.eprintln("docker-api state lock unavailable")
                 return 1
             }
         }
-        let _ = BaNative.unlink_path(c_sock)
+        if (BuildApiNative.remove_stale_socket(c_sock) != 0) {
+            let _ = ImageNative.close(socket_lock)
+            if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
+            std.sys.Stdio.eprintln("docker-api could not remove stale socket")
+            return 1
+        }
     }
     let listener = std.sys.Unix.listen_with_mode(sock_path, 128, 0o600) catch {
         std.sys.IoError { path, .. } => {
-            std.sys.Stdio.eprintln("docker-api listen_with_mode(0600) failed: $path")
+            std.sys.Stdio.eprintln(redact_log_line("docker-api listen_with_mode(0600) failed: $path"))
+            let _ = ImageNative.close(socket_lock)
+            if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
             return 1
         }
     }
     let st = EngineState.new(mem_total_bytes, ncpu, owner_uid)
+    st.runtime_state_path = state_path.clone()
+    let adapter_buf = Vec.filled<u8>(4096, 0)
+    let adapter_len = PortChildNative.getenv_adapter(mut adapter_buf.items.slice_mut(0, 4096))
+    if (adapter_len > 0) {
+        st.runtime_adapter = std.text.from_utf8_slice(adapter_buf.items.slice(0, adapter_len.to_u64())) catch { _ => "" }
+    }
+    if (kernel.len() > 0) {
+        st.runtime_kernel = kernel.clone()
+        st.runtime_base_path = base.clone()
+        st.runtime_base = std.sys.Fs.read_regular_bounded_nofollow(base, 8388608) catch {
+            _ => {
+                std.sys.Stdio.eprintln("cannot read trusted base initramfs")
+                std.sys.Net.close_quiet(move listener)
+                return 125
+            }
+        }
+        if (st.runtime_base.is_empty()) {
+            std.sys.Net.close_quiet(move listener)
+            return 125
+        }
+    }
     if (state_path.len() > 0) {
+        st.image_root = "$state_path.images"
         let saved = std.sys.Fs.read_regular_bounded_nofollow(state_path, 4194304) catch {
             std.sys.IoError { .. } => std.bytes.Bytes.new()
         }
@@ -775,114 +1776,1650 @@ pub fn serve_docker_api(
         }
     }
     std.sys.Stdio.eprintln("DOCKER_API READY $sock_path (mode=0600, uid=$owner_uid)")
-    let buf = std.bytes.Bytes.with_capacity(65536)
+    let header = Vec.filled<u8>(16384, 0)
+    let listen_fd = listener.borrow().raw_fd()
     loop {
+        if (has_active_children(st)) {
+            poll_active_runs(mut st)
+            if (PortChildNative.poll_accept(listen_fd, 50) == 0) {
+                continue
+            }
+        }
         let conn = std.sys.Unix.accept(listener) catch {
             std.sys.IoError { .. } => break
         }
-        // Rootless security gate: reject any peer whose effective UID != daemon owner UID.
         let peer_ok = try {
             let peer = std.sys.Unix.peer(conn)?
             peer.uid() == owner_uid
         } catch {
             std.sys.IoError { .. } => false
         }
-        if (!peer_ok) {
-            let deny = json_err("403 Forbidden", "peer UID does not match rootless daemon owner")
-            std.sys.Net.send(conn, std.bytes.of_str(deny).view_of()) catch { std.sys.IoError { .. } => () }
-            std.sys.Net.close_quiet(move conn)
-            continue
+        let response = if (peer_ok) {
+            let fd = conn.borrow().raw_fd()
+            let _ = BaNative.set_sock_timeouts(fd, 15)
+            provide { std.mem.Arena } {
+                serve_api_request(mut st, conn, fd, state_path, mut header)
+            }
+        } else {
+            json_err("403 Forbidden", "peer UID does not match rootless daemon owner")
         }
-        buf.clear()
-        let hdr_end_found = false
-        let hdr_end_pos: u64 = 0
-        let total_needed: u64 = 0
-        let too_large = false
-        let bad_cl = false
-        let req_text = ""
-        loop {
-            if (buf.len() > MAX_HTTP_BODY + 16384) {
-                too_large = true
-                break
-            }
-            let n = std.sys.Net.recv_upto(conn, mut buf, 16384) catch {
-                std.sys.IoError { .. } => 0
-            }
-            if (n == 0) {
-                break
-            }
-            // Only decode UTF-8 and scan for header end until headers complete (avoids O(N^2) scans!).
-            if (!hdr_end_found) {
-                let cur = buf.to_str() catch { std.Malformed { .. } => "" }
-                let hpos = cur.find("\r\n\r\n") catch { NotFound => continue }
-                hdr_end_found = true
-                hdr_end_pos = hpos
-                let hdrs = cur[0..hpos].clone()
-                let .Some(clen) = parse_content_length_strict(hdrs) else {
-                    bad_cl = true
-                    break
-                }
-                if (clen > MAX_HTTP_BODY) {
-                    too_large = true
-                    break
-                }
-                total_needed = hpos + 4 + clen
-            }
-            if (hdr_end_found && buf.len() >= total_needed) {
-                req_text = buf.to_str() catch { std.Malformed { .. } => "" }
-                break
-            }
-            continue
-        }
-        if (bad_cl) {
-            let e = json_err("400 Bad Request", "invalid or conflicting Content-Length header")
-            std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
-            std.sys.Net.close_quiet(move conn)
-            continue
-        }
-        if (too_large) {
-            let e = json_err("413 Payload Too Large", "request body exceeds 256 KiB limit")
-            std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
-            std.sys.Net.close_quiet(move conn)
-            continue
-        }
-        if (req_text.len() > 0 && hdr_end_found) {
-            let line_end = req_text.find("\r\n") catch { NotFound => req_text.len() }
-            let first_line = req_text[0..line_end].clone()
-            let sp1 = first_line.find(" ") catch { NotFound => 0 }
-            let sp2 = first_line.find_from(" ", sp1 + 1) catch { NotFound => first_line.len() }
-            if (sp1 > 0 && sp2 > sp1 + 1) {
-                let method = first_line[0..sp1].clone()
-                let raw_path = first_line[(sp1 + 1)..sp2].clone()
-                let body = if (hdr_end_pos + 4 <= req_text.len()) { req_text[(hdr_end_pos + 4)..req_text.len()].clone() } else { "" }
-                // Refresh Mach VM stats only on telemetry/info endpoints (avoids 2 Mach traps per API call).
-                if (raw_path.starts_with("/_bloodainer/") || raw_path.contains("/info")) {
-                    st.mem_free_bytes = BaNative.host_free_bytes()
-                    st.mem_compressor_bytes = BaNative.host_compressor_bytes()
-                }
-                st.pressure_level = BaNative.pressure_poll()
-                let resp = handle_docker_http(mut st, method, raw_path, body)
-                std.sys.Net.send(conn, std.bytes.of_str(resp).view_of()) catch {
-                    std.sys.IoError { .. } => ()
-                }
-                // Persist TSV state ONLY on successful mutations (201/204 or prune 200).
-                let is_mutation = (method == "POST" || method == "DELETE") &&
-                    (resp.contains(" 201 Created\r\n") || resp.contains(" 204 No Content\r\n") ||
-                     (raw_path.contains("/prune") && resp.contains(" 200 OK\r\n")))
-                if (state_path.len() > 0 && is_mutation) {
-                    let tsv = serialize_state(st)
-                    std.sys.Fs.write_atomic(state_path, std.bytes.of_str(tsv).view_of()) catch {
-                        std.sys.IoError { .. } => ()
-                    }
-                }
-            } else {
-                let e = json_err("400 Bad Request", "malformed HTTP request line")
-                std.sys.Net.send(conn, std.bytes.of_str(e).view_of()) catch { std.sys.IoError { .. } => () }
+        if (response.len() > 0) {
+            std.sys.Net.send(conn, std.bytes.of_str(response).view_of()) catch {
+                std.sys.IoError { .. } => ()
             }
         }
         std.sys.Net.close_quiet(move conn)
-        continue
     }
+    BuildKitRelayNative.stop_all()
     std.sys.Net.close_quiet(move listener)
+    let _ = ImageNative.close(socket_lock)
+    if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
     0
+}
+
+priv fn api_header(headers: str, key: str) -> str {
+    for line in headers.split("\r\n") {
+        let colon = line.find(":") catch { NotFound => continue }
+        if (eq_ascii_icase(line[0..colon], key)) {
+            return line[(colon + 1)..line.len()].trim()
+        }
+    }
+    ""
+}
+
+priv fn api_hex(b: u8) -> i32 {
+    if (b >= 48 && b <= 57) { b.to_i32() - 48 }
+    else if (b >= 65 && b <= 70) { b.to_i32() - 55 }
+    else if (b >= 97 && b <= 102) { b.to_i32() - 87 }
+    else { -1 }
+}
+
+priv fn api_url_value(raw: str) -> str {
+    let data = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while (i < raw.len()) {
+        let b = raw.byte(i)
+        if (b == 37) {
+            if (i + 2 >= raw.len()) { return "" }
+            let high = api_hex(raw.byte(i + 1))
+            let low = api_hex(raw.byte(i + 2))
+            if (high < 0 || low < 0 || (high == 0 && low == 0)) { return "" }
+            data.push_byte((high * 16 + low).to_u8())
+            i += 3
+        } else {
+            data.push_byte(if (b == 43) { 32 } else { b })
+            i += 1
+        }
+    }
+    data.to_str() catch { _ => "" }
+}
+
+priv fn api_read_oci(path: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    std.sys.Fs.read_regular_bounded_nofollow(path, limit) catch { _ => std.bytes.Bytes.new() }
+}
+
+priv fn api_blob(image: StoredImage, digest: str, limit: u64) -> std.bytes.Bytes needs { std.sys.Fs, ImageNative, std.mem.Arena } {
+    if (!stored_digest_valid(digest)) { return std.bytes.Bytes.new() }
+    let data = api_read_oci("${image.layout}/blobs/sha256/${digest[7..71]}", limit)
+    match (image_digest(data.view_of())) {
+        .Ok(actual) => if (actual == digest) { data } else { std.bytes.Bytes.new() }
+        .Err(_) => std.bytes.Bytes.new()
+    }
+}
+
+priv fn api_image_size(manifest: std.json.Cursor) -> u64 {
+    let config_size = try { manifest.field("config")?.u64_or("size", 0)? } catch { _ => 0 }
+    let layers = manifest.field("layers") catch { _ => return config_size }
+    let size = config_size
+    loop {
+        let .Some(layer) = layers.next_elem() catch { _ => return size } else { break }
+        size += layer.u64_or("size", 0) catch { _ => 0 }
+    }
+    size
+}
+
+priv fn api_image_tags(st: EngineState, digest: str) -> str {
+    let tags = "["
+    for rec in st.images {
+        if (rec.id == digest) {
+            if (tags.len() > 1) { tags.push(",") }
+            tags.push("\"${json_escape(rec.repo_tag)}\"")
+        }
+    }
+    tags.push("]")
+    tags
+}
+
+priv fn api_repo_digests(st: EngineState, digest: str) -> str {
+    let result = "["
+    let seen = Vec.new<str>()
+    for rec in st.images {
+        if (rec.id != digest || rec.registry_digest == "") { continue }
+        let repository = stored_repository(rec.repo_tag)
+        let key = "$repository@${rec.registry_digest}"
+        if (seen.contains(key)) { continue }
+        if (seen.len() > 0) { result.push(",") }
+        seen.push(key.clone())
+        result.push("\"${json_escape(key)}\"")
+    }
+    result.push("]")
+    result
+}
+
+priv fn api_inspect(st: EngineState, target: str, libpod: bool) -> str
+    needs { std.sys.Fs, ImageNative, std.mem.Arena } {
+    let name = api_url_value(target)
+    let .Some(image) = resolve_stored_image(st, name) else {
+        return json_err("404 Not Found", "no such local image: $name")
+    }
+    let data = api_blob(image, image.digest, 8192)
+    let manifest = std.json.Cursor.new(data.view_of())
+    let cfg_digest = try { manifest.field("config")?.str_or("digest", "")? } catch { _ => "" }
+    let config = api_blob(image, cfg_digest, 262144)
+    let cfg = std.json.Cursor.new(config.view_of())
+    let process = try {
+        std.text.from_utf8_slice(cfg.field("config")?.raw()?)?
+    } catch { _ => return json_err("500 Internal Server Error", "invalid stored OCI config") }
+    let layers = try {
+        std.text.from_utf8_slice(cfg.field("rootfs")?.field("diff_ids")?.raw()?)?
+    } catch { _ => return json_err("500 Internal Server Error", "invalid stored OCI DiffIDs") }
+    let tags = api_image_tags(st, image.digest)
+    let repo_digests = api_repo_digests(st, image.digest)
+    let id = if (libpod) { cfg_digest[7..71].clone() } else { cfg_digest.clone() }
+    let size = api_image_size(manifest)
+    let json = "{\"Id\":\"$id\",\"Digest\":\"${image.digest}\",\"RepoTags\":$tags,\"RepoDigests\":$repo_digests,\"Os\":\"linux\",\"Architecture\":\"arm64\",\"Size\":$size,\"Config\":$process,\"RootFS\":{\"Type\":\"layers\",\"Layers\":$layers}}"
+    http_resp("200 OK", "application/json", json)
+}
+
+priv fn api_image_load(mut st: EngineState, state_path: str, data: [u8]) -> str needs { ImageNative, std.mem.Arena, std.sys.Fs } {
+    if (data.len() < 1024) {
+        return json_err("400 Bad Request", "truncated image archive")
+    }
+    let root_c = std.ffi.CStr.from_str(st.image_root) catch {
+        _ => return json_err("500 Internal Server Error", "invalid image store root")
+    }
+    let digest_buf = Vec.filled<u8>(80, 0)
+    let tag_buf = Vec.filled<u8>(256, 0)
+    let total_size: u64 = 0
+    let rc = ImageNative.load_tar(
+        data,
+        root_c,
+        mut digest_buf.items.slice_mut(0, 80),
+        mut tag_buf.items.slice_mut(0, 256),
+        mut total_size,
+    )
+    if (rc != 0) {
+        return json_err("400 Bad Request", "image archive rejected (code $rc)")
+    }
+    let dlen: u64 = 0
+    while (dlen < 80 && digest_buf[dlen] != 0) {
+        dlen = dlen + 1
+    }
+    let digest = std.text.from_utf8_slice(digest_buf.items.slice_mut(0, dlen)) catch {
+        _ => return json_err("500 Internal Server Error", "invalid loaded digest")
+    }
+    let tlen: u64 = 0
+    while (tlen < 256 && tag_buf[tlen] != 0) {
+        tlen = tlen + 1
+    }
+    let tag = std.text.from_utf8_slice(tag_buf.items.slice_mut(0, tlen)) catch {
+        _ => return json_err("500 Internal Server Error", "invalid loaded tag")
+    }
+    if (!stored_digest_valid(digest)) {
+        return json_err("500 Internal Server Error", "invalid published OCI digest")
+    }
+    let hex = digest[7..71]
+    let destination = "${st.image_root}/$hex"
+    let tags = read_oci_index_tags(destination)
+    if (tags.len() == 0) {
+        match (api_tag_layout(mut st, state_path, destination, digest, tag, "")) {
+            .Ok(_) => ()
+            .Err(message) => return json_err("500 Internal Server Error", message)
+        }
+    } else {
+        for rtag in tags {
+            match (api_tag_layout(mut st, state_path, destination, digest, rtag, "")) {
+                .Ok(_) => ()
+                .Err(message) => return json_err("500 Internal Server Error", message)
+            }
+        }
+    }
+    let esc_tag = json_escape(tag)
+    http_resp("200 OK", "application/json", "{\"stream\":\"Loaded image: $esc_tag\\n\"}\n")
+}
+
+priv fn read_oci_index_tags(layout: str) -> Vec<str> needs { std.mem.Arena, std.sys.Fs } {
+    let out = Vec.new<str>()
+    let path = "$layout/index.json"
+    let raw_bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536) catch {
+        _ => return out
+    }
+    let raw = std.text.from_utf8_slice(raw_bytes.view_of()) catch {
+        _ => return out
+    }
+    let needle = "\"org.opencontainers.image.ref.name\":\""
+    let nlen = needle.len()
+    let pos: u64 = 0
+    while (pos < raw.len()) {
+        let rest = raw[pos..raw.len()]
+        let rel = rest.find(needle) catch { _ => break }
+        let vstart = pos + rel + nlen
+        let vrest = raw[vstart..raw.len()]
+        let vlen = vrest.find("\"") catch { _ => break }
+        let rtag = raw[vstart..(vstart + vlen)]
+        if (rtag.len() > 0 && !vec_contains_str(out, rtag)) {
+            out.push(rtag.clone())
+        }
+        pos = vstart + vlen + 1
+    }
+    out
+}
+
+priv fn vec_contains_str(items: Vec<str>, needle: str) -> bool {
+    for item in items {
+        if (item == needle) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn api_image_get(st: EngineState, target: str) -> std.Vec<u8> needs { ImageNative, std.mem.Arena } {
+    let name = api_url_value(target)
+    if (name.len() == 0 || name.starts_with("/") || name.contains("..") || name.contains("\\")) {
+        return std.bytes.of_str(json_err("400 Bad Request", "invalid image name"))
+    }
+    let .Some(img) = resolve_stored_image(st, name) else {
+        return std.bytes.of_str(json_err("404 Not Found", "no such local image: $name"))
+    }
+    let layout_c = std.ffi.CStr.from_str(img.layout) catch {
+        _ => return std.bytes.of_str(json_err("500 Internal Server Error", "invalid image layout path"))
+    }
+    let tar_buf = Vec.filled<u8>(16777216, 0)
+    let n = ImageNative.export_tar(layout_c, mut tar_buf.items.slice_mut(0, 16777216))
+    if (n <= 0) {
+        return std.bytes.of_str(json_err("500 Internal Server Error", "failed to export image archive (code $n)"))
+    }
+    let ulen = n.to_u64()
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nAPI-Version: 1.45\r\nDocker-Experimental: false\r\nOSType: linux\r\nServer: bloodainer/0.2.0 (Blood)\r\nX-Bloodainer-Rootless: true\r\nContent-Length: $ulen\r\nConnection: close\r\n\r\n"
+    let out = std.bytes.of_str(hdr)
+    for i in 0..ulen {
+        out.push(tar_buf[i])
+    }
+    out
+}
+
+priv fn api_tag_layout(mut st: EngineState, state_path: str, layout: str, digest: str, tag: str, registry_digest: str) -> Result<str, str>
+    needs { ImageNative, std.mem.Arena, std.sys.Fs } {
+    let image = StoredImage { layout: layout.clone(), reference: "image", digest: digest.clone() }
+    let data = api_blob(image, digest, 8192)
+    if (data.len() == 0) {
+        return .Err("could not verify published OCI manifest")
+    }
+    let manifest = std.json.Cursor.new(data.view_of())
+    let size = api_image_size(manifest)
+    let config_id = try { manifest.field("config")?.str_or("digest", "")? } catch { _ => "" }
+    if (!stored_digest_valid(config_id)) { return .Err("invalid published OCI config digest") }
+    let kept = Vec.new<ImageRec>()
+    for rec in st.images {
+        if (rec.repo_tag != tag) {
+            kept.push(ImageRec { id: rec.id.clone(), repo_tag: rec.repo_tag.clone(), config_id: rec.config_id.clone(), registry_digest: rec.registry_digest.clone(), size_bytes: rec.size_bytes })
+        }
+    }
+    if (kept.len() >= MAX_IMAGES) { return .Err("image tag limit reached") }
+    kept.push(ImageRec { id: digest.clone(), repo_tag: tag.clone(), config_id: config_id.clone(), registry_digest: registry_digest.clone(), size_bytes: size })
+    let saved = try {
+        std.sys.Fs.write_atomic(state_path, std.bytes.of_str(serialize_state_images(st, kept)).view_of())?
+        true
+    } catch { _ => false }
+    if (!saved) {
+        return .Err("could not persist image tag")
+    }
+    st.images = kept
+    .Ok(config_id)
+}
+
+priv fn api_publish_build(mut st: EngineState, state_path: str, stage: str, recipe: str, tag: str, libpod: bool) -> str
+    needs { BuildApiNative, ImageNative, std.mem.Arena, std.sys.Fs } {
+    let output = "$stage/layout"
+    let digest = ""
+    match (build_scratch_oci("$stage/context", recipe, output, "image")) {
+        .Ok(value) => { digest = value }
+        .Err(message) => return json_err("400 Bad Request", message)
+    }
+    if (!stored_digest_valid(digest)) {
+        return json_err("500 Internal Server Error", "invalid builder digest")
+    }
+    let hex = digest[7..71]
+    let destination = "${st.image_root}/$hex"
+    let src = std.ffi.CStr.from_str(output) catch { _ => return json_err("500 Internal Server Error", "invalid staging path") }
+    let dst = std.ffi.CStr.from_str(destination) catch { _ => return json_err("500 Internal Server Error", "invalid image store path") }
+    if (BuildApiNative.commit_layout(src, dst) < 0) {
+        return json_err("500 Internal Server Error", "could not publish OCI layout")
+    }
+    let config_id = ""
+    match (api_tag_layout(mut st, state_path, destination, digest, tag, "")) {
+        .Ok(id) => { config_id = id }
+        .Err(message) => return json_err("500 Internal Server Error", message)
+    }
+    let short_id = config_id[7..71]
+    if (libpod) {
+        return http_resp("200 OK", "application/json", "{\"stream\":\"$short_id\\n\"}\n")
+    }
+    http_resp("200 OK", "application/json", "{\"stream\":\"Successfully tagged $tag\\n\"}\n{\"aux\":{\"ID\":\"$config_id\"}}\n")
+}
+
+priv fn api_tag_valid(tag: str) -> bool {
+    if (!is_safe_image_ref(tag) || tag.contains("@") || tag.starts_with("/") || tag.contains("//")) { return false }
+    let separator = tag.rfind(":") catch { NotFound => return false }
+    if (separator == 0 || separator + 1 >= tag.len() || tag.len() - separator > 129) { return false }
+    let name = tag[0..separator]
+    let suffix = tag[(separator + 1)..tag.len()]
+    !name.ends_with("/") && !suffix.contains("/") && !suffix.starts_with(".") && !suffix.starts_with("-")
+}
+
+priv fn api_build(mut st: EngineState, fd: i32, state_path: str, raw_path: str, length: i64, libpod: bool) -> str
+    needs { BuildApiNative, ImageNative, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
+    if (state_path.len() == 0) {
+        return json_err("409 Conflict", "builds require an explicit persistent daemon state path")
+    }
+    if (extract_query_param(raw_path, "remote", "") != "") {
+        return json_err("501 Not Implemented", "remote build contexts are unsupported")
+    }
+    let version = extract_query_param(raw_path, "version", "")
+    if (!libpod && version != "" && version != "1") {
+        return json_err("501 Not Implemented", "BuildKit build transport is unsupported")
+    }
+    let query_start = raw_path.find("?") catch { NotFound => raw_path.len() - 1 }
+    let tags: u64 = 0
+    for param in raw_path[(query_start + 1)..raw_path.len()].clone().split("&") {
+        if (param.starts_with("t=")) { tags += 1 }
+    }
+    if (tags != 1) { return json_err("400 Bad Request", "one valid build tag is required") }
+    let tag_raw = extract_query_param(raw_path, "t", "")
+    let tag = stored_tag(api_url_value(tag_raw))
+    if (tag_raw == "" || !api_tag_valid(tag)) {
+        return json_err("400 Bad Request", "one valid build tag is required")
+    }
+    let recipe_raw = api_url_value(extract_query_param(raw_path, "dockerfile", if (libpod) { "[\"Dockerfile\"]" } else { "Dockerfile" }))
+    let recipe = if (libpod) {
+        let names = std.json.decode<Vec<str>>(recipe_raw) catch { _ => Vec.new<str>() }
+        if (names.len() == 1) { names[0].clone() } else { "" }
+    } else { recipe_raw }
+    if (recipe.len() == 0) { return json_err("400 Bad Request", "invalid Dockerfile query") }
+    let root = std.ffi.CStr.from_str(st.image_root) catch { _ => return json_err("500 Internal Server Error", "invalid image store") }
+    let path = Vec.filled<u8>(4096, 0)
+    let status = BuildApiNative.stage(fd, length, root, mut path.items.slice_mut(0, 4096))
+    if (status == -2) { return json_err("413 Payload Too Large", "build context exceeds upload limit") }
+    if (status == -3) { return json_err("500 Internal Server Error", "could not stage private build context") }
+    if (status <= 0) { return json_err("400 Bad Request", "invalid or unsupported build context archive") }
+    let stage = std.text.from_utf8_slice(path.items.slice_mut(0, status.to_u64())) catch {
+        _ => return json_err("500 Internal Server Error", "invalid staging path encoding")
+    }
+    let response = api_publish_build(mut st, state_path, stage, recipe, tag, libpod)
+    let stage_c = std.ffi.CStr.from_str(stage) catch { _ => return response }
+    if (BuildApiNative.cleanup(stage_c) != 0) {
+        std.sys.Stdio.eprintln("image build staging cleanup failed")
+    }
+    response
+}
+
+priv fn api_pull_publish(mut st: EngineState, state_path: str, stage: str, repository: str, selector: str, tag: str, libpod: bool) -> str
+    needs { BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena, std.sys.Fs } {
+    let cache = "$state_path.cache"
+    let cache_c = std.ffi.CStr.from_str(cache) catch { _ => return json_err("500 Internal Server Error", "invalid pull cache path") }
+    if (BuildApiNative.private_dir(cache_c) != 0) {
+        return json_err("500 Internal Server Error", "could not open private pull cache")
+    }
+    let pulled = match (pull_dockerhub_oci(repository, selector, stage, "image", cache, true)) {
+        .Ok(result) => result
+        .Err(message) => return json_err("502 Bad Gateway", message)
+    }
+    if (!stored_digest_valid(pulled.manifest_digest) || !stored_digest_valid(pulled.registry_digest)) {
+        return json_err("500 Internal Server Error", "invalid pull digest")
+    }
+    let dst = "${st.image_root}/${pulled.manifest_digest[7..71]}"
+    let src_c = std.ffi.CStr.from_str(pulled.layout) catch { _ => return json_err("500 Internal Server Error", "invalid pull layout path") }
+    let dst_c = std.ffi.CStr.from_str(dst) catch { _ => return json_err("500 Internal Server Error", "invalid image store path") }
+    if (BuildApiNative.commit_layout(src_c, dst_c) < 0) {
+        return json_err("500 Internal Server Error", "could not publish pulled OCI layout")
+    }
+    let .Ok(config_id) = api_tag_layout(mut st, state_path, dst, pulled.manifest_digest, tag, pulled.registry_digest) else {
+        return json_err("500 Internal Server Error", "could not persist pulled image tag")
+    }
+    if (libpod) {
+        let id = config_id[7..71]
+        return http_resp("200 OK", "application/json", "{\"id\":\"$id\",\"images\":[\"$id\"]}
+")
+    }
+    http_resp("200 OK", "application/json", "{\"status\":\"Digest: ${pulled.registry_digest}\"}
+{\"status\":\"Pulled ${json_escape(tag)}\"}
+")
+}
+
+priv fn api_pull(mut st: EngineState, state_path: str, raw_path: str, libpod: bool) -> str
+    needs { BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena, std.sys.Fs, std.sys.Stdio } {
+    if (state_path == "") { return json_err("409 Conflict", "pulls require a persistent daemon state path") }
+    if (extract_query_param(raw_path, "fromSrc", "") != "") {
+        return json_err("501 Not Implemented", "image import is unsupported")
+    }
+    let platform = api_url_value(extract_query_param(raw_path, "platform", "linux/arm64"))
+    let arch = api_url_value(extract_query_param(raw_path, "arch", "arm64"))
+    let os = api_url_value(extract_query_param(raw_path, "os", "linux"))
+    if ((platform != "linux/arm64" && platform != "linux/arm64/v8" && platform != "") ||
+        (arch != "arm64" && arch != "") || (os != "linux" && os != "")) {
+        return json_err("400 Bad Request", "only linux/arm64 pulls are supported")
+    }
+    let key = if (libpod) { "reference" } else { "fromImage" }
+    let source = api_url_value(extract_query_param(raw_path, key, ""))
+    if (source == "") { return json_err("400 Bad Request", "an image reference is required") }
+    if (libpod) {
+        let policy = api_url_value(extract_query_param(raw_path, "policy", "missing"))
+        if (policy != "always") {
+            if resolve_stored_image(st, source) is .Some(image) {
+                let data = api_blob(image, image.digest, 8192)
+                let cfg = std.json.Cursor.new(data.view_of()).field("config").str_or("digest", "") catch { _ => "" }
+                if (!stored_digest_valid(cfg)) { return json_err("500 Internal Server Error", "invalid local image config descriptor") }
+                let id = cfg[7..71]
+                return http_resp("200 OK", "application/json", "{\"id\":\"$id\",\"images\":[\"$id\"]}\n")
+            }
+            if (policy == "never") { return json_err("404 Not Found", "No such local image") }
+        }
+    }
+    let at = source.find("@") catch { NotFound => source.len() }
+    let name = source[0..at].clone()
+    let slash = name.rfind("/") catch { NotFound => 0 }
+    let colon = name.rfind(":") catch { NotFound => name.len() }
+    let has_tag = colon < name.len() && colon > slash
+    let repository = if (has_tag) { name[0..colon].clone() } else { name.clone() }
+    let explicit_selector = api_url_value(extract_query_param(raw_path, "tag", ""))
+    let selector = if (at < source.len()) { source[(at + 1)..source.len()].clone() }
+        else if (has_tag) { name[(colon + 1)..name.len()].clone() }
+        else if (explicit_selector != "") { explicit_selector.clone() }
+        else { "latest" }
+    let selector_valid = if (selector.starts_with("sha256:")) { stored_digest_valid(selector) } else {
+        selector != "" && selector.len() <= 128 && is_safe_image_ref(selector) && !selector.contains("/") && !selector.contains(":") && !selector.contains("@")
+    }
+    if (!selector_valid || !is_safe_image_ref(repository) || repository.contains(":") || repository.contains("@")) {
+        return json_err("400 Bad Request", "invalid repository or selector")
+    }
+    let repo = if (repository.starts_with("docker.io/")) { repository[10..repository.len()].clone() } else { repository.clone() }
+    let first = repo.split("/")[0].clone()
+    if (repo.contains("/") && (first.contains(".") || first == "localhost")) {
+        return json_err("501 Not Implemented", "only anonymous Docker Hub pulls are supported")
+    }
+    let hub_repo = if (repo.contains("/")) { repo.clone() } else { "library/$repo" }
+    let tag = if (stored_digest_valid(selector)) { "$repository@$selector" } else { "$repository:$selector" }
+    let root = std.ffi.CStr.from_str(st.image_root) catch { _ => return json_err("500 Internal Server Error", "invalid image store path") }
+    let path = Vec.filled<u8>(4096, 0)
+    let n = BuildApiNative.prepare(root, mut path.items.slice_mut(0, 4096))
+    if (n <= 0) { return json_err("500 Internal Server Error", "could not stage registry pull") }
+    let stage = std.text.from_utf8_slice(path.items.slice_mut(0, n.to_u64())) catch {
+        _ => return json_err("500 Internal Server Error", "invalid pull staging path")
+    }
+    let response = api_pull_publish(mut st, state_path, stage, hub_repo, selector, tag, libpod)
+    let stage_c = std.ffi.CStr.from_str(stage) catch { _ => return response }
+    if (BuildApiNative.cleanup(stage_c) != 0) {
+        std.sys.Stdio.eprintln("image pull staging cleanup failed")
+    }
+    response
+}
+
+priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_path: str, mut header: Vec<u8>) -> str
+    needs { BaNative, BuildApiNative, BuildKitRelayNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
+    let n = BuildApiNative.head(fd, mut header.items.slice_mut(0, 16384))
+    if (n == 0) { return "" }
+    if (n < 0) { return json_err("400 Bad Request", "invalid or incomplete HTTP header") }
+    let headers = std.text.from_utf8_slice(header.items.slice_mut(0, n.to_u64())) catch {
+        _ => return json_err("400 Bad Request", "invalid HTTP header encoding")
+    }
+    let line_end = headers.find("\r\n") catch { NotFound => 0 }
+    let line = headers[0..line_end].clone()
+    let parts = line.split(" ")
+    if (parts.len() != 3 || parts[0].len() == 0 || !parts[1].starts_with("/") ||
+        (parts[2] != "HTTP/1.1" && parts[2] != "HTTP/1.0")) {
+        return json_err("400 Bad Request", "malformed HTTP request line")
+    }
+    let method = parts[0]
+    let raw_path = parts[1]
+    let path = strip_api_version(raw_path)
+    std.sys.Stdio.eprintln(redact_log_line("API $method $path"))
+    if (raw_path.starts_with("/v") && !path.starts_with("/libpod/") && !raw_path.starts_with(path)) {
+        let slash = raw_path.find_from("/", 2) catch { NotFound => 0 }
+        if (slash > 2) {
+            let version = raw_path[2..slash].clone().split(".")
+            if (version.len() == 2) {
+                let major = std.num.parse_u64(version[0]) catch { _ => 0 }
+                let minor = std.num.parse_u64(version[1]) catch { _ => 0 }
+                if (major != 1 || minor < 24 || minor > 45) {
+                    return json_err("400 Bad Request", "Docker API version is outside supported 1.24 through 1.45")
+                }
+            }
+        }
+    }
+    if (path == "/grpc" || path == "/session") {
+        let error = buildkit_upgrade_error(method, parts[2], headers)
+        if (error != "") {
+            std.sys.Stdio.eprintln(redact_log_line("BUILDKIT_UPGRADE rejected: $error"))
+            return json_err("400 Bad Request", error)
+        }
+        let rc = BuildKitRelayNative.start(fd, header.items.slice(0, n.to_u64()))
+        std.sys.Stdio.eprintln("BUILDKIT_UPGRADE rc=$rc")
+        if (rc == 0) {
+            return ""
+        }
+        if (rc == -1) {
+            return json_err("501 Not Implemented", "BuildKit guest worker is unavailable")
+        }
+        if (rc == -2) {
+            return json_err("503 Service Unavailable", "BuildKit guest transport path is invalid")
+        }
+        if (rc == -3) {
+            return json_err("503 Service Unavailable", "BuildKit guest transport is unreachable")
+        }
+        if (rc == -4) {
+            return json_err("403 Forbidden", "BuildKit guest transport peer UID mismatch")
+        }
+        if (rc == -5) {
+            return json_err("503 Service Unavailable", "BuildKit concurrent relay limit reached")
+        }
+        return json_err("500 Internal Server Error", "BuildKit relay failed to start")
+    }
+
+    let .Some(length) = parse_content_length_strict(headers) else {
+        return json_err("400 Bad Request", "invalid or conflicting Content-Length header")
+    }
+    let te = api_header(headers, "Transfer-Encoding")
+    let has_te = te.len() > 0
+    if (has_te && (!eq_ascii_icase(te, "chunked") || api_header(headers, "Content-Length").len() > 0)) {
+        return json_err("400 Bad Request", "unsupported or conflicting HTTP body framing")
+    }
+    let is_build = method == "POST" && (path == "/build" || path == "/libpod/build")
+    if (!is_build && (has_te || length > MAX_HTTP_BODY)) {
+        return json_err("413 Payload Too Large", "unsupported request framing or body exceeds 256 KiB")
+    }
+    if (length > 50331648) {
+        return json_err("413 Payload Too Large", "build context exceeds upload limit")
+    }
+    let expect = api_header(headers, "Expect")
+    if (expect.len() > 0 && !eq_ascii_icase(expect, "100-continue")) {
+        return json_err("417 Expectation Failed", "unsupported Expect header")
+    }
+    if (expect.len() > 0) {
+        std.sys.Net.send(conn, std.bytes.of_str("HTTP/1.1 100 Continue\r\n\r\n").view_of()) catch {
+            _ => return ""
+        }
+    }
+    if (is_build) {
+        let framed = if (has_te) { -1 } else { length.to_i64() }
+        return api_build(mut st, fd, state_path, raw_path, framed, path == "/libpod/build")
+    }
+    if (method == "POST" && (path == "/images/create" || path == "/libpod/images/pull")) {
+        if (length != 0) { return json_err("501 Not Implemented", "image import is unsupported") }
+        return api_pull(mut st, state_path, raw_path, path.starts_with("/libpod/"))
+    }
+    if (method == "POST" && (path == "/images/load" || path == "/libpod/images/load")) {
+        if (has_te) { return json_err("400 Bad Request", "chunked image load is not supported") }
+        if (length == 0) { return json_err("400 Bad Request", "empty image archive") }
+        let load_buf = std.bytes.Bytes.with_capacity(length)
+        while (load_buf.len() < length) {
+            let count = std.sys.Net.recv_upto(conn, mut load_buf, length - load_buf.len()) catch { _ => 0 }
+            if (count == 0) { return json_err("400 Bad Request", "incomplete HTTP request body") }
+        }
+        return api_image_load(mut st, state_path, load_buf.view_of())
+    }
+    let buf = std.bytes.Bytes.with_capacity(length)
+    while (buf.len() < length) {
+        let count = std.sys.Net.recv_upto(conn, mut buf, length - buf.len()) catch { _ => 0 }
+        if (count == 0) { return json_err("400 Bad Request", "incomplete HTTP request body") }
+    }
+    let body = buf.to_str() catch { _ => return json_err("400 Bad Request", "invalid HTTP body encoding") }
+    if (method == "GET" && path.starts_with("/libpod/images/") && path.ends_with("/exists")) {
+        let image = api_url_value(path[15..path.len() - 7])
+        if (resolve_stored_image(st, image).is_some()) { return http_resp("204 No Content", "text/plain", "") }
+        return json_err("404 Not Found", "No such local image")
+    }
+    if (method == "GET" && path.ends_with("/json") && path != "/images/json" && path != "/libpod/images/json") {
+        if (path.starts_with("/images/")) {
+            return api_inspect(st, path[8..(path.len() - 5)], false)
+        }
+        if (path.starts_with("/libpod/images/")) {
+            return api_inspect(st, path[15..(path.len() - 5)], true)
+        }
+    }
+    if (method == "GET" && path.ends_with("/get")) {
+        let target = if (path.starts_with("/images/")) {
+            path[8..(path.len() - 4)]
+        } else if (path.starts_with("/libpod/images/")) {
+            path[15..(path.len() - 4)]
+        } else {
+            ""
+        }
+        if (target.len() > 0) {
+            let resp_bytes = api_image_get(st, target)
+            std.sys.Net.send(conn, resp_bytes.view_of()) catch { std.sys.IoError { .. } => () }
+            return ""
+        }
+    }
+    if (st.runtime_kernel.len() > 0) {
+        let exec_route = try_exec_http(mut st, fd, method, path, body)
+        if (exec_route is .Some(response)) { return response }
+        let route = try_one_shot_http(mut st, fd, method, path, raw_path, headers, body)
+        if (route is .Some(response)) { return response }
+    } else {
+        if (path == "/libpod/containers/json" && method == "GET") {
+            return json_err("501 Not Implemented", "guest kernel and base initramfs are required for live /libpod/containers/json; start docker-api with <Image> <base-initramfs>")
+        }
+        if ((path.starts_with("/containers/") || path.starts_with("/libpod/containers/")) && path.ends_with("/attach") && method == "POST") {
+            return json_err("501 Not Implemented", "guest kernel and base initramfs are required to attach containers; start docker-api with <Image> <base-initramfs>")
+        }
+    }
+    if (path.starts_with("/_bloodainer/") || path == "/info" || path == "/libpod/info") {
+        st.mem_free_bytes = BaNative.host_free_bytes()
+        st.mem_compressor_bytes = BaNative.host_compressor_bytes()
+    }
+    st.pressure_level = BaNative.pressure_poll()
+    let deleted_relay_pid: i32 = -1
+    if (method == "DELETE" && path.starts_with("/networks/")) {
+        let rest = path[10..path.len()].clone()
+        let slash = rest.find("/") catch { NotFound => rest.len() }
+        let target = rest[0..slash].clone()
+        if (find_network_idx(st, target) is .Some(ni)) {
+            if (!st.networks[ni].builtin && st.networks[ni].relay_pid > 0) {
+                deleted_relay_pid = st.networks[ni].relay_pid
+            }
+        }
+    }
+    let response = handle_docker_http(mut st, method, raw_path, body)
+    if (deleted_relay_pid > 0 && response.contains(" 204 No Content\r\n")) {
+        let _ = PortChildNative.kill(deleted_relay_pid, 15)
+        let rcode: i32 = 0
+        let _ = PortChildNative.wait_timeout(deleted_relay_pid, 500, mut rcode)
+    }
+    let is_mutation = (method == "POST" || method == "DELETE") &&
+        (response.contains(" 201 Created\r\n") || response.contains(" 204 No Content\r\n") ||
+         (path.ends_with("/prune") && response.contains(" 200 OK\r\n")))
+    if (state_path.len() > 0 && is_mutation) {
+        let tsv = serialize_state(st)
+        std.sys.Fs.write_atomic(state_path, std.bytes.of_str(tsv).view_of()) catch {
+            _ => return json_err("500 Internal Server Error", "could not persist daemon state")
+        }
+    }
+    response
+}
+
+priv fn format_mounts_json(binds: [BindMountSpec]) -> str {
+    let out = std.bytes.Bytes.with_capacity(128)
+    out.push_str("[")
+    for i in 0..binds.len() {
+        if (i > 0) { out.push_str(",") }
+        let b = binds[i]
+        let rw = if (b.read_only) { "false" } else { "true" }
+        let mode = if (b.read_only) { "ro" } else { "rw" }
+        out.push_str("{\"Type\":\"bind\",\"Source\":\"${json_escape(b.source)}\",\"Destination\":\"${json_escape(b.target)}\",\"Mode\":\"$mode\",\"RW\":$rw,\"Propagation\":\"rprivate\"}")
+    }
+    out.push_str("]")
+    out.to_str() catch { std.Malformed { .. } => "[]" }
+}
+
+priv fn parse_structured_bind_mount(item: std.json.Cursor, libpod: bool) -> Result<BindMountSpec, str> {
+    let kind = if (libpod) {
+        item.str_or("type", "bind") catch { _ => "" }
+    } else {
+        item.str_or("Type", "") catch { _ => "" }
+    }
+    if (kind != "bind") {
+        return .Err("only bind mounts are supported")
+    }
+    let src_raw = if (libpod) {
+        item.str_or("source", "") catch { _ => "" }
+    } else {
+        item.str_or("Source", "") catch { _ => "" }
+    }
+    let dst_raw = if (libpod) {
+        let d = item.str_or("destination", "") catch { _ => "" }
+        if (d.len() > 0) { d } else { item.str_or("target", "") catch { _ => "" } }
+    } else {
+        item.str_or("Target", "") catch { _ => "" }
+    }
+    let .Ok(src) = validate_bind_source_root(src_raw) else {
+        return .Err("bind source rejected by allowlist")
+    }
+    let .Ok(dst) = validate_bind_target(dst_raw) else {
+        return .Err("bind target rejected")
+    }
+    let read_only = if (libpod) {
+        let ro = false
+        if ((item.opt_field("options") catch { _ => .None }) is .Some(opts_val)) {
+            let opts = opts_val.decode<Vec<str>>() catch { _ => return .Err("invalid mount options") }
+            for o in opts {
+                if (o == "ro") { ro = true }
+            }
+        }
+        ro
+    } else {
+        item.bool_or("ReadOnly", false) catch { _ => false }
+    }
+    .Ok(BindMountSpec {
+        source: src,
+        target: dst,
+        read_only,
+        tag: VIRTIO_FS_DEFAULT_TAG.clone(),
+        guest_uid: 65534,
+        guest_gid: 65534,
+    })
+}
+
+priv fn parse_one_shot_binds(cfg: std.json.Cursor, libpod: bool) -> Result<Vec<BindMountSpec>, str> {
+    let out = Vec.new<BindMountSpec>()
+    let host = cfg.get_field("HostConfig") catch { _ => .None }
+    if (host is .Some(options)) {
+        if ((options.opt_field("Binds") catch { _ => .None }) is .Some(binds_val)) {
+            let raw_b = std.text.from_utf8_slice(binds_val.raw() catch { _ => return .Err("invalid HostConfig.Binds") }) catch { _ => "" }
+            if (raw_b != "null" && raw_b != "[]") {
+                let items = binds_val.decode<Vec<str>>() catch { _ => return .Err("invalid HostConfig.Binds") }
+                for raw in items {
+                    // Named volumes (not starting with '/') are handled by parse_one_shot_volume_mounts.
+                    if (!raw.starts_with("/")) { continue }
+                    match (parse_bind_spec(raw)) {
+                        .Ok(spec) => {
+                            out.push(BindMountSpec {
+                                source: spec.source,
+                                target: spec.target,
+                                read_only: spec.read_only,
+                                tag: spec.tag,
+                                guest_uid: 65534,
+                                guest_gid: 65534,
+                            })
+                        },
+                        .Err(msg) => return .Err(msg),
+                    }
+                }
+            }
+        }
+        if ((options.opt_field("Mounts") catch { _ => .None }) is .Some(mounts_val)) {
+            let raw_m = std.text.from_utf8_slice(mounts_val.raw() catch { _ => return .Err("invalid HostConfig.Mounts") }) catch { _ => "" }
+            if (raw_m != "null" && raw_m != "[]") {
+                let mv = mounts_val
+                while (true) {
+                    let .Some(item) = mv.next_elem() catch { _ => return .Err("invalid HostConfig.Mounts") } else { break }
+                    if ((item.str_or("Type", "") catch { _ => "" }) == "volume") { continue }
+                    match (parse_structured_bind_mount(item, false)) {
+                        .Ok(spec) => out.push(move spec),
+                        .Err(msg) => return .Err(msg),
+                    }
+                }
+            }
+        }
+    }
+    if (libpod) {
+        if ((cfg.opt_field("mounts") catch { _ => .None }) is .Some(lmounts)) {
+            let raw_lm = std.text.from_utf8_slice(lmounts.raw() catch { _ => return .Err("invalid libpod mounts") }) catch { _ => "" }
+            if (raw_lm != "null" && raw_lm != "[]") {
+                let lmv = lmounts
+                while (true) {
+                    let .Some(item) = lmv.next_elem() catch { _ => return .Err("invalid libpod mounts") } else { break }
+                    if ((item.str_or("type", "") catch { _ => "" }) == "volume") { continue }
+                    match (parse_structured_bind_mount(item, true)) {
+                        .Ok(spec) => out.push(move spec),
+                        .Err(msg) => return .Err(msg),
+                    }
+                }
+            }
+        }
+    }
+    // Validate uniqueness of destinations, max 4 mounts, and assign distinct virtio-fs tags.
+    let final_out = Vec.new<BindMountSpec>()
+    for i in 0..out.len() {
+        if (i >= 4) {
+            return .Err("at most 4 bind mounts are supported")
+        }
+        let b = out[i]
+        for j in 0..final_out.len() {
+            if (final_out[j].target == b.target) {
+                return .Err("duplicate bind mount destination")
+            }
+        }
+        final_out.push(BindMountSpec {
+            source: b.source.clone(),
+            target: b.target.clone(),
+            read_only: b.read_only,
+            tag: "project$i",
+            guest_uid: 65534,
+            guest_gid: 65534,
+        })
+    }
+    .Ok(final_out)
+}
+
+pub struct OneShotRun {
+    pub id: str
+    pub image: StoredImage
+    pub args: Vec<str>
+    pub binds: Vec<BindMountSpec>
+    pub attach_fd: i32
+    pub wait_fd: i32
+    pub wait_libpod: bool
+    pub auto_remove: bool
+    pub status: i32
+    pub stdout: std.bytes.Bytes
+    pub stderr: std.bytes.Bytes
+    pub port_spec: Option<PortBindingSpec>
+    pub published_port: u16
+    pub child_pid: i32
+    pub child_stdout_fd: i32
+    pub child_stderr_fd: i32
+    pub child_stderr_text: str
+    pub vsock_uds: str
+}
+
+priv fn has_active_children(st: EngineState) -> bool {
+    for run in st.runs {
+        if (run.child_pid > 0) { return true }
+    }
+    false
+}
+
+priv fn drain_child_pipe(fd: i32, mut out: std.bytes.Bytes) -> (bool, str) needs { PortChildNative } {
+    if (fd < 0) { return (true, "") }
+    let chunk = Vec.filled<u8>(4096, 0)
+    let appended = ""
+    loop {
+        let n = PortChildNative.read(fd, mut chunk.items.slice_mut(0, 4096))
+        if (n > 0) {
+            let count = n.to_u64()
+            let view = chunk.items.slice(0, count)
+            let merged = Vec.new<u8>()
+            for b in out.view_of() { merged.push(b) }
+            for b in view { merged.push(b) }
+            out = std.bytes.Bytes.from_vec(move merged)
+            let text = std.text.from_utf8_slice(view) catch { _ => "" }
+            if (text.len() > 0) { appended.push(text) }
+        } else if (n == 0) {
+            return (false, appended)
+        } else {
+            return (true, appended)
+        }
+    }
+}
+
+priv fn finish_published_run(mut st: EngineState, i: u64, exit_code: i32) needs { BaNative, PortChildNative } {
+    if (st.runs[i].child_stdout_fd >= 0) {
+        let (_, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+        let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+        st.runs[i].child_stdout_fd = -1
+    }
+    if (st.runs[i].child_stderr_fd >= 0) {
+        let (_, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+        if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+        let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+        st.runs[i].child_stderr_fd = -1
+    }
+    st.runs[i].child_pid = -1
+    st.runs[i].published_port = 0
+    st.runs[i].status = exit_code
+    let id = st.runs[i].id.clone()
+    remove_container_endpoints(mut st, id.clone())
+    if (find_container_idx(st, id) is .Some(cidx)) {
+        st.containers[cidx].state = "exited"
+    }
+    if (st.runs[i].attach_fd >= 0) {
+        one_shot_send_logs(st.runs[i].attach_fd, st.runs[i])
+        let _ = BaNative.runtime_close(st.runs[i].attach_fd)
+        st.runs[i].attach_fd = -1
+    }
+    if (st.runs[i].wait_fd >= 0) {
+        let response = std.bytes.of_str(if (st.runs[i].wait_libpod) { "$exit_code" } else { "{\"StatusCode\":$exit_code}" })
+        let _ = BaNative.runtime_send(st.runs[i].wait_fd, response.view_of())
+        let _ = BaNative.runtime_close(st.runs[i].wait_fd)
+        st.runs[i].wait_fd = -1
+    }
+}
+
+priv fn poll_active_runs(mut st: EngineState) needs { BaNative, PortChildNative } {
+    let i: u64 = 0
+    while (i < st.runs.len()) {
+        let pid = st.runs[i].child_pid
+        if (pid > 0) {
+            if (st.runs[i].child_stdout_fd >= 0) {
+                let (eof, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+                if (eof) {
+                    let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+                    st.runs[i].child_stdout_fd = -1
+                }
+            }
+            if (st.runs[i].child_stderr_fd >= 0) {
+                let (eof, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+                if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+                if (eof) {
+                    let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+                    st.runs[i].child_stderr_fd = -1
+                }
+            }
+            if (st.runs[i].published_port == 0) {
+                if (parse_guest_net_listen(st.runs[i].child_stderr_text) is .Some(port)) {
+                    st.runs[i].published_port = port
+                }
+            }
+            let code: i32 = 0
+            let res = PortChildNative.wait_nb(pid, mut code)
+            if (res == 1 || res < 0) {
+                let final_code = if (res == 1) { code } else { 125 }
+                let auto_rm = st.runs[i].auto_remove
+                let had_wait = st.runs[i].wait_fd >= 0
+                let id = st.runs[i].id.clone()
+                finish_published_run(mut st, i, final_code)
+                if (auto_rm && had_wait) {
+                    let _ = st.runs.remove(i) catch { _ => break }
+                    let _ = handle_docker_http(mut st, "DELETE", "/containers/$id", "")
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn stop_published_run(mut st: EngineState, i: u64, sig: i32) -> i32 needs { BaNative, PortChildNative } {
+    let pid = st.runs[i].child_pid
+    if (pid <= 0) { return st.runs[i].status }
+    let cid = st.runs[i].id.clone()
+    let .Some(cidx) = find_container_idx(st, cid) else {
+        return st.runs[i].status
+    }
+    if (st.containers[cidx].state != "running") {
+        return st.runs[i].status
+    }
+    let _ = PortChildNative.kill(pid, sig)
+    let code: i32 = 0
+    let _ = PortChildNative.wait_timeout(pid, 2000, mut code)
+    finish_published_run(mut st, i, code)
+    code
+}
+
+priv fn one_shot_wait(code: i32, libpod: bool) -> str {
+    let body = if (libpod) { "$code" } else { "{\"StatusCode\":$code}" }
+    http_resp("200 OK", "application/json", body)
+}
+
+priv fn one_shot_send_logs(fd: i32, run: OneShotRun) needs { BaNative } {
+    if (run.stdout.len() > 0) {
+        let frame = encode_docker_log_frame(1, run.stdout.view_of())
+        let _ = BaNative.runtime_send(fd, frame.items.slice_mut(0, frame.len()))
+    }
+    if (run.stderr.len() > 0) {
+        let frame = encode_docker_log_frame(2, run.stderr.view_of())
+        let _ = BaNative.runtime_send(fd, frame.items.slice_mut(0, frame.len()))
+    }
+}
+
+priv fn one_shot_create(mut st: EngineState, raw_path: str, body: str, libpod: bool) -> str needs { BuildApiNative, std.mem.Arena } {
+    if (st.runs.len() >= 128) { return json_err("507 Insufficient Storage", "one-shot container limit reached") }
+    let cfg = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+    let image_key = if (libpod) { "image" } else { "Image" }
+    let image = cfg.str_or(image_key, "") catch { _ => "" }
+    let .Some(stored) = resolve_stored_image(st, image) else {
+        return json_err("404 Not Found", "No such image: $image")
+    }
+    let tty = (cfg.bool_or("Tty", false) catch { _ => true }) || (cfg.bool_or("terminal", false) catch { _ => true })
+    let stdin = (cfg.bool_or("OpenStdin", false) catch { _ => true }) || (cfg.bool_or("stdin", false) catch { _ => true })
+    if (tty || stdin) { return json_err("501 Not Implemented", "one-shot workloads do not accept a TTY or stdin") }
+    let error_option = (cfg.str_or("User", "") catch { _ => "invalid" }) != "" ||
+        (cfg.str_or("WorkingDir", "") catch { _ => "invalid" }) != "" ||
+        (cfg.str_or("user", "") catch { _ => "invalid" }) != "" ||
+        (cfg.str_or("work_dir", "") catch { _ => "invalid" }) != ""
+    if (error_option) { return json_err("501 Not Implemented", "custom user or working directory is unsupported") }
+    let host = cfg.get_field("HostConfig") catch { _ => .None }
+    let auto_remove = false
+    let port_spec: Option<PortBindingSpec> = .None
+    let parsed_vols = match (parse_one_shot_volume_mounts(cfg, host, libpod)) {
+        .Ok(v) => v,
+        .Err(msg) => return json_err("400 Bad Request", msg),
+    }
+    if (host is .Some(options)) {
+        auto_remove = options.bool_or("AutoRemove", false) catch { _ => false }
+        if ((options.bool_or("Privileged", false) catch { _ => true }) ||
+            (options.bool_or("ReadonlyRootfs", false) catch { _ => true }) ||
+            (options.u64_or("Memory", 0) catch { _ => 1 }) != 0) {
+            return json_err("501 Not Implemented", "custom host privilege or resource settings are unsupported")
+        }
+        let dev_opt = options.opt_field("Devices") catch { _ => .None }
+        if (dev_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return json_err("400 Bad Request", "invalid host option") }) catch { _ => "" }
+            if (raw != "[]" && raw != "{}" && raw != "null") {
+                return json_err("501 Not Implemented", "host devices are unsupported")
+            }
+        }
+        let pb_opt = options.opt_field("PortBindings") catch { _ => .None }
+        if (pb_opt is .Some(value)) {
+            let raw = std.text.from_utf8_slice(value.raw() catch { _ => return json_err("400 Bad Request", "invalid PortBindings") }) catch { _ => return json_err("400 Bad Request", "invalid PortBindings UTF-8") }
+            match (parse_docker_port_bindings(raw)) {
+                .Ok(spec) => { port_spec = spec },
+                .Err(msg) => return json_err("501 Not Implemented", msg),
+            }
+        }
+    }
+    let pm_opt = cfg.opt_field("portmappings") catch { _ => .None }
+    if (pm_opt is .Some(value)) {
+        let raw = std.text.from_utf8_slice(value.raw() catch { _ => return json_err("400 Bad Request", "invalid portmappings") }) catch { _ => return json_err("400 Bad Request", "invalid portmappings UTF-8") }
+        match (parse_libpod_port_mappings(raw)) {
+            .Ok(.Some(spec)) => {
+                if (port_spec.is_some()) {
+                    return json_err("400 Bad Request", "conflicting PortBindings and portmappings")
+                }
+                port_spec = .Some(spec)
+            },
+            .Ok(.None) => (),
+            .Err(msg) => return json_err("501 Not Implemented", msg),
+        }
+    }
+    let .Ok(binds) = parse_one_shot_binds(cfg, libpod) else {
+        return json_err("400 Bad Request", "invalid or disallowed bind mount specification")
+    }
+    let cmd_key = if (libpod) { "command" } else { "Cmd" }
+    let args = match (cfg.opt_field(cmd_key) catch { _ => .None }) {
+        .Some(command) => command.decode<Vec<str>>() catch { _ => return json_err("400 Bad Request", "invalid command") },
+        .None => Vec.new<str>(),
+    }
+    let name = if (libpod) { cfg.str_or("name", "") catch { _ => "" } } else { extract_query_param(raw_path, "name", "") }
+    let route = if (name.len() > 0) { "/containers/create?name=$name" } else { "/containers/create" }
+    let labels = extract_json_labels(body)
+    let response = handle_docker_http(mut st, "POST", route, "{\"Image\":\"${json_escape(image)}\",\"Labels\":$labels}")
+    if (!response.starts_with("HTTP/1.1 201")) { return response }
+    let id = st.containers[st.containers.len() - 1].id.clone()
+    let cname = st.containers[st.containers.len() - 1].name.clone()
+    register_compose_endpoints_from_labels(mut st, id.clone(), cname.clone(), labels)
+    register_generic_endpoints_from_config(mut st, id.clone(), cname, cfg, host)
+    let vol_root = if (st.runtime_state_path.len() > 0) { "${st.runtime_state_path}.volumes" } else { "" }
+    for m in parsed_vols {
+        ensure_volume(mut st, m.volume_name.clone())
+        st.volume_mounts.push(VolumeMountRec {
+            container_id: id.clone(),
+            volume_name: m.volume_name.clone(),
+            dest: m.dest.clone(),
+            read_only: m.read_only,
+        })
+        if (vol_root.len() > 0 && binds.len() < 4) {
+            let c_root = std.ffi.CStr.from_str(vol_root.clone()) catch { _ => return json_err("500 Internal Server Error", "invalid volume root path") }
+            if (BuildApiNative.private_dir(c_root) != 0) {
+                return json_err("500 Internal Server Error", "could not create volume root directory")
+            }
+            let vol_dir = "$vol_root/${m.volume_name}"
+            let c_dir = std.ffi.CStr.from_str(vol_dir.clone()) catch { _ => return json_err("500 Internal Server Error", "invalid volume directory path") }
+            if (BuildApiNative.private_dir(c_dir) != 0) {
+                return json_err("500 Internal Server Error", "could not create volume directory")
+            }
+            let tag_idx = binds.len()
+            binds.push(BindMountSpec {
+                source: vol_dir,
+                target: m.dest.clone(),
+                read_only: m.read_only,
+                tag: "project$tag_idx",
+                guest_uid: 65534,
+                guest_gid: 65534,
+            })
+        }
+    }
+    st.runs.push(OneShotRun {
+        id,
+        image: move stored,
+        args: move args,
+        binds: move binds,
+        attach_fd: -1,
+        wait_fd: -1,
+        wait_libpod: false,
+        auto_remove,
+        status: -1,
+        stdout: std.bytes.Bytes.new(),
+        stderr: std.bytes.Bytes.new(),
+        port_spec,
+        published_port: 0,
+        child_pid: -1,
+        child_stdout_fd: -1,
+        child_stderr_fd: -1,
+        child_stderr_text: "",
+        vsock_uds: "",
+    })
+    response
+}
+
+priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, raw_path: str, headers: str, body: str)
+    -> Option<str> needs { BaNative, PortChildNative, BuildApiNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    let libpod = path.starts_with("/libpod/")
+    let normalized = if (libpod) { path[7..path.len()].clone() } else { path.clone() }
+    if (normalized == "/containers/create" && method == "POST") {
+        return .Some(one_shot_create(mut st, raw_path, body, libpod))
+    }
+    if (normalized == "/containers/json" && libpod && method == "GET") {
+        poll_active_runs(mut st)
+        let show_all = is_query_true(raw_path, "all")
+        let listing = "["
+        for run in st.runs {
+            if (!show_all && run.child_pid <= 0) { continue }
+            let .Some(index) = find_container_idx(st, run.id) else { continue }
+            let rec = st.containers[index]
+            if (listing.len() > 1) { listing.push(",") }
+            let exited = if (run.status >= 0) { "true" } else { "false" }
+            let ports_arr = match (run.port_spec) {
+                .Some(spec) => format_libpod_ports_json(spec, run.published_port),
+                .None => "[]",
+            }
+            listing.push("{\"Id\":\"${run.id}\",\"Image\":\"${json_escape(rec.image)}\",\"Names\":[\"${json_escape(rec.name)}\"],\"State\":\"${rec.state}\",\"Status\":\"${rec.state}\",\"Exited\":$exited,\"ExitCode\":${run.status},\"Ports\":$ports_arr}")
+        }
+        listing.push("]")
+        return .Some(http_resp("200 OK", "application/json", listing))
+    }
+    if (!normalized.starts_with("/containers/") || normalized == "/containers/json") { return .None }
+    if (normalized == "/containers/prune") { return .Some(json_err("501 Not Implemented", "prune is unsupported for live records")) }
+    let rest = normalized[12..normalized.len()]
+    let slash = rest.find("/") catch { _ => rest.len() }
+    let target = rest[0..slash]
+    let action = rest[slash..rest.len()]
+    let .Some(container) = find_container_idx(st, target) else { return .Some(json_err("404 Not Found", "No such container: $target")) }
+    let id = st.containers[container].id.clone()
+    let i: u64 = 0
+    while (i < st.runs.len() && st.runs[i].id != id) { i += 1 }
+    if (i == st.runs.len()) { return .Some(json_err("409 Conflict", "container has no one-shot runtime record")) }
+
+    if (action == "/attach" && method == "POST") {
+        if (st.runs[i].attach_fd >= 0) { return .Some(json_err("409 Conflict", "container already has an attached stream")) }
+        if (!eq_ascii_icase(api_header(headers, "Upgrade"), "tcp")) {
+            return .Some(json_err("501 Not Implemented", "attach requires the TCP HTTP upgrade"))
+        }
+        let hold = BaNative.runtime_hold(fd)
+        if (hold < 0) { return .Some(json_err("500 Internal Server Error", "could not retain attach socket")) }
+        let reply = std.bytes.of_str("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+        if (BaNative.runtime_send(hold, reply.view_of()) != 0) {
+            let _ = BaNative.runtime_close(hold)
+            return .Some("")
+        }
+        if (st.runs[i].status >= 0) {
+            one_shot_send_logs(hold, st.runs[i])
+            let _ = BaNative.runtime_close(hold)
+        } else {
+            st.runs[i].attach_fd = hold
+        }
+        return .Some("")
+    }
+    if (action == "/wait" && method == "POST") {
+        if (st.runs[i].status >= 0) {
+            let response = one_shot_wait(st.runs[i].status, libpod)
+            if (st.runs[i].auto_remove) {
+                let _ = st.runs.remove(i) catch { _ => return .Some(response.clone()) }
+                let _ = handle_docker_http(mut st, "DELETE", "/containers/$id", "")
+            }
+            return .Some(response)
+        }
+        if (st.runs[i].wait_fd >= 0) { return .Some(json_err("409 Conflict", "container already has a wait client")) }
+        let hold = BaNative.runtime_hold(fd)
+        if (hold < 0) { return .Some(json_err("500 Internal Server Error", "could not retain wait socket")) }
+        let head = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n")
+        if (BaNative.runtime_send(hold, head.view_of()) != 0) {
+            let _ = BaNative.runtime_close(hold)
+            return .Some("")
+        }
+        st.runs[i].wait_fd = hold
+        st.runs[i].wait_libpod = libpod
+        return .Some("")
+    }
+    if (action == "/start" && method == "POST") {
+        if (st.runs[i].child_pid > 0) { return .Some(http_resp("304 Not Modified", "text/plain", "")) }
+        if (st.runs[i].status >= 0) { return .Some(json_err("409 Conflict", "one-shot container already executed")) }
+        if (st.runs[i].port_spec is .Some(spec)) {
+            if (st.runtime_adapter.len() == 0) {
+                return .Some(json_err("501 Not Implemented", "network adapter not configured; set BLOODAINER_NET_ADAPTER"))
+            }
+            if (st.runtime_kernel.len() == 0 || st.runtime_base_path.len() == 0) {
+                return .Some(json_err("501 Not Implemented", "guest kernel and base initramfs are required for published ports"))
+            }
+            let exe_buf = Vec.filled<u8>(4096, 0)
+            let exe_len = PortChildNative.self_exe(mut exe_buf.items.slice_mut(0, 4096))
+            if (exe_len <= 0) {
+                return .Some(json_err("500 Internal Server Error", "could not locate bloodainer executable"))
+            }
+            let exe_path = std.text.from_utf8_slice(exe_buf.items.slice(0, exe_len.to_u64())) catch {
+                _ => return .Some(json_err("500 Internal Server Error", "invalid executable path"))
+            }
+            let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid executable path")) }
+            let c_img = std.ffi.CStr.from_str(st.runtime_kernel) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid kernel path")) }
+            let c_base = std.ffi.CStr.from_str(st.runtime_base_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid base path")) }
+            let c_state = std.ffi.CStr.from_str(st.runtime_state_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid state path")) }
+            let c_ref = std.ffi.CStr.from_str(st.runs[i].image.digest) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid image digest")) }
+            let c_adapter = std.ffi.CStr.from_str(st.runtime_adapter) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid adapter path")) }
+            let arg_count = st.runs[i].args.len().to_u32()
+            let args_encoded = encode_null_args(st.runs[i].args.clone())
+            let binds_buf = std.bytes.Bytes.with_capacity(256)
+            for bi in 0..st.runs[i].binds.len() {
+                let b = st.runs[i].binds[bi]
+                let mode = if (b.read_only) { "ro" } else { "rw" }
+                binds_buf.push_str("${b.tag}|${b.source}|${b.target}|$mode\n")
+            }
+            let binds_str = binds_buf.to_str() catch { _ => "" }
+            let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
+            let _ = PortChildNative.setenv_binds(c_binds)
+            let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = "${st.runtime_state_path}.ba-${id_tag}.vsock.sock"
+            let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
+            let _ = PortChildNative.setenv_vsock_uds(c_uds)
+            let dns_str = build_container_dns_env(st, id.clone())
+            let c_dns = std.ffi.CStr.from_str(dns_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid dns env")) }
+            let _ = PortChildNative.setenv_dns(c_dns)
+            let relay_sock = ensure_network_relay(mut st, exe_path.clone(), id.clone())
+            let c_relay = std.ffi.CStr.from_str(relay_sock) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid relay socket path")) }
+            let _ = PortChildNative.setenv_net_sock(c_relay)
+            let self_ip = container_self_ip(st, id.clone())
+            let c_self_ip = std.ffi.CStr.from_str(self_ip) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid self IP")) }
+            let _ = PortChildNative.setenv_self_ip(c_self_ip)
+            let pid: i32 = -1
+            let out_fd: i32 = -1
+            let err_fd: i32 = -1
+            let rc = PortChildNative.spawn(
+                c_exe, c_img, c_base, c_state, c_ref, c_adapter,
+                spec.guest_port.to_u32(), spec.host_port.to_u32(),
+                args_encoded.view_of(), arg_count,
+                mut pid, mut out_fd, mut err_fd,
+            )
+            if (rc != 0 || pid <= 0) {
+                return .Some(json_err("500 Internal Server Error", "failed to launch run-stored-net child"))
+            }
+            st.runs[i].vsock_uds = uds_path
+            st.runs[i].child_pid = pid
+            st.runs[i].child_stdout_fd = out_fd
+            st.runs[i].child_stderr_fd = err_fd
+            st.runs[i].child_stderr_text = ""
+            st.runs[i].published_port = 0
+            st.containers[container].state = "running"
+
+            // Wait briefly for GUEST_NET_LISTEN or early bind failure without waiting for guest exit.
+            let attempts: u32 = 0
+            while (attempts < 200) {
+                let (eof_o, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+                if (eof_o && st.runs[i].child_stdout_fd >= 0) {
+                    let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+                    st.runs[i].child_stdout_fd = -1
+                }
+                let (eof_e, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+                if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+                if (eof_e && st.runs[i].child_stderr_fd >= 0) {
+                    let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+                    st.runs[i].child_stderr_fd = -1
+                }
+                if (parse_guest_net_listen(st.runs[i].child_stderr_text) is .Some(port)) {
+                    st.runs[i].published_port = port
+                    return .Some(http_resp("204 No Content", "text/plain", ""))
+                }
+                let code: i32 = 0
+                let w = PortChildNative.wait_nb(pid, mut code)
+                if (w == 1 || w < 0) {
+                    let final_code = if (w == 1) { code } else { 125 }
+                    let err_msg = st.runs[i].child_stderr_text.trim()
+                    finish_published_run(mut st, i, final_code)
+                    let msg = if (err_msg.len() > 0) { err_msg } else { "run-stored-net exited before listener readiness" }
+                    return .Some(json_err("500 Internal Server Error", msg))
+                }
+                PortChildNative.ms_sleep(50)
+                attempts += 1
+            }
+            let _ = stop_published_run(mut st, i, 15)
+            return .Some(json_err("500 Internal Server Error", "timed out waiting for GUEST_NET_LISTEN"))
+        }
+        // Detached containers without a published port launch asynchronously so the daemon
+        // stays responsive for `compose up -d`, `ps`, `logs`, `stop`, and `wait`.
+        if (st.runs[i].attach_fd < 0 && st.runtime_kernel.len() > 0 && st.runtime_base_path.len() > 0) {
+            let exe_buf = Vec.filled<u8>(4096, 0)
+            let exe_len = PortChildNative.self_exe(mut exe_buf.items.slice_mut(0, 4096))
+            if (exe_len > 0) {
+                let exe_path = std.text.from_utf8_slice(exe_buf.items.slice(0, exe_len.to_u64())) catch { _ => "" }
+                let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid executable path")) }
+                let c_img = std.ffi.CStr.from_str(st.runtime_kernel) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid kernel path")) }
+                let c_base = std.ffi.CStr.from_str(st.runtime_base_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid base path")) }
+                let c_state = std.ffi.CStr.from_str(st.runtime_state_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid state path")) }
+                let c_ref = std.ffi.CStr.from_str(st.runs[i].image.digest) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid image digest")) }
+                let c_adapter = std.ffi.CStr.from_str(st.runtime_adapter) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid adapter path")) }
+                let arg_count = st.runs[i].args.len().to_u32()
+                let args_encoded = encode_null_args(st.runs[i].args.clone())
+                let binds_buf = std.bytes.Bytes.with_capacity(256)
+                for bi in 0..st.runs[i].binds.len() {
+                    let b = st.runs[i].binds[bi]
+                    let mode = if (b.read_only) { "ro" } else { "rw" }
+                    binds_buf.push_str("${b.tag}|${b.source}|${b.target}|$mode\n")
+                }
+                let binds_str = binds_buf.to_str() catch { _ => "" }
+                let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
+                let _ = PortChildNative.setenv_binds(c_binds)
+                let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = "${st.runtime_state_path}.ba-${id_tag}.vsock.sock"
+                let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
+                let _ = PortChildNative.setenv_vsock_uds(c_uds)
+                let dns_str = build_container_dns_env(st, id.clone())
+                let c_dns = std.ffi.CStr.from_str(dns_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid dns env")) }
+                let _ = PortChildNative.setenv_dns(c_dns)
+                let relay_sock = ensure_network_relay(mut st, exe_path.clone(), id.clone())
+                let c_relay = std.ffi.CStr.from_str(relay_sock) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid relay socket path")) }
+                let _ = PortChildNative.setenv_net_sock(c_relay)
+                let self_ip = container_self_ip(st, id.clone())
+                let c_self_ip = std.ffi.CStr.from_str(self_ip) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid self IP")) }
+                let _ = PortChildNative.setenv_self_ip(c_self_ip)
+                let pid: i32 = -1
+                let out_fd: i32 = -1
+                let err_fd: i32 = -1
+                let rc = PortChildNative.spawn(
+                    c_exe, c_img, c_base, c_state, c_ref, c_adapter,
+                    0, 0,
+                    args_encoded.view_of(), arg_count,
+                    mut pid, mut out_fd, mut err_fd,
+                )
+                if (rc != 0 || pid <= 0) {
+                    return .Some(json_err("500 Internal Server Error", "failed to launch detached guest child"))
+                }
+                st.runs[i].vsock_uds = uds_path
+                st.runs[i].child_pid = pid
+                st.runs[i].child_stdout_fd = out_fd
+                st.runs[i].child_stderr_fd = err_fd
+                st.runs[i].child_stderr_text = ""
+                st.runs[i].published_port = 0
+                st.containers[container].state = "running"
+                let attempts: u32 = 0
+                while (attempts < 5) {
+                    let (eof_o, _) = drain_child_pipe(st.runs[i].child_stdout_fd, mut st.runs[i].stdout)
+                    if (eof_o && st.runs[i].child_stdout_fd >= 0) {
+                        let _ = BaNative.runtime_close(st.runs[i].child_stdout_fd)
+                        st.runs[i].child_stdout_fd = -1
+                    }
+                    let (eof_e, text) = drain_child_pipe(st.runs[i].child_stderr_fd, mut st.runs[i].stderr)
+                    if (text.len() > 0) { st.runs[i].child_stderr_text.push(text) }
+                    if (eof_e && st.runs[i].child_stderr_fd >= 0) {
+                        let _ = BaNative.runtime_close(st.runs[i].child_stderr_fd)
+                        st.runs[i].child_stderr_fd = -1
+                    }
+                    let code: i32 = 0
+                    let w = PortChildNative.wait_nb(pid, mut code)
+                    if (w == 1 || w < 0) {
+                        let final_code = if (w == 1) { code } else { 125 }
+                        finish_published_run(mut st, i, final_code)
+                        return .Some(http_resp("204 No Content", "text/plain", ""))
+                    }
+                    PortChildNative.ms_sleep(40)
+                    attempts += 1
+                }
+                return .Some(http_resp("204 No Content", "text/plain", ""))
+            }
+        }
+        let execution = {
+            let image = st.runs[i].image.clone()
+            let args = st.runs[i].args.clone()
+            let binds = st.runs[i].binds.clone()
+            let base = st.runtime_base.clone()
+            run_verified_oci_capture_binds(st.runtime_kernel.clone(), base.view_of(), image.layout, image.reference,
+                image.digest, args.items.slice_mut(0, args.len()), binds.view_of())
+        }
+        match (execution) {
+            .Ok(result) => {
+                st.runs[i].status = result.status.to_i32()
+                st.runs[i].stdout = result.stdout.clone()
+                st.runs[i].stderr = result.stderr.clone()
+            },
+            .Err(message) => {
+                st.runs[i].status = 125
+                let bytes = std.bytes.of_str("$message\n")
+                st.runs[i].stderr = std.bytes.Bytes.from_vec(move bytes)
+            },
+        }
+        st.containers[container].state = "exited"
+        if (st.runs[i].attach_fd >= 0) {
+            one_shot_send_logs(st.runs[i].attach_fd, st.runs[i])
+            let _ = BaNative.runtime_close(st.runs[i].attach_fd)
+            st.runs[i].attach_fd = -1
+        }
+        if (st.runs[i].wait_fd >= 0) {
+            let code = st.runs[i].status
+            let response = std.bytes.of_str(if (st.runs[i].wait_libpod) { "$code" } else { "{\"StatusCode\":$code}" })
+            let _ = BaNative.runtime_send(st.runs[i].wait_fd, response.view_of())
+            let _ = BaNative.runtime_close(st.runs[i].wait_fd)
+            st.runs[i].wait_fd = -1
+            if (st.runs[i].auto_remove) {
+                let _ = st.runs.remove(i) catch { _ => return .Some(json_err("500 Internal Server Error", "could not remove runtime record")) }
+                let _ = handle_docker_http(mut st, "DELETE", "/containers/$id", "")
+            }
+        }
+        return .Some(http_resp("204 No Content", "text/plain", ""))
+    }
+    if ((action == "/stop" || action == "/kill") && method == "POST") {
+        if (st.runs[i].child_pid > 0) {
+            let sig = if (action == "/kill") { 9 } else { 15 }
+            let _ = stop_published_run(mut st, i, sig)
+            return .Some(http_resp("204 No Content", "text/plain", ""))
+        }
+        if (st.containers[container].state != "running") {
+            return .Some(http_resp("304 Not Modified", "text/plain", ""))
+        }
+        st.containers[container].state = "exited"
+        return .Some(http_resp("204 No Content", "text/plain", ""))
+    }
+    if (action == "/logs" && method == "GET") {
+        poll_active_runs(mut st)
+        let reply = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: close\r\n\r\n")
+        let _ = BaNative.runtime_send(fd, reply.view_of())
+        one_shot_send_logs(fd, st.runs[i])
+        return .Some("")
+    }
+    if (action == "/json" && method == "GET") {
+        poll_active_runs(mut st)
+        let canonical = "/containers/$id/json"
+        let response = handle_docker_http(mut st, "GET", canonical, "")
+        let split = response.find("\r\n\r\n") catch { _ => return .Some(response.clone()) }
+        let code = st.runs[i].status
+        let body = if (st.runs[i].port_spec is .Some(spec)) {
+            let running = st.runs[i].child_pid > 0
+            inject_inspect_ports(
+                response[split + 4..response.len()].clone(),
+                spec,
+                st.runs[i].published_port,
+                running,
+                code,
+            )
+        } else {
+            std.text.replace(response[split + 4..response.len()].clone(), "\"ExitCode\":0", "\"ExitCode\":$code")
+        }
+        return .Some(http_resp("200 OK", "application/json", body))
+    }
+    if (action == "" && method == "DELETE") {
+        let force = is_query_true(raw_path, "force")
+        if (st.runs[i].child_pid > 0 && !force) {
+            return .Some(json_err("409 Conflict", "cannot remove running container without force=1"))
+        }
+        if (st.runs[i].child_pid > 0) {
+            let _ = stop_published_run(mut st, i, 15)
+        }
+        remove_container_endpoints(mut st, id.clone())
+        if (st.runs[i].attach_fd >= 0) { let _ = BaNative.runtime_close(st.runs[i].attach_fd) }
+        if (st.runs[i].wait_fd >= 0) {
+            let reply = std.bytes.of_str(if (st.runs[i].wait_libpod) { "125" }
+                else { "{\"StatusCode\":125,\"Error\":{\"Message\":\"container removed\"}}" })
+            let _ = BaNative.runtime_send(st.runs[i].wait_fd, reply.view_of())
+            let _ = BaNative.runtime_close(st.runs[i].wait_fd)
+        }
+        let _ = st.runs.remove(i) catch { _ => return .Some(json_err("500 Internal Server Error", "could not remove runtime record")) }
+        let response = handle_docker_http(mut st, method, "/containers/$id", body)
+        if (libpod && response.starts_with("HTTP/1.1 204")) {
+            return .Some(http_resp("200 OK", "application/json", "[{\"Id\":\"$id\"}]"))
+        }
+        return .Some(response)
+    }
+    .Some(json_err("501 Not Implemented", "operation is unsupported for one-shot guests"))
+}
+
+priv fn build_docker_stream_frame(stream_type: u8, data: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let n = data.len()
+    out.push(stream_type)
+    out.push(0)
+    out.push(0)
+    out.push(0)
+    out.push(((n >> 24) & 255).to_u8())
+    out.push(((n >> 16) & 255).to_u8())
+    out.push(((n >> 8) & 255).to_u8())
+    out.push((n & 255).to_u8())
+    for b in data { out.push(b) }
+    out
+}
+
+priv fn try_exec_http(mut st: EngineState, fd: i32, method: str, path: str, body: str) -> Option<str> needs { BaNative, PortChildNative, std.mem.Arena } {
+    // POST /containers/{id}/exec or /libpod/containers/{id}/exec
+    if (method == "POST" && path.ends_with("/exec") &&
+        (path.starts_with("/containers/") || path.starts_with("/libpod/containers/"))) {
+        let prefix_len = if (path.starts_with("/libpod/")) { 19 } else { 12 }
+        let cid_part = path[prefix_len..(path.len() - 5)]
+        let .Some(cidx_val) = find_container_idx(st, cid_part) else {
+            return .Some(json_err("404 Not Found", "no such container"))
+        }
+        if (st.containers[cidx_val].state != "running") {
+            return .Some(json_err("409 Conflict", "container is not running"))
+        }
+        let cid = st.containers[cidx_val].id.clone()
+        let cfg = std.json.Cursor.new(std.bytes.of_str(body).view_of())
+        let cmd_args = match (cfg.opt_field("Cmd") catch { _ => .None }) {
+            .Some(command) => command.decode<Vec<str>>() catch { _ => Vec.new<str>() },
+            .None => Vec.new<str>(),
+        }
+        let cmdline = if (cmd_args.len() > 0) {
+            let joined = ""
+            for i in 0..cmd_args.len() {
+                if (i > 0) { joined.push(" ") }
+                joined.push(cmd_args[i])
+            }
+            joined
+        } else {
+            "true"
+        }
+        let is_tty = (cfg.bool_or("Tty", false) catch { _ => false }) || (cfg.bool_or("terminal", false) catch { _ => false })
+        let exec_id = "exec-${st.next_seq}"
+        let stream_id = (100 + st.next_seq).to_u32()
+        st.next_seq = st.next_seq + 1
+        st.execs.push(ExecRec {
+            id: exec_id.clone(),
+            container_id: cid,
+            stream_id: stream_id,
+            cmd: cmdline,
+            tty: is_tty,
+            running: false,
+            exit_code: 0,
+            stdout: std.bytes.Bytes.new(),
+            stderr: std.bytes.Bytes.new(),
+        })
+        return .Some(http_resp("201 Created", "application/json", "{\"Id\":\"$exec_id\"}"))
+    }
+
+    // POST /exec/{id}/start or /libpod/exec/{id}/start
+    if (method == "POST" && path.ends_with("/start") &&
+        (path.starts_with("/exec/") || path.starts_with("/libpod/exec/"))) {
+        let prefix_len = if (path.starts_with("/libpod/")) { 13 } else { 6 }
+        let eid = path[prefix_len..(path.len() - 6)]
+        let found: Option<u64> = .None
+        for i in 0..st.execs.len() {
+            if (st.execs[i].id == eid) { found = .Some(i); break }
+        }
+        let .Some(ei) = found else {
+            return .Some(json_err("404 Not Found", "no such exec instance"))
+        }
+        let cid = st.execs[ei].container_id.clone()
+        let .Some(cidx_exec) = find_container_idx(st, cid) else {
+            return .Some(json_err("404 Not Found", "no such container"))
+        }
+        if (st.containers[cidx_exec].state != "running") {
+            return .Some(json_err("409 Conflict", "container is not running"))
+        }
+        let uds_path = ""
+        for r in st.runs {
+            if (r.id == cid || r.id.starts_with(cid) || cid.starts_with(r.id)) {
+                uds_path = r.vsock_uds.clone()
+                break
+            }
+        }
+        if (uds_path.len() == 0) {
+            return .Some(json_err("409 Conflict", "container does not have an active BAV1 exec socket"))
+        }
+        let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
+        let c_cmd = std.ffi.CStr.from_str(st.execs[ei].cmd) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid exec command")) }
+        let out_buf = Vec.filled<u8>(65536, 0)
+        let err_buf = Vec.filled<u8>(65536, 0)
+        let out_len: u64 = 0
+        let err_len: u64 = 0
+        let exit_code: i32 = 0
+        st.execs[ei].running = true
+        let rc = PortChildNative.exec_bav1(
+            c_uds, st.execs[ei].stream_id, 1, 0, 0, c_cmd,
+            mut out_buf.items.slice_mut(0, 65536), mut out_len,
+            mut err_buf.items.slice_mut(0, 65536), mut err_len,
+            mut exit_code,
+        )
+        st.execs[ei].running = false
+        if (rc != 0) {
+            return .Some(json_err("502 Bad Gateway", "guest BAV1 exec failed"))
+        }
+        st.execs[ei].exit_code = exit_code
+        let out_slice = out_buf.items.slice(0, out_len)
+        let err_slice = err_buf.items.slice(0, err_len)
+        let out_vec = Vec.new<u8>()
+        for b in out_slice { out_vec.push(b) }
+        st.execs[ei].stdout = std.bytes.Bytes.from_vec(move out_vec)
+        let err_vec = Vec.new<u8>()
+        for b in err_slice { err_vec.push(b) }
+        st.execs[ei].stderr = std.bytes.Bytes.from_vec(move err_vec)
+
+        let is_libpod = path.starts_with("/libpod/")
+        let is_tty = st.execs[ei].tty
+        let use_mux = exec_stream_use_mux(is_libpod, is_tty)
+        let content_type = exec_stream_content_type(is_libpod, is_tty)
+        let payload = Vec.new<u8>()
+        if (use_mux) {
+            if (out_len > 0) {
+                let f = build_docker_stream_frame(1, out_buf.items.slice(0, out_len))
+                for b in f { payload.push(b) }
+            }
+            if (err_len > 0) {
+                let f = build_docker_stream_frame(2, err_buf.items.slice(0, err_len))
+                for b in f { payload.push(b) }
+            }
+        } else {
+            if (out_len > 0) {
+                for b in out_buf.items.slice(0, out_len) { payload.push(b) }
+            }
+            if (err_len > 0) {
+                for b in err_buf.items.slice(0, err_len) { payload.push(b) }
+            }
+        }
+        let header = std.bytes.of_str("HTTP/1.1 101 UPGRADED\r\nContent-Type: $content_type\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+        if (BaNative.runtime_send(fd, header.view_of()) == 0 && payload.len() > 0) {
+            let _ = BaNative.runtime_send(fd, payload.items.slice(0, payload.len()))
+        }
+        return .Some("")
+    }
+
+    // POST /libpod/exec/{id}/remove
+    if (method == "POST" && path.starts_with("/libpod/exec/") && path.ends_with("/remove")) {
+        let eid = path[13..(path.len() - 7)]
+        for i in 0..st.execs.len() {
+            if (st.execs[i].id == eid) {
+                let _ = st.execs.remove(i) catch { _ => return .Some(json_err("500 Internal Server Error", "could not remove exec")) }
+                return .Some(http_resp("204 No Content", "text/plain", ""))
+            }
+        }
+        return .Some(json_err("404 Not Found", "no such exec instance"))
+    }
+
+    // GET /exec/{id}/json or /libpod/exec/{id}/json
+    if (method == "GET" && path.ends_with("/json") &&
+        (path.starts_with("/exec/") || path.starts_with("/libpod/exec/"))) {
+        let prefix_len = if (path.starts_with("/libpod/")) { 13 } else { 6 }
+        let eid = path[prefix_len..(path.len() - 5)]
+        for e in st.execs {
+            if (e.id == eid) {
+                let run_s = if (e.running) { "true" } else { "false" }
+                let json = "{\"ID\":\"${e.id}\",\"Running\":$run_s,\"ExitCode\":${e.exit_code},\"ContainerID\":\"${e.container_id}\"}"
+                return .Some(http_resp("200 OK", "application/json", json))
+            }
+        }
+        return .Some(json_err("404 Not Found", "no such exec instance"))
+    }
+
+    .None
 }

@@ -3,7 +3,7 @@ namespace bloodainer
 /// Spec-compliant Flattened Device Tree (FDT / DTB v17) builder written in pure Blood.
 /// Generates a real ARM64 Linux boot DTB covering `/chosen`, `/memory@<ram_base>`,
 /// `/cpus`, `/psci`, `/intc` (GICv3), `/clk` (`fixed-clock`), `/pl011` (`arm,pl011` +
-/// `arm,primecell`), and `/timer` (`IRQ_TYPE_LEVEL_LOW`).
+/// `arm,primecell`), and `/timer` (`IRQ_TYPE_LEVEL_HIGH`).
 pub struct FdtBuilder {
     pub structs: std.bytes.Bytes
     pub strings: std.bytes.Bytes
@@ -158,8 +158,16 @@ pub fn FdtBuilder.finish(mut f: FdtBuilder) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// Builds a complete ARM64 Linux VM Device Tree for Apple Silicon `Hypervisor.framework`.
-pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdline: str) -> Vec<u8> {
+/// Builds a complete ARM64 Linux VM Device Tree for Apple Silicon `Hypervisor.framework`
+/// with optional initramfs range (`linux,initrd-start` / `linux,initrd-end` when `initrd_end > initrd_start`).
+pub fn build_arm64_linux_dtb_with_initrd(
+    ram_base: u64,
+    ram_size: u64,
+    num_cpus: u32,
+    cmdline: str,
+    initrd_start: u64,
+    initrd_end: u64,
+) -> Vec<u8> {
     let f = FdtBuilder.new()
     f.begin_node("")
     f.prop_str("compatible", "linux,dummy-virt")
@@ -171,6 +179,10 @@ pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdlin
     f.begin_node("chosen")
     f.prop_str("bootargs", cmdline)
     f.prop_str("stdout-path", "/pl011@09000000")
+    if (initrd_end > initrd_start) {
+        f.prop_u32("linux,initrd-start", initrd_start.to_u32())
+        f.prop_u32("linux,initrd-end", initrd_end.to_u32())
+    }
     f.end_node()
 
     // /memory@<ram_base> (unit address dynamically matches reg!)
@@ -234,15 +246,15 @@ pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdlin
     f.prop_str_list2("clock-names", "uartclk", "apb_pclk")
     f.end_node()
 
-    // /timer (ARM generic timer; PPIs use IRQ_TYPE_LEVEL_LOW = 8 per ARM64 GICv3 spec)
+    // /timer (ARM generic timer; PPIs use IRQ_TYPE_LEVEL_HIGH = 4 per ARM64 GICv3 spec)
     f.begin_node("timer")
     f.prop_str("compatible", "arm,armv8-timer")
     f.prop_empty("always-on")
     let t_irqs = std.bytes.Bytes.with_capacity(48)
-    t_irqs.push_u32_be(1); t_irqs.push_u32_be(13); t_irqs.push_u32_be(8)
-    t_irqs.push_u32_be(1); t_irqs.push_u32_be(14); t_irqs.push_u32_be(8)
-    t_irqs.push_u32_be(1); t_irqs.push_u32_be(11); t_irqs.push_u32_be(8)
-    t_irqs.push_u32_be(1); t_irqs.push_u32_be(10); t_irqs.push_u32_be(8)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(13); t_irqs.push_u32_be(4)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(14); t_irqs.push_u32_be(4)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(11); t_irqs.push_u32_be(4)
+    t_irqs.push_u32_be(1); t_irqs.push_u32_be(10); t_irqs.push_u32_be(4)
     f.prop_bytes("interrupts", t_irqs.view_of())
     f.end_node()
 
@@ -286,6 +298,48 @@ pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdlin
     f.prop_empty("dma-coherent")
     f.end_node()
 
+    // /virtio_mmio@0a004000..0a007000 (4 virtio-fs v2 opt-in project bind mounts, SPI 52..55 = IRQ 20..23)
+    f.begin_node("virtio_mmio@0a004000")
+    f.prop_str("compatible", "virtio,mmio")
+    f.prop_u64_pair("reg", 0x0a004000, 0x00001000)
+    let v4_irqs = std.bytes.Bytes.with_capacity(12)
+    v4_irqs.push_u32_be(0); v4_irqs.push_u32_be(20); v4_irqs.push_u32_be(1)
+    f.prop_bytes("interrupts", v4_irqs.view_of())
+    f.prop_empty("dma-coherent")
+    f.end_node()
+
+    f.begin_node("virtio_mmio@0a005000")
+    f.prop_str("compatible", "virtio,mmio")
+    f.prop_u64_pair("reg", 0x0a005000, 0x00001000)
+    let v5_irqs = std.bytes.Bytes.with_capacity(12)
+    v5_irqs.push_u32_be(0); v5_irqs.push_u32_be(21); v5_irqs.push_u32_be(1)
+    f.prop_bytes("interrupts", v5_irqs.view_of())
+    f.prop_empty("dma-coherent")
+    f.end_node()
+
+    f.begin_node("virtio_mmio@0a006000")
+    f.prop_str("compatible", "virtio,mmio")
+    f.prop_u64_pair("reg", 0x0a006000, 0x00001000)
+    let v6_irqs = std.bytes.Bytes.with_capacity(12)
+    v6_irqs.push_u32_be(0); v6_irqs.push_u32_be(22); v6_irqs.push_u32_be(1)
+    f.prop_bytes("interrupts", v6_irqs.view_of())
+    f.prop_empty("dma-coherent")
+    f.end_node()
+
+    f.begin_node("virtio_mmio@0a007000")
+    f.prop_str("compatible", "virtio,mmio")
+    f.prop_u64_pair("reg", 0x0a007000, 0x00001000)
+    let v7_irqs = std.bytes.Bytes.with_capacity(12)
+    v7_irqs.push_u32_be(0); v7_irqs.push_u32_be(23); v7_irqs.push_u32_be(1)
+    f.prop_bytes("interrupts", v7_irqs.view_of())
+    f.prop_empty("dma-coherent")
+    f.end_node()
+
     f.end_node()
     f.finish()
+}
+
+/// Builds a complete ARM64 Linux VM Device Tree without an initramfs.
+pub fn build_arm64_linux_dtb(ram_base: u64, ram_size: u64, num_cpus: u32, cmdline: str) -> Vec<u8> {
+    build_arm64_linux_dtb_with_initrd(ram_base, ram_size, num_cpus, cmdline, 0, 0)
 }

@@ -1,0 +1,63 @@
+namespace bloodainer
+
+test "sleep/wake clock sync computes exact forward and backward drift" {
+    let d1 = compute_clock_sync(10000000000, 7000000000)
+    assert(d1.drift_ns == 3000000000)
+    assert(d1.guest_behind == true)
+    assert(d1.needs_step == true)
+
+    let d2 = compute_clock_sync(10000000000, 10200000000)
+    assert(d2.drift_ns == 200000000)
+    assert(d2.guest_behind == false)
+    assert(d2.needs_step == false)
+}
+
+test "60s idle VM sleep fires only at 0 running containers and resets on start" {
+    let st = ControllerState.initial(.RemapZero)
+    let t_idle_59 = Telemetry {
+        host_pressure: .Normal,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 0,
+        guest_inactive_file_mib: 64,
+        guest_slab_reclaim_mib: 16,
+        guest_balloon_mib: 0,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 59,
+        running_containers: 0,
+    }
+    let (_, a59) = step_reclaim(st, t_idle_59)
+    assert(a59.sleep_vm == false)
+
+    let t_idle_60 = Telemetry {
+        host_pressure: .Normal,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 0,
+        guest_inactive_file_mib: 64,
+        guest_slab_reclaim_mib: 16,
+        guest_balloon_mib: 0,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 60,
+        running_containers: 0,
+    }
+    let (_, a60) = step_reclaim(st, t_idle_60)
+    assert(a60.sleep_vm == true)
+    assert(a60.reason == "idle_sleep")
+
+    // Starting a container resets idle sleep immediately
+    let t_active = Telemetry {
+        host_pressure: .Normal,
+        guest_total_mib: 4096,
+        guest_active_anon_mib: 128,
+        guest_inactive_file_mib: 64,
+        guest_slab_reclaim_mib: 16,
+        guest_balloon_mib: 0,
+        psi_some_bps: 0,
+        psi_full_bps: 0,
+        idle_secs: 60,
+        running_containers: 1,
+    }
+    let (_, aa) = step_reclaim(st, t_active)
+    assert(aa.sleep_vm == false)
+}

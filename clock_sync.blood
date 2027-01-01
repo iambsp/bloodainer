@@ -1,0 +1,33 @@
+namespace bloodainer
+
+/// Result of comparing host wall-clock time to guest wall-clock time after
+/// macOS sleep/wake so the guest agent can step or slew its clock cleanly.
+@derive(Copy, std.Eq)
+pub struct ClockSyncDelta {
+    /// Absolute drift magnitude in nanoseconds.
+    pub drift_ns: u64
+    /// True when the guest clock is behind the host (needs forward step).
+    pub guest_behind: bool
+    /// True when drift exceeds the 500 ms step threshold.
+    pub needs_step: bool
+}
+
+/// Computes the exact clock drift between host and guest wall-clock timestamps (ns).
+pub fn compute_clock_sync(host_wall_ns: u64, guest_wall_ns: u64) -> ClockSyncDelta {
+    let step_threshold_ns: u64 = 500000000 // 500 ms
+    if (host_wall_ns >= guest_wall_ns) {
+        let d = host_wall_ns - guest_wall_ns
+        ClockSyncDelta {
+            drift_ns: d,
+            guest_behind: true,
+            needs_step: d >= step_threshold_ns,
+        }
+    } else {
+        let d = guest_wall_ns - host_wall_ns
+        ClockSyncDelta {
+            drift_ns: d,
+            guest_behind: false,
+            needs_step: d >= step_threshold_ns,
+        }
+    }
+}

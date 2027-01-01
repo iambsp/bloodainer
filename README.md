@@ -4,7 +4,7 @@
 
 Designed from the ground up for **8 GB M1/M-series Macs** with zero bloat, owner-only security, deterministic zero-allocation memory management, and live dynamic memory release via **`RemapZero`** (`hv_vm_unmap` → `MAP_PRIVATE | MAP_ANON | MAP_FIXED` → `hv_vm_map`).
 
-> **Status: Early Alpha (v0.9.5 Foundation)** — Real `Hypervisor.framework` guest execution, PL011 MMIO console, hardware GICv3, **all 4 `virtio-mmio` v2 devices verified live on M1 HVF** (`virtio-balloon` bit-5 `RemapZero`, `virtio-blk` v1.2 `READ`/`WRITE`/`FLUSH`/`DISCARD` → APFS `F_PUNCHHOLE`, `virtio-vsock` v2 `OP_REQUEST`→`OP_RESPONSE` + SPI 50, `virtio-net` v2 probe/MAC/`VERSION_1` + SPI 51), pure-Blood ARM64 DTB v17 builder, fail-closed HTTPS/TLS + CommonCrypto `oci-fetch`, rootless OCI runtime spec v1.2 generator, hardened rootless Docker Engine API v1.45+, and `5.2 GiB/s` `kqueue` reactor are **built, tested, and verified on M1**. Full ARM64 Linux kernel boot with guest PID 1 (`clone3`/`overlayfs`/`seccomp`) and end-to-end container image execution are **pending for v1.0.0** (see [Honest Status & Roadmap](#honest-status--roadmap)).
+> **Status: Early Alpha (v0.9.5 + M1–M5 Progress)** — Real `Hypervisor.framework` guest execution, PL011 rev3 MMIO console, hardware GICv3, **all 4 `virtio-mmio` v2 devices verified live on M1 HVF**, **real ARM64 Linux `6.18.71-0-virt` booted to userspace PID 1** (loaded `virtio_mmio.ko` + `virtio_balloon.ko` from 801 KiB Alpine initramfs), multiplexed 64-stream `virtio-vsock` bridge, rootless `virtio-net` ARP/port-forward/DNS foundation, `virtio-fs` `/Users/<user>` allowlist + `O_NOFOLLOW` opener, OCI Bearer auth + `linux/arm64` selector + tar path safety, sleep/wake clock sync + 60s idle VM sleep tests, Docker multiplexed log framing + guest agent command bridge, and `docs/ARCHITECTURE.md` are **built, tested (`29/29`), and verified on M1**. See [Remaining for `v1.0.0` GA](#honest-status--roadmap) below.
 
 ---
 
@@ -50,6 +50,29 @@ The installer verifies macOS `arm64`, downloads the release tarball and `SHA256S
 | `bloodainer simulate` | Simulate the zero-alloc 3-tier memory reclaim controller |
 | `bloodainer docker-api <sock> [state.tsv]` | Run the hardened rootless Docker Engine API v1.45+ daemon |
 | `bloodainer serve <sock>` | Run the `kqueue` + `writev` framed JSON RPC UDS reactor |
+| `bloodainer images [-q]` | List local images from the private service (`BLOODAINER_HOST`, `DOCKER_HOST`, or `$HOME/.bloodainer/docker.sock`) |
+| `bloodainer ps [-a] [-q]` | List containers from the private service |
+| `bloodainer run [-d] [--rm] [--name N] [-p host:guest] [-v src:dst[:ro\|rw]] [-e K=V] <image> [cmd...]` | Create, start, stream demultiplexed stdout/stderr, and wait on a container |
+| `bloodainer inspect <container-or-image>...` | Inspect container or image JSON from the private service |
+| `bloodainer logs <container>` | Fetch and demultiplex container stdout and stderr |
+| `bloodainer exec <container> <cmd> [args...]` | Execute a command via `/containers/{id}/exec` (returns clear error on one-shot VM daemons without exec) |
+| `bloodainer stop [-t seconds] <container>...` | Stop one or more containers |
+| `bloodainer wait <container>...` | Wait for containers and print exit status code |
+| `bloodainer rm [-f] <container>...` | Remove one or more containers |
+| `bloodainer pull <image[:tag]>` | Pull an image via the private service (legacy 7-arg direct pull also preserved) |
+| `bloodainer build [-t tag] [-f Dockerfile] <context>` | Build via the private service (legacy 5-arg scratch OCI build also preserved) |
+
+### User-Local Setup & Lifecycle (`scripts/setup-local.sh`)
+
+```sh
+scripts/setup-local.sh setup   # Verify/fetch pinned kernel & BusyBox, build workload initramfs, build & sign binary into $HOME/.bloodainer
+scripts/setup-local.sh start   # Start private rootless daemon (0600 socket at $HOME/.bloodainer/docker.sock)
+eval "$(scripts/setup-local.sh env)"
+bloodainer images
+scripts/setup-local.sh stop    # Stop daemon cleanly (no idle daemon left behind)
+```
+
+Dependencies: macOS 15+ Apple Silicon, `blood 0.0.26`, `codesign`, `shasum`, `tar`, `gzip`, `cpio`, `python3`, and `curl` (offline repeats use `BLOODAINER_OFFLINE=1`). Optional `BLOODAINER_CACHE_SRC=<dir>` seeds verified APKs locally without network access.
 
 ---
 

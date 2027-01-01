@@ -1,0 +1,42 @@
+namespace bloodainer
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ImageNative, ImageRegistryNative, std.mem.Arena } {
+        let args = std.os.args()
+        if (args.len() == 7 && args[0] == "pull") {
+            if (args[6] != "directory" && args[6] != "digest") {
+                std.sys.Stdio.eprintln("pull output mode must be directory or digest")
+                return 2
+            }
+            match (pull_dockerhub_oci(args[1], args[2], args[3], args[4], args[5], args[6] == "digest")) {
+                .Ok(image) => {
+                    let registry = image.registry_digest
+                    let manifest = image.manifest_digest
+                    let path = image.layout
+                    let hits = image.layer_cache_hits
+                    std.sys.Stdio.write_out("registry=$registry\nmanifest=$manifest\nlayout=$path\nlayer_cache_hits=$hits\n") catch { _ => () }
+                    return 0
+                }
+                .Err(message) => {
+                    std.sys.Stdio.eprintln(message)
+                    return 1
+                }
+            }
+        }
+        if (args.len() != 4) {
+            std.sys.Stdio.eprintln("usage: bloodainer-image-build CONTEXT RECIPE OUTPUT REF")
+            std.sys.Stdio.eprintln("usage: bloodainer-image-build pull REPOSITORY SELECTOR OUTPUT REF CACHE directory|digest")
+            return 2
+        }
+        match (build_scratch_oci(args[0], args[1], args[2], args[3])) {
+            .Ok(digest) => {
+                std.sys.Stdio.write_out("$digest\n") catch { _ => () }
+                0
+            }
+            .Err(message) => {
+                std.sys.Stdio.eprintln(message)
+                1
+            }
+        }
+    }
+}

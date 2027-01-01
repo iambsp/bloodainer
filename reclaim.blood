@@ -34,7 +34,19 @@ pub struct ControllerState {
     pub warn_streak: u64
     pub total_reclaimed_mib: u64
     pub total_balloon_mib: u64
+    /// Legacy counter kept for backward compatibility with existing tests.
+    /// Prefer `oom_events_observed` and `killed_groups_observed`; never infer avoided OOMs.
     pub oom_kills_avoided: u64
+    /// Monotonic telemetry generation accepted by the controller (0 = none yet).
+    pub generation: u64
+    /// Configured memory limit in MiB, kept separate from effective limit after ballooning.
+    pub configured_limit_mib: u64
+    /// Effective memory limit in MiB (`guest_total_mib - guest_balloon_mib`).
+    pub effective_limit_mib: u64
+    /// Exact count of OOM events observed from guest/cgroup telemetry.
+    pub oom_events_observed: u64
+    /// Exact count of killed cgroups observed from guest/cgroup telemetry.
+    pub killed_groups_observed: u64
 }
 
 pub fn ControllerState.initial(mode: ReclaimMode) -> ControllerState {
@@ -45,6 +57,11 @@ pub fn ControllerState.initial(mode: ReclaimMode) -> ControllerState {
         total_reclaimed_mib: 0,
         total_balloon_mib: 0,
         oom_kills_avoided: 0,
+        generation: 0,
+        configured_limit_mib: 0,
+        effective_limit_mib: 0,
+        oom_events_observed: 0,
+        killed_groups_observed: 0,
     }
 }
 
@@ -82,6 +99,11 @@ pub fn step_reclaim(prev: ControllerState, t: Telemetry) -> (ControllerState, Re
     let next = prev
     // Sync tracked balloon to authoritative guest telemetry to prevent drift.
     next.total_balloon_mib = t.guest_balloon_mib
+    // Keep configured vs effective limit distinct: only seed configured_limit_mib when unset.
+    if (next.configured_limit_mib == 0) {
+        next.configured_limit_mib = t.guest_total_mib
+    }
+    next.effective_limit_mib = sat_sub(t.guest_total_mib, t.guest_balloon_mib)
 
     // Protect active working set with ~15% headroom (x * 3 / 20) + 192 MiB kernel reserve.
     let headroom = (t.guest_active_anon_mib / 20) * 3
@@ -229,6 +251,7 @@ pub fn step_reclaim(prev: ControllerState, t: Telemetry) -> (ControllerState, Re
                 0
             }
             next.total_balloon_mib = sat_add(t.guest_balloon_mib, inflate)
+            next.effective_limit_mib = sat_sub(t.guest_total_mib, next.total_balloon_mib)
             (next, ReclaimAction {
                 cgroup_reclaim_mib: cache_target,
                 protect_memory_low_mib: protect_low,
@@ -241,4 +264,133 @@ pub fn step_reclaim(prev: ControllerState, t: Telemetry) -> (ControllerState, Re
             })
         }
     }
+}
+
+/// Generation-guarded reclaim step. Rejects stale or non-monotonic generation
+/// telemetry (`gen == 0` or `gen <= prev.generation` once initialized) with zero
+/// reclaim/balloon/sleep action and unchanged controller state.
+pub fn step_reclaim_gen(prev: ControllerState, gen: u64, t: Telemetry) -> (ControllerState, ReclaimAction) {
+    if (gen == 0 || (prev.generation > 0 && gen <= prev.generation)) {
+        return (prev, ReclaimAction {
+            cgroup_reclaim_mib: 0,
+            protect_memory_low_mib: 0,
+            balloon_inflate_mib: 0,
+            balloon_deflate_mib: 0,
+            sleep_vm: false,
+            pause_background: false,
+            host_mode: prev.mode,
+            reason: "stale_generation",
+        })
+    }
+    let (next, action) = step_reclaim(prev, t)
+    let updated = next
+    updated.generation = gen
+    (updated, action)
+}
+
+/// Record exact observed OOM events and killed cgroups (saturating add).
+/// Never infers avoided OOMs from balloon deflation or reclaim actions.
+pub fn record_observed_oom(prev: ControllerState, oom_events: u64, killed_groups: u64) -> ControllerState {
+    let next = prev
+    next.oom_events_observed = sat_add(next.oom_events_observed, oom_events)
+    next.killed_groups_observed = sat_add(next.killed_groups_observed, killed_groups)
+    next
+}
+
+/// Gate free-page reporting using a trusted, timestamped guest PSI sample.
+/// The native caller owns the byte budget and must discard stale or absent samples.
+@export("ba_report_psi_allowance")
+pub fn report_psi_allowance(now_ns: u64, sample_ns: u64, some_bps: u32, full_bps: u32, mut retry_ns: u64) -> u64 {
+    if (sample_ns == 0 || sample_ns > now_ns || now_ns - sample_ns > 6000000000) {
+        return 0
+    }
+    if (some_bps >= 300 || full_bps >= 200) {
+        let deadline = sat_add(sample_ns, 20000000000)
+        retry_ns = std.num.max(retry_ns, deadline)
+        return 0
+    }
+    if (retry_ns > 0 && (now_ns < retry_ns || some_bps >= 100 || full_bps >= 50)) {
+        return 0
+    }
+    retry_ns = 0
+    32 * 1024 * 1024
+}
+
+/// Trusted guest-agent telemetry sample delivered over an independent vsock channel
+/// (port 1026), separate from workload stdio/control streams.
+@derive(Copy, std.Eq)
+pub struct GuestTelemetrySample {
+    pub guest_instance_id: u64
+    pub seq: u64
+    pub sample_ns: u64
+    pub psi_some_bps: u32
+    pub psi_full_bps: u32
+    pub cgroup_oom_kills: u64
+    pub quiesced_vcpus: bool
+    pub dma_idle: bool
+    pub page_poison: bool
+}
+
+/// Validates guest telemetry freshness, instance identity, monotonic sequence,
+/// and safety preconditions (all vCPUs quiesced, DMA idle, no page poison)
+/// before allowing cooperative free-page reclaim.
+/// Returns 0 when trusted and eligible, or a non-zero rejection code:
+///   1 = missing/mismatched guest instance id
+///   2 = missing, future, or stale (>6 s) sample timestamp
+///   3 = non-monotonic sequence number
+///   4 = vCPUs not quiesced
+///   5 = pending device DMA not idle
+///   6 = guest negotiated page poison
+priv fn validate_guest_telemetry_core(
+    now_ns: u64,
+    expected_instance: u64,
+    last_seq: u64,
+    guest_instance_id: u64,
+    seq: u64,
+    sample_ns: u64,
+    quiesced_vcpus: u32,
+    dma_idle: u32,
+    page_poison: u32,
+) -> u32 {
+    if (expected_instance == 0 || guest_instance_id == 0 || guest_instance_id != expected_instance) {
+        return 1
+    }
+    if (sample_ns == 0 || sample_ns > now_ns || now_ns - sample_ns > 6000000000) {
+        return 2
+    }
+    if (last_seq > 0 && seq <= last_seq) {
+        return 3
+    }
+    if (quiesced_vcpus == 0) {
+        return 4
+    }
+    if (dma_idle == 0) {
+        return 5
+    }
+    if (page_poison != 0) {
+        return 6
+    }
+    0
+}
+
+@export("ba_validate_telemetry_sample")
+pub fn validate_guest_telemetry_raw(
+    now_ns: u64,
+    expected_instance: u64,
+    last_seq: u64,
+    guest_instance_id: u64,
+    seq: u64,
+    sample_ns: u64,
+    quiesced_vcpus: u32,
+    dma_idle: u32,
+    page_poison: u32,
+) -> u32 {
+    validate_guest_telemetry_core(now_ns, expected_instance, last_seq, guest_instance_id, seq, sample_ns, quiesced_vcpus, dma_idle, page_poison)
+}
+
+pub fn validate_guest_telemetry(now_ns: u64, expected_instance: u64, last_seq: u64, s: GuestTelemetrySample) -> u32 {
+    let q = if (s.quiesced_vcpus) { 1 } else { 0 }
+    let d = if (s.dma_idle) { 1 } else { 0 }
+    let p = if (s.page_poison) { 1 } else { 0 }
+    validate_guest_telemetry_core(now_ns, expected_instance, last_seq, s.guest_instance_id, s.seq, s.sample_ns, q, d, p)
 }

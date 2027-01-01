@@ -1,0 +1,222 @@
+namespace bloodainer
+
+pub const DEFAULT_IDLE_GRACE_SECS: u64 = 60
+pub const NS_PER_SEC: u64 = 1000000000
+
+@derive(Copy, std.Eq, std.Show)
+pub enum VmLifecycle {
+    Stopped
+    Starting
+    Running
+    Draining
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum LeaseKind {
+    Container
+    Build
+    PendingIo
+    Listener
+}
+
+@derive(Copy, std.Eq)
+pub struct IdleLeaseState {
+    pub lifecycle: VmLifecycle
+    pub grace_secs: u64
+    pub container_leases: u64
+    pub build_leases: u64
+    pub pending_io_leases: u64
+    pub listener_leases: u64
+    pub idle_since_ns: u64
+    pub wake_gen: u64
+    pub launches: u64
+    pub releases: u64
+    pub concurrent_wakes_coalesced: u64
+    pub last_clock_drift_ns: u64
+    pub clock_steps: u64
+    pub missing_telemetry_gates: u64
+}
+
+pub fn IdleLeaseState.initial(grace_secs: u64) -> IdleLeaseState {
+    let g = if (grace_secs == 0) { DEFAULT_IDLE_GRACE_SECS } else { grace_secs }
+    IdleLeaseState {
+        lifecycle: .Stopped,
+        grace_secs: g,
+        container_leases: 0,
+        build_leases: 0,
+        pending_io_leases: 0,
+        listener_leases: 0,
+        idle_since_ns: 0,
+        wake_gen: 0,
+        launches: 0,
+        releases: 0,
+        concurrent_wakes_coalesced: 0,
+        last_clock_drift_ns: 0,
+        clock_steps: 0,
+        missing_telemetry_gates: 0,
+    }
+}
+
+pub fn IdleLeaseState.total_leases(st: IdleLeaseState) -> u64 {
+    st.container_leases + st.build_leases + st.pending_io_leases + st.listener_leases
+}
+
+@derive(std.Eq)
+pub struct IdleDecision {
+    pub should_launch: bool
+    pub should_release: bool
+    pub coalesced_waiter: bool
+    pub needs_clock_step: bool
+    pub reason: str
+}
+
+/// Acquire a demand lease (container, build, or pending I/O).
+/// Single-flight: only the first waiter transitions Stopped -> Starting and bumps `wake_gen`.
+/// Concurrent arrivals while Starting coalesce onto the in-flight boot.
+pub fn acquire_lease(prev: IdleLeaseState, kind: LeaseKind, now_ns: u64) -> (IdleLeaseState, IdleDecision) {
+    let next = prev
+    match (kind) {
+        .Container => next.container_leases = next.container_leases + 1
+        .Build => next.build_leases = next.build_leases + 1
+        .PendingIo => next.pending_io_leases = next.pending_io_leases + 1
+        .Listener => next.listener_leases = next.listener_leases + 1
+    }
+    next.idle_since_ns = 0
+
+    match (prev.lifecycle) {
+        .Stopped => {
+            next.lifecycle = .Starting
+            next.wake_gen = next.wake_gen + 1
+            next.launches = next.launches + 1
+            (next, IdleDecision {
+                should_launch: true,
+                should_release: false,
+                coalesced_waiter: false,
+                needs_clock_step: false,
+                reason: "demand_launch",
+            })
+        }
+        .Starting => {
+            next.concurrent_wakes_coalesced = next.concurrent_wakes_coalesced + 1
+            (next, IdleDecision {
+                should_launch: false,
+                should_release: false,
+                coalesced_waiter: true,
+                needs_clock_step: false,
+                reason: "coalesced_wake",
+            })
+        }
+        .Draining => {
+            // Re-cancel draining immediately when new work arrives.
+            next.lifecycle = .Running
+            let _ = now_ns
+            (next, IdleDecision {
+                should_launch: false,
+                should_release: false,
+                coalesced_waiter: false,
+                needs_clock_step: false,
+                reason: "cancel_drain",
+            })
+        }
+        .Running => {
+            (next, IdleDecision {
+                should_launch: false,
+                should_release: false,
+                coalesced_waiter: false,
+                needs_clock_step: false,
+                reason: "active_running",
+            })
+        }
+    }
+}
+
+/// Complete VM boot and reconcile host/guest wall-clock consistency.
+pub fn mark_vm_ready(prev: IdleLeaseState, host_wall_ns: u64, guest_wall_ns: u64) -> (IdleLeaseState, IdleDecision) {
+    let next = prev
+    next.lifecycle = .Running
+    let delta = compute_clock_sync(host_wall_ns, guest_wall_ns)
+    next.last_clock_drift_ns = delta.drift_ns
+    if (delta.needs_step) {
+        next.clock_steps = next.clock_steps + 1
+    }
+    (next, IdleDecision {
+        should_launch: false,
+        should_release: false,
+        coalesced_waiter: false,
+        needs_clock_step: delta.needs_step,
+        reason: if (delta.needs_step) { "ready_clock_step" } else { "ready_clock_ok" },
+    })
+}
+
+/// Release a previously acquired demand lease (saturating at 0).
+/// Starts the configurable idle grace timer when the last lease drops to 0.
+pub fn release_lease(prev: IdleLeaseState, kind: LeaseKind, now_ns: u64) -> (IdleLeaseState, IdleDecision) {
+    let next = prev
+    match (kind) {
+        .Container => if (next.container_leases > 0) { next.container_leases = next.container_leases - 1 }
+        .Build => if (next.build_leases > 0) { next.build_leases = next.build_leases - 1 }
+        .PendingIo => if (next.pending_io_leases > 0) { next.pending_io_leases = next.pending_io_leases - 1 }
+        .Listener => if (next.listener_leases > 0) { next.listener_leases = next.listener_leases - 1 }
+    }
+    if (next.total_leases() == 0 && next.lifecycle == .Running) {
+        next.lifecycle = .Draining
+        next.idle_since_ns = now_ns
+        return (next, IdleDecision {
+            should_launch: false,
+            should_release: false,
+            coalesced_waiter: false,
+            needs_clock_step: false,
+            reason: "grace_started",
+        })
+    }
+    (next, IdleDecision {
+        should_launch: false,
+        should_release: false,
+        coalesced_waiter: false,
+        needs_clock_step: false,
+        reason: "lease_released",
+    })
+}
+
+/// Poll the idle timer. Releases the VM only when no leases exist and `grace_secs` elapsed.
+pub fn poll_idle_release(prev: IdleLeaseState, now_ns: u64) -> (IdleLeaseState, IdleDecision) {
+    let next = prev
+    if (next.total_leases() > 0 || next.lifecycle != .Draining) {
+        return (next, IdleDecision {
+            should_launch: false,
+            should_release: false,
+            coalesced_waiter: false,
+            needs_clock_step: false,
+            reason: "not_idle",
+        })
+    }
+    let grace_ns = next.grace_secs * NS_PER_SEC
+    if (now_ns >= next.idle_since_ns && now_ns - next.idle_since_ns >= grace_ns) {
+        next.lifecycle = .Stopped
+        next.idle_since_ns = 0
+        next.releases = next.releases + 1
+        return (next, IdleDecision {
+            should_launch: false,
+            should_release: true,
+            coalesced_waiter: false,
+            needs_clock_step: false,
+            reason: "idle_grace_expired",
+        })
+    }
+    (next, IdleDecision {
+        should_launch: false,
+        should_release: false,
+        coalesced_waiter: false,
+        needs_clock_step: false,
+        reason: "grace_waiting",
+    })
+}
+
+/// Gate reclaim when guest telemetry is missing or stale.
+pub fn record_telemetry_gate(prev: IdleLeaseState, allowance_bytes: u64, sample_ns: u64) -> IdleLeaseState {
+    let next = prev
+    if (sample_ns == 0 || allowance_bytes == 0) {
+        next.missing_telemetry_gates = next.missing_telemetry_gates + 1
+    }
+    next
+}

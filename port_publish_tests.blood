@@ -1,0 +1,61 @@
+namespace bloodainer
+
+test "parse docker PortBindings accepts dynamic loopback and empty forms" {
+    let parsed = parse_docker_port_bindings("{\"8080/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}")
+    let .Ok(.Some(spec)) = parsed else {
+        assert(false)
+        return
+    }
+    assert(spec.guest_port == 8080)
+    assert(spec.host_port == 0)
+    assert(spec.proto == "tcp")
+    assert(spec.host_ip == "127.0.0.1")
+
+    assert(parse_docker_port_bindings("{}") is .Ok(.None))
+    assert(parse_docker_port_bindings("null") is .Ok(.None))
+    assert(parse_docker_port_bindings("{\"8080/tcp\":[]}") is .Ok(.None))
+}
+
+test "parse docker PortBindings rejects unsupported host ip, proto, and multi-port" {
+    assert(parse_docker_port_bindings("{\"8080/tcp\":[{\"HostIp\":\"0.0.0.0\",\"HostPort\":\"\"}]}").is_err())
+    assert(parse_docker_port_bindings("{\"8080/udp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}").is_err())
+    assert(parse_docker_port_bindings("{\"0/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}").is_err())
+    assert(parse_docker_port_bindings("{\"8080/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"1000\"},{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"1001\"}]}").is_err())
+    assert(parse_docker_port_bindings("{\"8080/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"0\"}],\"9090/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"0\"}]}").is_err())
+}
+
+test "parse libpod portmappings accepts dynamic loopback and rejects unsupported" {
+    let parsed = parse_libpod_port_mappings("[{\"container_port\":8080,\"host_ip\":\"127.0.0.1\",\"host_port\":0,\"protocol\":\"tcp\",\"range\":1}]")
+    let .Ok(.Some(spec)) = parsed else {
+        assert(false)
+        return
+    }
+    assert(spec.guest_port == 8080)
+    assert(spec.host_port == 0)
+    assert(spec.host_ip == "127.0.0.1")
+
+    assert(parse_libpod_port_mappings("[]") is .Ok(.None))
+    assert(parse_libpod_port_mappings("[{\"container_port\":8080,\"host_ip\":\"0.0.0.0\",\"host_port\":0,\"protocol\":\"tcp\"}]").is_err())
+    assert(parse_libpod_port_mappings("[{\"container_port\":8080,\"host_ip\":\"127.0.0.1\",\"host_port\":0,\"protocol\":\"udp\"}]").is_err())
+    assert(parse_libpod_port_mappings("[{\"container_port\":8080,\"host_ip\":\"127.0.0.1\",\"host_port\":0,\"protocol\":\"tcp\",\"range\":2}]").is_err())
+    assert(parse_libpod_port_mappings("[{\"container_port\":0,\"host_ip\":\"127.0.0.1\",\"host_port\":0}]").is_err())
+}
+
+test "parse GUEST_NET_LISTEN and inject inspect ports" {
+    let port = parse_guest_net_listen("booting...\nGUEST_NET_LISTEN address=127.0.0.1 port=49152\nother\n")
+    let .Some(p) = port else {
+        assert(false)
+        return
+    }
+    assert(p == 49152)
+    assert(parse_guest_net_listen("no listener here") is .None)
+    assert(parse_guest_net_listen("GUEST_NET_LISTEN address=127.0.0.1 port=0\n") is .None)
+
+    let spec = PortBindingSpec { guest_port: 8080, host_port: 0, proto: "tcp", host_ip: "127.0.0.1" }
+    let body = "{\"State\":{\"Status\":\"created\",\"Running\":false,\"Paused\":false,\"ExitCode\":0},\"NetworkSettings\":{\"Networks\":{}}}"
+    let injected = inject_inspect_ports(body, spec, 49152, true, -1)
+    assert(injected.contains("\"Ports\":{\"8080/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"49152\"}]}"))
+    assert(injected.contains("\"Running\":true"))
+    assert(injected.contains("\"Status\":\"running\""))
+    assert(injected.contains("\"ExitCode\":-1"))
+}

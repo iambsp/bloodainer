@@ -1,0 +1,55 @@
+namespace bloodainer
+
+test "virtio-fs allowlist normalizes valid /Users/<user> bind-mount paths" {
+    let .Ok(p) = validate_virtiofs_path("/Users/alice/work", "src/./main.rs") else {
+        assert(false)
+        return
+    }
+    assert(p == "/Users/alice/work/src/main.rs")
+}
+
+test "virtio-fs allowlist rejects traversal, encoded traversal, and system roots" {
+    assert(validate_virtiofs_path("/etc", "passwd").is_err())
+    assert(validate_virtiofs_path("/", "etc/passwd").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "../.ssh/id_rsa").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "a/%2e%2e/secret").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "a%2fb").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "a\\b").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "/etc/passwd").is_err())
+    assert(validate_virtiofs_path("/Users/alice/work", "").is_err())
+}
+
+test "virtio-fs bind source rejects bare home dir and system paths" {
+    assert(validate_bind_source_root("/Users/alice").is_err())
+    assert(validate_bind_source_root("/Users/alice/").is_err())
+    assert(validate_bind_source_root("/etc").is_err())
+    assert(validate_bind_source_root("/").is_err())
+    assert(validate_bind_source_root("/Users/alice/../bob/work").is_err())
+    assert(validate_bind_source_root("/Users/alice/project").is_ok())
+    assert(validate_bind_source_root("/var/folders/xx/yy/T/proj").is_ok())
+    assert(validate_bind_source_root("/tmp/proj").is_ok())
+}
+
+test "virtio-fs symlink target stays within bind mount scope" {
+    assert(validate_symlink_within_scope(0, "file.txt").is_ok())
+    assert(validate_symlink_within_scope(1, "../sibling.txt").is_ok())
+    assert(validate_symlink_within_scope(0, "../escape.txt").is_err())
+    assert(validate_symlink_within_scope(1, "../../escape.txt").is_err())
+    assert(validate_symlink_within_scope(2, "/etc/passwd").is_err())
+}
+
+test "virtio-fs parse_bind_spec handles ro, rw, and invalid modes" {
+    let .Ok(rw) = parse_bind_spec("/tmp/proj:/workspace") else { assert(false); return }
+    assert(rw.source == "/tmp/proj")
+    assert(rw.target == "/workspace")
+    assert(!rw.read_only)
+    assert(rw.tag == "project")
+
+    let .Ok(ro) = parse_bind_spec("/Users/alice/proj:/app:ro") else { assert(false); return }
+    assert(ro.read_only)
+    assert(ro.target == "/app")
+
+    assert(parse_bind_spec("/Users/alice:/app:ro").is_err())
+    assert(parse_bind_spec("/tmp/proj:/:rw").is_err())
+    assert(parse_bind_spec("/tmp/proj:/app:bogus").is_err())
+}

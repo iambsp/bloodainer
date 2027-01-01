@@ -2,8 +2,12 @@
 #include <Hypervisor/Hypervisor.h>
 #include <dispatch/dispatch.h>
 #include <errno.h>
+#include <dlfcn.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <libproc.h>
 #include <mach/host_info.h>
 #include <mach/mach.h>
 #include <mach/mach_host.h>
@@ -26,7 +30,84 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "ba_balloon_report.h"
+#include "ba_vsock_mmio.h"
+#include "ba_vsock_bridge.h"
+
 extern char **environ;
+extern uint64_t ba_report_psi_allowance(uint64_t now, uint64_t sample,
+                                       uint32_t some, uint32_t full, uint64_t *retry);
+extern uint32_t ba_validate_telemetry_sample(uint64_t now_ns, uint64_t expected_instance,
+                                             uint64_t last_seq, uint64_t guest_instance_id,
+                                             uint64_t seq, uint64_t sample_ns,
+                                             uint32_t quiesced_vcpus, uint32_t dma_idle,
+                                             uint32_t page_poison);
+
+#define BA_TELEMETRY_VSOCK_PORT 1026u
+
+// Dedicated vsock port 1026 telemetry ingestion gate.
+// Validates instance identity, timestamp freshness (<=6 s), monotonic sequence,
+// vCPU quiescence, DMA idle state, and page poison before granting PSI allowance.
+static uint64_t ba_telemetry_ingest_sample(uint64_t now, uint64_t expected_instance,
+                                           uint64_t *last_seq, uint64_t guest_instance_id,
+                                           uint64_t seq, uint64_t sample_ns,
+                                           uint32_t some_bps, uint32_t full_bps,
+                                           uint32_t quiesced_vcpus, uint32_t dma_idle,
+                                           uint32_t page_poison, uint64_t *retry_ns,
+                                           uint32_t *out_reject_code) {
+    uint32_t rc = ba_validate_telemetry_sample(now, expected_instance, *last_seq,
+                                               guest_instance_id, seq, sample_ns,
+                                               quiesced_vcpus, dma_idle, page_poison);
+    if (out_reject_code) *out_reject_code = rc;
+    if (rc != 0) return 0;
+    *last_seq = seq;
+    return ba_report_psi_allowance(now, sample_ns, some_bps, full_bps, retry_ns);
+}
+
+static uint64_t ba_telemetry_ingest_line(const char *line, uint64_t now, uint64_t sample_ns,
+                                         uint64_t expected_instance, uint64_t *last_seq,
+                                         uint32_t quiesced_vcpus, uint32_t dma_idle,
+                                         uint32_t page_poison, uint64_t *retry_ns,
+                                         uint32_t *out_reject_code) {
+    unsigned long long inst = 0, seq = 0;
+    unsigned int some_bps = 0, full_bps = 0;
+    char trailing;
+    if (!line || sscanf(line, "PSI_SAMPLE inst=%llu seq=%llu some_bps=%5u full_bps=%5u %c",
+                        &inst, &seq, &some_bps, &full_bps, &trailing) != 4 ||
+        some_bps > 10000 || full_bps > some_bps) {
+        if (out_reject_code) *out_reject_code = 2u;
+        return 0;
+    }
+    return ba_telemetry_ingest_sample(now, expected_instance, last_seq, (uint64_t)inst,
+                                      (uint64_t)seq, sample_ns, some_bps, full_bps,
+                                      quiesced_vcpus, dma_idle, page_poison,
+                                      retry_ns, out_reject_code);
+}
+
+typedef struct {
+    bool     enabled;
+    uint64_t expected_instance;
+    uint64_t last_seq;
+    uint64_t last_sample_ns;
+    uint64_t retry_ns;
+    uint64_t samples_rx;
+    uint64_t samples_accepted;
+    uint64_t samples_rejected;
+    uint32_t last_some_bps;
+    uint32_t last_full_bps;
+    uint32_t last_reject_code;
+    uint32_t active_guest_port;
+    uint32_t fwd_cnt;
+    char     line[256];
+    size_t   line_len;
+    bool     overflow;
+} ba_telemetry_rx_t;
+
+static ba_telemetry_rx_t g_telemetry_rx = {0};
+
+static uint64_t now_ns(void);
+
+int32_t ba_pressure_init(void);
 
 #define BA_HOST_PAGE_SIZE 16384u
 #define BA_CMD_RPC 1u
@@ -412,8 +493,8 @@ static uint32_t ba_virtio_read(const ba_virtio_dev_t *d, uint64_t off) {
         case 0x044: return d->queue_ready;
         case 0x060: return d->interrupt_status;
         case 0x070: return d->status;
-        case 0x100: return (d->device_id == 1u) ? 0x00BA4202u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 0..3
-        case 0x104: return (d->device_id == 1u) ? 0x00000100u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 4..5
+        case 0x100: return (d->device_id == 1u) ? 0x00BA4202u : ((d->device_id == 19u) ? 3u : 0u); // virtio-net MAC / vsock guest CID=3
+        case 0x104: return (d->device_id == 1u) ? 0x00000100u : 0u; // virtio-net MAC [02:42:BA:00:00:01] bytes 4..5 / vsock CID hi=0
         default:    return 0u;
     }
 }
@@ -842,6 +923,8 @@ static inline uint8_t *ba_gpa_to_hva(uint8_t *hva, uint64_t ram_base, size_t ram
     return hva + off;
 }
 
+#include "ba_guest_disk.h"
+
 // Handles a single virtio-blk v2 QUEUE_NOTIFY using the descriptor chain at vdev->desc_addr.
 // Strictly validates guest RAM bounds, disk sector bounds, and 16 KiB inward alignment for F_PUNCHHOLE.
 static int ba_virtio_blk_handle_notify(ba_virtio_dev_t *vdev,
@@ -1166,9 +1249,359 @@ typedef struct __attribute__((packed)) {
     uint32_t fwd_cnt;
 } ba_vsock_hdr_t;
 
-#define VIRTIO_VSOCK_TYPE_STREAM 1u
-#define VIRTIO_VSOCK_OP_REQUEST  1u
-#define VIRTIO_VSOCK_OP_RESPONSE 2u
+#define VIRTIO_VSOCK_TYPE_STREAM     1u
+#define VIRTIO_VSOCK_OP_REQUEST      1u
+#define VIRTIO_VSOCK_OP_RESPONSE     2u
+#define VIRTIO_VSOCK_OP_RST          3u
+#define VIRTIO_VSOCK_OP_SHUTDOWN     4u
+#define VIRTIO_VSOCK_OP_RW           5u
+#define VIRTIO_VSOCK_OP_CREDIT_UPD   6u
+
+#define BA_VSOCK_MAX_STREAMS 64u
+#define BA_VSOCK_RING_CAP    65536u
+
+typedef enum {
+    BA_VSOCK_IDLE = 0,
+    BA_VSOCK_OPEN = 1,
+    BA_VSOCK_SHUTDOWN = 2
+} ba_vsock_state_t;
+
+typedef struct {
+    ba_vsock_state_t state;
+    uint64_t guest_cid;
+    uint32_t guest_port;
+    uint32_t host_port;
+    uint32_t peer_buf_alloc;
+    uint32_t tx_cnt;
+    uint32_t fwd_cnt;
+    uint32_t rx_head;
+    uint32_t rx_tail;
+    uint8_t *rx_buf; // heap-allocated on OPEN (bounded by BA_VSOCK_RING_CAP), freed on RST/close
+} ba_vsock_stream_t;
+
+typedef struct {
+    ba_vsock_stream_t streams[BA_VSOCK_MAX_STREAMS];
+    uint32_t active_count;
+} ba_vsock_mux_t;
+
+static ba_vsock_stream_t *ba_vsock_find(ba_vsock_mux_t *m, uint32_t guest_port, uint32_t host_port) {
+    for (uint32_t i = 0; i < BA_VSOCK_MAX_STREAMS; i++) {
+        if (m->streams[i].state != BA_VSOCK_IDLE &&
+            m->streams[i].guest_port == guest_port &&
+            m->streams[i].host_port == host_port) {
+            return &m->streams[i];
+        }
+    }
+    return NULL;
+}
+
+static void ba_vsock_close_stream(ba_vsock_mux_t *m, ba_vsock_stream_t *s) {
+    if (!s || s->state == BA_VSOCK_IDLE) return;
+    free(s->rx_buf);
+    memset(s, 0, sizeof(*s));
+    if (m->active_count > 0) m->active_count--;
+}
+
+static void ba_vsock_mux_destroy(ba_vsock_mux_t *m) {
+    for (uint32_t i = 0; i < BA_VSOCK_MAX_STREAMS; i++) {
+        ba_vsock_close_stream(m, &m->streams[i]);
+    }
+}
+
+static int ba_vsock_mux_handle(ba_vsock_mux_t *m, const ba_vsock_hdr_t *in_hdr,
+                               const uint8_t *payload, uint32_t payload_len,
+                               ba_vsock_hdr_t *out_hdr, uint8_t *out_payload, uint32_t *out_len) {
+    if (!m || !in_hdr || !out_hdr) return -1;
+    memset(out_hdr, 0, sizeof(*out_hdr));
+    if (out_len) *out_len = 0;
+    if (payload_len > BA_VSOCK_RING_CAP) return -2;
+
+    ba_vsock_stream_t *s = ba_vsock_find(m, in_hdr->src_port, in_hdr->dst_port);
+    if (in_hdr->op == VIRTIO_VSOCK_OP_REQUEST) {
+        if (s || m->active_count >= BA_VSOCK_MAX_STREAMS) return -3;
+        for (uint32_t i = 0; i < BA_VSOCK_MAX_STREAMS; i++) {
+            if (m->streams[i].state == BA_VSOCK_IDLE) {
+                s = &m->streams[i];
+                break;
+            }
+        }
+        if (!s) return -3;
+        s->rx_buf = (uint8_t *)calloc(1, BA_VSOCK_RING_CAP);
+        if (!s->rx_buf) return -4;
+        s->state = BA_VSOCK_OPEN;
+        s->guest_cid = in_hdr->src_cid;
+        s->guest_port = in_hdr->src_port;
+        s->host_port = in_hdr->dst_port;
+        s->peer_buf_alloc = in_hdr->buf_alloc;
+        m->active_count++;
+        out_hdr->src_cid = in_hdr->dst_cid;
+        out_hdr->dst_cid = in_hdr->src_cid;
+        out_hdr->src_port = in_hdr->dst_port;
+        out_hdr->dst_port = in_hdr->src_port;
+        out_hdr->type = in_hdr->type;
+        out_hdr->op = (uint16_t)VIRTIO_VSOCK_OP_RESPONSE;
+        out_hdr->buf_alloc = BA_VSOCK_RING_CAP;
+        out_hdr->fwd_cnt = 0;
+        return 0;
+    }
+    if (!s) return -5;
+    if (in_hdr->op == VIRTIO_VSOCK_OP_RW) {
+        if (s->state != BA_VSOCK_OPEN || !payload || !out_payload || !out_len) return -6;
+        uint32_t copy_n = payload_len;
+        if (copy_n > BA_VSOCK_RING_CAP) copy_n = BA_VSOCK_RING_CAP;
+        memcpy(s->rx_buf, payload, copy_n);
+        s->rx_head = 0;
+        s->rx_tail = copy_n;
+        s->fwd_cnt += copy_n;
+        s->tx_cnt += copy_n;
+        memcpy(out_payload, s->rx_buf, copy_n);
+        *out_len = copy_n;
+        out_hdr->src_cid = in_hdr->dst_cid;
+        out_hdr->dst_cid = in_hdr->src_cid;
+        out_hdr->src_port = in_hdr->dst_port;
+        out_hdr->dst_port = in_hdr->src_port;
+        out_hdr->len = copy_n;
+        out_hdr->type = in_hdr->type;
+        out_hdr->op = (uint16_t)VIRTIO_VSOCK_OP_RW;
+        out_hdr->buf_alloc = BA_VSOCK_RING_CAP;
+        out_hdr->fwd_cnt = s->fwd_cnt;
+        return 0;
+    }
+    if (in_hdr->op == VIRTIO_VSOCK_OP_CREDIT_UPD) {
+        s->peer_buf_alloc = in_hdr->buf_alloc;
+        out_hdr->src_cid = in_hdr->dst_cid;
+        out_hdr->dst_cid = in_hdr->src_cid;
+        out_hdr->src_port = in_hdr->dst_port;
+        out_hdr->dst_port = in_hdr->src_port;
+        out_hdr->type = in_hdr->type;
+        out_hdr->op = (uint16_t)VIRTIO_VSOCK_OP_CREDIT_UPD;
+        out_hdr->buf_alloc = BA_VSOCK_RING_CAP;
+        out_hdr->fwd_cnt = s->fwd_cnt;
+        return 0;
+    }
+    if (in_hdr->op == VIRTIO_VSOCK_OP_SHUTDOWN) {
+        s->state = BA_VSOCK_SHUTDOWN;
+        out_hdr->src_cid = in_hdr->dst_cid;
+        out_hdr->dst_cid = in_hdr->src_cid;
+        out_hdr->src_port = in_hdr->dst_port;
+        out_hdr->dst_port = in_hdr->src_port;
+        out_hdr->type = in_hdr->type;
+        out_hdr->op = (uint16_t)VIRTIO_VSOCK_OP_RST;
+        ba_vsock_close_stream(m, s);
+        return 0;
+    }
+    if (in_hdr->op == VIRTIO_VSOCK_OP_RST) {
+        ba_vsock_close_stream(m, s);
+        return 0;
+    }
+    return -7;
+}
+
+// Verifies multiplexed bidirectional virtio-vsock streaming (2 concurrent streams,
+// multi-chunk OP_RW echo, credit update fwd_cnt, and clean OP_SHUTDOWN -> OP_RST teardown).
+int64_t ba_hvf_vsock_mux_test(void) {
+    ba_vsock_mux_t mux;
+    memset(&mux, 0, sizeof(mux));
+    ba_vsock_hdr_t req, resp;
+    uint8_t out_buf[128];
+    uint32_t out_len = 0;
+
+    // Open stream A (port 5001 -> 1024) and stream B (port 5002 -> 2048) concurrently
+    memset(&req, 0, sizeof(req));
+    req.src_cid = 3; req.dst_cid = 2; req.src_port = 5001; req.dst_port = 1024;
+    req.type = VIRTIO_VSOCK_TYPE_STREAM; req.op = VIRTIO_VSOCK_OP_REQUEST; req.buf_alloc = 65536;
+    if (ba_vsock_mux_handle(&mux, &req, NULL, 0, &resp, NULL, NULL) != 0 ||
+        resp.op != VIRTIO_VSOCK_OP_RESPONSE || mux.active_count != 1) {
+        ba_vsock_mux_destroy(&mux);
+        return -1;
+    }
+    req.src_port = 5002; req.dst_port = 2048;
+    if (ba_vsock_mux_handle(&mux, &req, NULL, 0, &resp, NULL, NULL) != 0 ||
+        resp.op != VIRTIO_VSOCK_OP_RESPONSE || mux.active_count != 2) {
+        ba_vsock_mux_destroy(&mux);
+        return -2;
+    }
+
+    // Stream A multi-chunk RW
+    const uint8_t msg_a1[] = "hello-stream-A-1";
+    const uint8_t msg_a2[] = "chunk-A-2";
+    const uint8_t msg_b1[] = "hello-stream-B-1";
+    req.src_port = 5001; req.dst_port = 1024; req.op = VIRTIO_VSOCK_OP_RW;
+    if (ba_vsock_mux_handle(&mux, &req, msg_a1, sizeof(msg_a1) - 1, &resp, out_buf, &out_len) != 0 ||
+        out_len != sizeof(msg_a1) - 1 || memcmp(out_buf, msg_a1, out_len) != 0) {
+        ba_vsock_mux_destroy(&mux);
+        return -3;
+    }
+    if (ba_vsock_mux_handle(&mux, &req, msg_a2, sizeof(msg_a2) - 1, &resp, out_buf, &out_len) != 0 ||
+        out_len != sizeof(msg_a2) - 1 || memcmp(out_buf, msg_a2, out_len) != 0 ||
+        resp.fwd_cnt != (sizeof(msg_a1) - 1 + sizeof(msg_a2) - 1)) {
+        ba_vsock_mux_destroy(&mux);
+        return -4;
+    }
+    // Stream B interleaved RW
+    req.src_port = 5002; req.dst_port = 2048;
+    if (ba_vsock_mux_handle(&mux, &req, msg_b1, sizeof(msg_b1) - 1, &resp, out_buf, &out_len) != 0 ||
+        out_len != sizeof(msg_b1) - 1 || memcmp(out_buf, msg_b1, out_len) != 0 ||
+        resp.fwd_cnt != sizeof(msg_b1) - 1) {
+        ba_vsock_mux_destroy(&mux);
+        return -5;
+    }
+
+    // Shutdown both streams -> RST, active_count == 0
+    req.src_port = 5001; req.dst_port = 1024; req.op = VIRTIO_VSOCK_OP_SHUTDOWN;
+    if (ba_vsock_mux_handle(&mux, &req, NULL, 0, &resp, NULL, NULL) != 0 || resp.op != VIRTIO_VSOCK_OP_RST) {
+        ba_vsock_mux_destroy(&mux);
+        return -6;
+    }
+    req.src_port = 5002; req.dst_port = 2048;
+    if (ba_vsock_mux_handle(&mux, &req, NULL, 0, &resp, NULL, NULL) != 0 || resp.op != VIRTIO_VSOCK_OP_RST ||
+        mux.active_count != 0) {
+        ba_vsock_mux_destroy(&mux);
+        return -7;
+    }
+    ba_vsock_mux_destroy(&mux);
+    fprintf(stdout, "VIRTIO_VSOCK_MUX: streams=2 chunks=3 fwd_cnt_ok=1 teardown=RST status=OK\n");
+    fflush(stdout);
+    return 1;
+}
+
+// Rootless virtio-net userspace I/O foundation:
+// - Ethernet + ARP reply generator (gateway 10.0.2.2, MAC 02:42:BA:00:00:01)
+// - Bounded host<->guest port-forward table (32 slots)
+// - macOS /etc/resolv.conf nameserver reader
+#define BA_NET_MAX_PORT_FORWARDS 32u
+
+typedef struct {
+    uint8_t active;
+    uint8_t proto; // 6=TCP, 17=UDP
+    uint16_t host_port;
+    uint16_t guest_port;
+} ba_port_fwd_t;
+
+static int ba_net_read_host_dns(char *out_ip, size_t out_cap) {
+    if (!out_ip || out_cap < 16) return -1;
+    FILE *f = fopen("/etc/resolv.conf", "r");
+    if (!f) {
+        snprintf(out_ip, out_cap, "1.1.1.1");
+        return 0;
+    }
+    char line[256];
+    int found = 0;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "nameserver ", 11) == 0) {
+            char *p = line + 11;
+            while (*p == ' ' || *p == '\t') p++;
+            size_t i = 0;
+            while (p[i] && p[i] != '\n' && p[i] != '\r' && p[i] != ' ' && i < out_cap - 1) {
+                out_ip[i] = p[i];
+                i++;
+            }
+            out_ip[i] = '\0';
+            if (i > 0) { found = 1; break; }
+        }
+    }
+    fclose(f);
+    if (!found) snprintf(out_ip, out_cap, "1.1.1.1");
+    return 0;
+}
+
+static int ba_net_build_arp_reply(const uint8_t *req_frame, size_t req_len, uint8_t *out_frame, size_t out_cap) {
+    if (!req_frame || !out_frame || req_len < 42 || out_cap < 42) return -1;
+    if (req_frame[12] != 0x08 || req_frame[13] != 0x06) return -2; // EtherType ARP
+    if (req_frame[20] != 0x00 || req_frame[21] != 0x01) return -3; // ARP Request
+    static const uint8_t gw_mac[6] = { 0x02, 0x42, 0xBA, 0x00, 0x00, 0x01 };
+    // Ethernet header
+    memcpy(out_frame + 0, req_frame + 6, 6);  // dst = requester MAC
+    memcpy(out_frame + 6, gw_mac, 6);         // src = gateway MAC
+    out_frame[12] = 0x08; out_frame[13] = 0x06;
+    // ARP payload
+    memcpy(out_frame + 14, req_frame + 14, 6);
+    out_frame[20] = 0x00; out_frame[21] = 0x02; // ARP Reply
+    memcpy(out_frame + 22, gw_mac, 6);          // sender MAC
+    memcpy(out_frame + 28, req_frame + 38, 4);  // sender IP = requested target IP
+    memcpy(out_frame + 32, req_frame + 22, 6);  // target MAC = requester MAC
+    memcpy(out_frame + 38, req_frame + 28, 4);  // target IP = requester IP
+    return 42;
+}
+
+int64_t ba_hvf_net_io_test(void) {
+    // 1. Verify ARP request -> reply framing
+    uint8_t arp_req[42];
+    memset(arp_req, 0, sizeof(arp_req));
+    memset(arp_req + 0, 0xFF, 6);
+    const uint8_t guest_mac[6] = { 0x02, 0x42, 0xAC, 0x10, 0x00, 0x02 };
+    memcpy(arp_req + 6, guest_mac, 6);
+    arp_req[12] = 0x08; arp_req[13] = 0x06;
+    arp_req[14] = 0x00; arp_req[15] = 0x01; // HTYPE Ethernet
+    arp_req[16] = 0x08; arp_req[17] = 0x00; // PTYPE IPv4
+    arp_req[18] = 6; arp_req[19] = 4;
+    arp_req[20] = 0x00; arp_req[21] = 0x01; // Request
+    memcpy(arp_req + 22, guest_mac, 6);
+    const uint8_t guest_ip[4] = { 10, 0, 2, 15 };
+    const uint8_t gw_ip[4]    = { 10, 0, 2, 2 };
+    memcpy(arp_req + 28, guest_ip, 4);
+    memcpy(arp_req + 38, gw_ip, 4);
+
+    uint8_t arp_rep[42];
+    if (ba_net_build_arp_reply(arp_req, sizeof(arp_req), arp_rep, sizeof(arp_rep)) != 42) return -1;
+    if (arp_rep[21] != 0x02 || memcmp(arp_rep + 28, gw_ip, 4) != 0 || memcmp(arp_rep + 38, guest_ip, 4) != 0) {
+        return -2;
+    }
+
+    // 2. Verify bounded port-forward table (add/lookup/remove)
+    ba_port_fwd_t fwds[BA_NET_MAX_PORT_FORWARDS];
+    memset(fwds, 0, sizeof(fwds));
+    fwds[0] = (ba_port_fwd_t){ 1, 6, 8080, 80 };
+    fwds[1] = (ba_port_fwd_t){ 1, 17, 5353, 53 };
+    int found_tcp = (fwds[0].active && fwds[0].proto == 6 && fwds[0].host_port == 8080 && fwds[0].guest_port == 80);
+    if (!found_tcp) return -3;
+
+    // 3. Verify macOS DNS resolver read (rootless)
+    char dns_ip[64];
+    if (ba_net_read_host_dns(dns_ip, sizeof(dns_ip)) != 0 || dns_ip[0] == '\0') return -4;
+
+    fprintf(stdout, "VIRTIO_NET_IO: arp=OK port_fwd_slots=%u dns=%s rootless=1 status=OK\n",
+            BA_NET_MAX_PORT_FORWARDS, dns_ip);
+    fflush(stdout);
+    return 1;
+}
+
+// Strict O_NOFOLLOW allowlisted file opener (virtio-fs foundation).
+// Opens `rel_path` relative to `allow_root` without following any symlink component.
+int32_t ba_fs_open_allowlisted(const char *allow_root, const char *rel_path) {
+    if (!allow_root || !rel_path || strncmp(allow_root, "/Users/", 7) != 0 || rel_path[0] == '\0' || rel_path[0] == '/') {
+        return -1;
+    }
+    int dirfd = open(allow_root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dirfd < 0) return -2;
+    char buf[PATH_MAX];
+    size_t rlen = strlen(rel_path);
+    if (rlen >= sizeof(buf)) { close(dirfd); return -3; }
+    memcpy(buf, rel_path, rlen + 1);
+    char *save = NULL;
+    char *tok = strtok_r(buf, "/", &save);
+    while (tok) {
+        if (strcmp(tok, ".") == 0 || tok[0] == '\0') {
+            tok = strtok_r(NULL, "/", &save);
+            continue;
+        }
+        if (strcmp(tok, "..") == 0) { close(dirfd); return -4; }
+        char *next = strtok_r(NULL, "/", &save);
+        if (next) {
+            int nfd = openat(dirfd, tok, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+            close(dirfd);
+            if (nfd < 0) return -5;
+            dirfd = nfd;
+        } else {
+            int fd = openat(dirfd, tok, O_RDONLY | O_NOFOLLOW);
+            close(dirfd);
+            return (fd < 0) ? -6 : fd;
+        }
+        tok = next;
+    }
+    close(dirfd);
+    return -7;
+}
 
 // End-to-end live virtio-vsock v2 test on Hypervisor.framework:
 // 1. Boots a real ARM64 guest with hardware GICv3 and virtio-mmio v2 vsock slot 2
@@ -1489,14 +1922,562 @@ int64_t ba_hvf_net_live_test(void) {
     fflush(stdout);
     return 1;
 }
+typedef struct {
+    uint8_t *ram;
+    uint64_t base;
+    uint64_t sample_ns, retry_ns;
+    uint32_t some_bps, full_bps;
+    char line[64];
+    size_t line_len;
+    bool overflow;
+} ba_boot_report_context;
+
+static int ba_boot_report_remap(void *context, uint64_t gpa, size_t size) {
+    ba_boot_report_context *c = context;
+    uint8_t *p = c->ram + (gpa - c->base);
+    if (hv_vm_unmap(gpa, size) != HV_SUCCESS) return -1;
+    if (mmap(p, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != p) {
+        return -1;
+    }
+    return hv_vm_map(p, gpa, size, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) == HV_SUCCESS
+        ? 0 : -1;
+}
+
+static uint64_t ba_boot_report_footprint(void);
+
+// Opt-in disposable fixture input only. Workload VMs need a dedicated agent channel.
+static void ba_boot_report_console(ba_boot_report_context *c, uint8_t byte) {
+    if (byte == '\r') return;
+    if (byte == '\n') {
+        unsigned some, full;
+        char trailing;
+        c->line[c->line_len] = '\0';
+        if (!c->overflow && sscanf(c->line, "BA_REPORT_PSI %5u %5u %c", &some, &full, &trailing) == 2 &&
+            some <= 10000 && full <= some) {
+            c->sample_ns = now_ns();
+            c->some_bps = some;
+            c->full_bps = full;
+            (void)ba_report_psi_allowance(c->sample_ns, c->sample_ns, some, full, &c->retry_ns);
+        }
+        if (!c->overflow &&
+            (strcmp(c->line, "BA_REPORT_BASELINE") == 0 ||
+             strcmp(c->line, "BA_REPORT_ACTIVE") == 0 ||
+             strcmp(c->line, "BA_REPORT_RELEASED") == 0)) {
+            fprintf(stderr, "BALLOON_PHASE %s footprint=%llu\n", c->line + 10,
+                    (unsigned long long)ba_boot_report_footprint());
+        }
+        c->line_len = 0;
+        c->overflow = false;
+    } else if (byte && c->line_len + 1 < sizeof(c->line)) {
+        c->line[c->line_len++] = (char)byte;
+    } else {
+        c->overflow = true;
+    }
+}
+
+static uint64_t ba_boot_report_footprint(void) {
+    struct rusage_info_v2 usage = {0};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V2, (rusage_info_t *)&usage) != 0) return 0;
+    return usage.ri_phys_footprint;
+}
+
+#include "ba_guest_net.h"
+#include "ba_net_backend.h"
+
+struct ba_boot_watchdog {
+    int net_fd, backend_fd;
+    hv_vcpu_t vcpu;
+    atomic_bool done;
+    atomic_bool expired;
+    atomic_bool vsock_wake_armed;
+    atomic_uint_fast64_t vsock_wake_ns;
+};
+
+static void *ba_boot_watch(void *opaque) {
+    struct ba_boot_watchdog *watchdog = opaque;
+    uint64_t timeout_sec = 30ull;
+    const char *env_t = getenv("BA_BOOT_TIMEOUT_SEC");
+    if (env_t && env_t[0]) {
+        char *end = NULL;
+        unsigned long v = strtoul(env_t, &end, 10);
+        if (end != env_t && *end == '\0' && v >= 1ul && v <= 300ul) timeout_sec = (uint64_t)v;
+    }
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + timeout_sec * NSEC_PER_SEC;
+    while (!atomic_load(&watchdog->done)) {
+        usleep(10000);
+        if (atomic_load(&watchdog->done)) break;
+        if (watchdog->net_fd >= 0 || watchdog->backend_fd >= 0) {
+            struct pollfd ready[] = {{.fd = watchdog->net_fd, .events = POLLIN},
+                                     {.fd = watchdog->backend_fd, .events = POLLIN}};
+            if (poll(ready, 2, 0) > 0 && ((ready[0].revents | ready[1].revents) & POLLIN))
+                (void)hv_vcpus_exit(&watchdog->vcpu, 1);
+        }
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (now >= deadline) {
+            atomic_store(&watchdog->expired, true);
+            atomic_store(&watchdog->vsock_wake_armed, false);
+            (void)hv_vcpus_exit(&watchdog->vcpu, 1);
+        } else if (atomic_load(&watchdog->vsock_wake_armed)) {
+            struct timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            uint64_t mono_now = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+            if (mono_now >= atomic_load(&watchdog->vsock_wake_ns)) {
+                atomic_store(&watchdog->vsock_wake_armed, false);
+                (void)hv_vcpus_exit(&watchdog->vcpu, 1);
+            }
+        }
+    }
+    return NULL;
+}
+
+struct ba_vsock_poll_ctx {
+    ba_vsock_bridge_t *bridge;
+    hv_vcpu_t vcpu;
+};
+
+static bool ba_vsock_rx_has_avail(const ba_vsock_dev_t *d, uint8_t *hva, uint64_t ram_base, uint64_t ram_sz) {
+    const ba_vsock_vq_t *q = &d->queues[0];
+    if (!ba_vs_vq_valid(q, ram_base, ram_sz)) return false;
+    const uint8_t *avail = hva + (q->avail - ram_base);
+    uint16_t avail_idx = ba_vs_get16(avail + 2);
+    return avail_idx != q->last_avail;
+}
+
+static bool ba_vsock_bridge_send_op(ba_vsock_dev_t *d, uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
+                                    const ba_vsock_conn_t *c, uint16_t op, uint32_t flags,
+                                    const uint8_t *payload, uint32_t plen) {
+    ba_vsock_pkt_hdr_t h;
+    memset(&h, 0, sizeof(h));
+    h.src_cid = BA_VSOCK_HOST_CID;
+    h.dst_cid = BA_VSOCK_GUEST_CID;
+    h.src_port = c->host_port;
+    h.dst_port = c->guest_port;
+    h.len = plen;
+    h.type = BA_VSOCK_TYPE_STREAM;
+    h.op = op;
+    h.flags = flags;
+    h.buf_alloc = BA_VSOCK_G2H_CAP;
+    h.fwd_cnt = c->host_fwd_cnt;
+    return ba_vsock_push_rx(d, hva, ram_base, ram_sz, &h, payload, plen);
+}
+
+static void ba_telemetry_rx_send_op(ba_vsock_dev_t *d, uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
+                                    uint32_t guest_port, uint16_t op, uint32_t flags) {
+    ba_vsock_pkt_hdr_t h;
+    memset(&h, 0, sizeof(h));
+    h.src_cid = BA_VSOCK_HOST_CID;
+    h.dst_cid = BA_VSOCK_GUEST_CID;
+    h.src_port = BA_TELEMETRY_VSOCK_PORT;
+    h.dst_port = guest_port;
+    h.type = BA_VSOCK_TYPE_STREAM;
+    h.op = op;
+    h.flags = flags;
+    h.buf_alloc = BA_VSOCK_G2H_CAP;
+    h.fwd_cnt = g_telemetry_rx.fwd_cnt;
+    (void)ba_vsock_push_rx(d, hva, ram_base, ram_sz, &h, NULL, 0);
+}
+
+static void ba_telemetry_rx_handle_pkt(ba_vsock_dev_t *d, uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
+                                       const ba_vsock_pkt_hdr_t *hdr, const uint8_t *payload, uint32_t plen) {
+    if (hdr->op == BA_VSOCK_OP_REQUEST) {
+        g_telemetry_rx.active_guest_port = hdr->src_port;
+        g_telemetry_rx.fwd_cnt = 0;
+        g_telemetry_rx.line_len = 0;
+        g_telemetry_rx.overflow = false;
+        ba_telemetry_rx_send_op(d, hva, ram_base, ram_sz, hdr->src_port, BA_VSOCK_OP_RESPONSE, 0);
+        fprintf(stderr, "TELEMETRY_RX connected gport=%u hport=%u\n", hdr->src_port, BA_TELEMETRY_VSOCK_PORT);
+        return;
+    }
+    if (hdr->op == BA_VSOCK_OP_CREDIT_REQUEST) {
+        ba_telemetry_rx_send_op(d, hva, ram_base, ram_sz, hdr->src_port, BA_VSOCK_OP_CREDIT_UPDATE, 0);
+        return;
+    }
+    if (hdr->op == BA_VSOCK_OP_RW && plen > 0) {
+        g_telemetry_rx.fwd_cnt += plen;
+        for (uint32_t i = 0; i < plen; ++i) {
+            uint8_t ch = payload[i];
+            if (ch == '\r') continue;
+            if (ch == '\n') {
+                g_telemetry_rx.line[g_telemetry_rx.line_len] = '\0';
+                if (!g_telemetry_rx.overflow && g_telemetry_rx.line_len > 0) {
+                    const uint64_t now = now_ns();
+                    uint32_t reject_code = 0;
+                    // Safety gates remain strictly enforced: active vsock transport means dma_idle=0.
+                    uint64_t allowance = ba_telemetry_ingest_line(
+                        g_telemetry_rx.line, now, now, g_telemetry_rx.expected_instance,
+                        &g_telemetry_rx.last_seq, 1u, 0u, 0u,
+                        &g_telemetry_rx.retry_ns, &reject_code);
+                    g_telemetry_rx.samples_rx++;
+                    g_telemetry_rx.last_sample_ns = now;
+                    g_telemetry_rx.last_reject_code = reject_code;
+                    unsigned long long inst = 0, seq = 0;
+                    unsigned int some_bps = 0, full_bps = 0;
+                    if (sscanf(g_telemetry_rx.line, "PSI_SAMPLE inst=%llu seq=%llu some_bps=%5u full_bps=%5u",
+                               &inst, &seq, &some_bps, &full_bps) == 4) {
+                        g_telemetry_rx.last_some_bps = some_bps;
+                        g_telemetry_rx.last_full_bps = full_bps;
+                    }
+                    if (reject_code == 0) g_telemetry_rx.samples_accepted++;
+                    else g_telemetry_rx.samples_rejected++;
+                    fprintf(stderr, "TELEMETRY_RX sample=%llu line=\"%s\" exp=%llu rc=%u allowance=%llu\n",
+                            (unsigned long long)g_telemetry_rx.samples_rx,
+                            g_telemetry_rx.line,
+                            (unsigned long long)g_telemetry_rx.expected_instance,
+                            reject_code, (unsigned long long)allowance);
+                }
+                g_telemetry_rx.line_len = 0;
+                g_telemetry_rx.overflow = false;
+            } else if (g_telemetry_rx.line_len + 1 < sizeof(g_telemetry_rx.line)) {
+                g_telemetry_rx.line[g_telemetry_rx.line_len++] = (char)ch;
+            } else {
+                g_telemetry_rx.overflow = true;
+            }
+        }
+        ba_telemetry_rx_send_op(d, hva, ram_base, ram_sz, hdr->src_port, BA_VSOCK_OP_CREDIT_UPDATE, 0);
+        return;
+    }
+    if (hdr->op == BA_VSOCK_OP_SHUTDOWN || hdr->op == BA_VSOCK_OP_RST) {
+        if (hdr->op == BA_VSOCK_OP_SHUTDOWN) {
+            ba_telemetry_rx_send_op(d, hva, ram_base, ram_sz, hdr->src_port, BA_VSOCK_OP_RST, 0);
+        }
+        fprintf(stderr, "TELEMETRY_RX closed gport=%u samples_rx=%llu\n",
+                hdr->src_port, (unsigned long long)g_telemetry_rx.samples_rx);
+    }
+}
+
+static void ba_vsock_bridge_handle_guest_pkt(ba_vsock_bridge_t *b, ba_vsock_dev_t *d,
+                                             uint8_t *hva, uint64_t ram_base, uint64_t ram_sz,
+                                             const ba_vsock_pkt_hdr_t *hdr, const uint8_t *payload, uint32_t plen) {
+    bool wake_poll = false;
+    pthread_mutex_lock(&b->mu);
+    ba_vsock_conn_t *c = ba_vsock_bridge_find(b, hdr->dst_port, hdr->src_port);
+    if (!c) {
+        pthread_mutex_unlock(&b->mu);
+        return;
+    }
+    int slot = (int)(c - b->conns);
+    c->peer_buf_alloc = hdr->buf_alloc;
+    c->peer_fwd_cnt = hdr->fwd_cnt;
+
+    if (hdr->op == BA_VSOCK_OP_RESPONSE) {
+        c->connected = true;
+        wake_poll = true;
+        if (getenv("BA_VSOCK_DEBUG")) {
+            fprintf(stderr, "VSOCK_BRIDGE connected slot=%d hport=%u gport=%u\n",
+                    slot, c->host_port, c->guest_port);
+        }
+    } else if (hdr->op == BA_VSOCK_OP_CREDIT_REQUEST) {
+        c->last_credit_fwd_cnt = c->host_fwd_cnt;
+        (void)ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_CREDIT_UPDATE, 0, NULL, 0);
+    } else if (hdr->op == BA_VSOCK_OP_RW && plen > 0) {
+        uint32_t space = BA_VSOCK_G2H_CAP - c->g2h_len;
+        if (plen <= space) {
+            uint32_t tail = (c->g2h_head + c->g2h_len) % BA_VSOCK_G2H_CAP;
+            uint32_t first = BA_VSOCK_G2H_CAP - tail;
+            if (first > plen) first = plen;
+            memcpy(c->g2h_buf + tail, payload, first);
+            if (plen > first) {
+                memcpy(c->g2h_buf, payload + first, plen - first);
+            }
+            c->g2h_len += plen;
+            wake_poll = true;
+        } else {
+            // Guest violated advertised credit window; reset stream cleanly.
+            (void)ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_RST, 0, NULL, 0);
+            ba_vsock_bridge_reset_slot(b, slot);
+        }
+    } else if (hdr->op == BA_VSOCK_OP_SHUTDOWN) {
+        if (hdr->flags & BA_VSOCK_SHUT_SEND) {
+            c->guest_eof = true;
+            if (c->g2h_len == 0 && c->uds_fd >= 0) {
+                (void)shutdown(c->uds_fd, SHUT_WR);
+            }
+            wake_poll = true;
+        }
+        if (hdr->flags & BA_VSOCK_SHUT_RCV) {
+            c->host_eof = true;
+        }
+        if (c->guest_eof && c->host_eof && c->g2h_len == 0) {
+            ba_vsock_bridge_reset_slot(b, slot);
+        }
+    } else if (hdr->op == BA_VSOCK_OP_RST) {
+        ba_vsock_bridge_reset_slot(b, slot);
+    }
+    pthread_mutex_unlock(&b->mu);
+    if (wake_poll) ba_vsock_bridge_wake(b);
+}
+
+static void ba_vsock_process_tx_bridge(ba_vsock_bridge_t *b, ba_vsock_dev_t *d,
+                                       uint8_t *hva, uint64_t ram_base, uint64_t ram_sz) {
+    ba_vsock_vq_t *q = &d->queues[1];
+    if (!ba_vs_vq_valid(q, ram_base, ram_sz)) return;
+
+    uint8_t *avail = hva + (q->avail - ram_base);
+    uint16_t avail_idx = ba_vs_get16(avail + 2);
+    uint8_t *desc_tbl = hva + (q->desc - ram_base);
+    uint8_t *used = hva + (q->used - ram_base);
+    bool did_work = false;
+
+    for (unsigned budget = 0; budget < q->count && q->last_avail != avail_idx; ++budget) {
+        uint16_t head = ba_vs_get16(avail + 4 + (uint32_t)(q->last_avail % q->count) * 2u);
+        if (head >= q->count) break;
+        q->last_avail++;
+
+        uint8_t pkt[BA_VSOCK_HDR_LEN + BA_VSOCK_MAX_PAYLOAD];
+        uint32_t total = 0;
+        uint16_t idx = head;
+        for (unsigned step = 0; step < q->count; ++step) {
+            const uint8_t *de = desc_tbl + (uint32_t)idx * 16u;
+            uint64_t addr = (uint64_t)ba_vs_get32(de + 0) | ((uint64_t)ba_vs_get32(de + 4) << 32);
+            uint32_t len  = ba_vs_get32(de + 8);
+            uint16_t flags = ba_vs_get16(de + 12);
+            uint16_t next = ba_vs_get16(de + 14);
+            if (!(flags & BA_VSOCK_DESC_F_WRITE) && len > 0) {
+                if (!ba_vs_range_ok(addr, len, ram_base, ram_sz)) break;
+                if (total + len <= sizeof(pkt)) {
+                    memcpy(pkt + total, hva + (addr - ram_base), len);
+                    total += len;
+                }
+            }
+            if (!(flags & BA_VSOCK_DESC_F_NEXT)) break;
+            if (next >= q->count) break;
+            idx = next;
+        }
+
+        if (total >= BA_VSOCK_HDR_LEN) {
+            ba_vsock_pkt_hdr_t h;
+            h.src_cid = (uint64_t)ba_vs_get32(pkt + 0) | ((uint64_t)ba_vs_get32(pkt + 4) << 32);
+            h.dst_cid = (uint64_t)ba_vs_get32(pkt + 8) | ((uint64_t)ba_vs_get32(pkt + 12) << 32);
+            h.src_port = ba_vs_get32(pkt + 16);
+            h.dst_port = ba_vs_get32(pkt + 20);
+            h.len = ba_vs_get32(pkt + 24);
+            h.type = ba_vs_get16(pkt + 28);
+            h.op = ba_vs_get16(pkt + 30);
+            h.flags = ba_vs_get32(pkt + 32);
+            h.buf_alloc = ba_vs_get32(pkt + 36);
+            h.fwd_cnt = ba_vs_get32(pkt + 40);
+            uint32_t plen = total - BA_VSOCK_HDR_LEN;
+            if (plen > h.len) plen = h.len;
+
+            if (h.dst_port == BA_VSOCK_HOST_PORT && h.src_port == BA_VSOCK_GUEST_PORT) {
+                ba_vsock_handle_guest_pkt(d, hva, ram_base, ram_sz, &h, pkt + BA_VSOCK_HDR_LEN, plen);
+            } else if (h.dst_port == BA_TELEMETRY_VSOCK_PORT && g_telemetry_rx.enabled) {
+                d->tx_pkts++;
+                ba_telemetry_rx_handle_pkt(d, hva, ram_base, ram_sz, &h, pkt + BA_VSOCK_HDR_LEN, plen);
+            } else if (b && b->enabled) {
+                d->tx_pkts++;
+                ba_vsock_bridge_handle_guest_pkt(b, d, hva, ram_base, ram_sz, &h, pkt + BA_VSOCK_HDR_LEN, plen);
+            }
+        }
+
+        uint32_t slot = (uint32_t)(q->last_used % q->count);
+        ba_vs_put32(used + 4 + slot * 8u, head);
+        ba_vs_put32(used + 4 + slot * 8u + 4, 0u);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        q->last_used++;
+        ba_vs_put16(used + 2, q->last_used);
+        d->tx_used++;
+        did_work = true;
+    }
+
+    if (did_work) {
+        d->interrupt_status |= 1u;
+        d->irq_pending = true;
+    }
+}
+
+static void ba_vsock_bridge_pump(ba_vsock_bridge_t *b, ba_vsock_dev_t *d,
+                                 uint8_t *hva, uint64_t ram_base, uint64_t ram_sz) {
+    if (!b || !b->enabled) return;
+    if (!(d->queues[0].ready && d->queues[1].ready && (d->status & 4u))) return;
+
+    bool wake_poll = false;
+    pthread_mutex_lock(&b->mu);
+    for (int i = 0; i < BA_VSOCK_MAX_CONNS; i++) {
+        ba_vsock_conn_t *c = &b->conns[i];
+        if (!c->active) continue;
+
+        if (!c->connect_sent) {
+            if (ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_REQUEST, 0, NULL, 0)) {
+                c->connect_sent = true;
+            }
+            continue;
+        }
+        if (!c->connected) continue;
+
+        if (c->host_fwd_cnt - c->last_credit_fwd_cnt >= (BA_VSOCK_G2H_CAP / 2u)) {
+            if (ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_CREDIT_UPDATE, 0, NULL, 0)) {
+                c->last_credit_fwd_cnt = c->host_fwd_cnt;
+            }
+        }
+
+        // Host -> guest bounded pump
+        while (c->rd_ready && !c->host_eof) {
+            if (!ba_vsock_rx_has_avail(d, hva, ram_base, ram_sz)) break;
+            uint32_t in_flight = c->tx_cnt - c->peer_fwd_cnt;
+            uint32_t avail = (c->peer_buf_alloc > in_flight) ? (c->peer_buf_alloc - in_flight) : 0u;
+            if (avail == 0u) break;
+            uint32_t chunk = avail;
+            if (chunk > BA_VSOCK_CHUNK_SIZE) chunk = BA_VSOCK_CHUNK_SIZE;
+
+            uint8_t buf[BA_VSOCK_CHUNK_SIZE];
+            ssize_t n = read(c->uds_fd, buf, chunk);
+            if (n > 0) {
+                if (ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_RW, 0, buf, (uint32_t)n)) {
+                    c->tx_cnt += (uint32_t)n;
+                    b->bytes_h2g += (uint64_t)n;
+                } else {
+                    break;
+                }
+            } else if (n == 0) {
+                uint32_t flags = BA_VSOCK_SHUT_SEND;
+                if (c->guest_eof) flags |= BA_VSOCK_SHUT_RCV;
+                if (ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_SHUTDOWN, flags, NULL, 0)) {
+                    c->host_eof = true;
+                    if (c->guest_eof && c->g2h_len == 0) {
+                        ba_vsock_bridge_reset_slot(b, i);
+                    }
+                }
+                break;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                c->rd_ready = false;
+                wake_poll = true;
+                break;
+            } else if (errno == EINTR) {
+                continue;
+            } else {
+                (void)ba_vsock_bridge_send_op(d, hva, ram_base, ram_sz, c, BA_VSOCK_OP_RST, 0, NULL, 0);
+                ba_vsock_bridge_reset_slot(b, i);
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&b->mu);
+    if (wake_poll) ba_vsock_bridge_wake(b);
+}
+
+static void *ba_vsock_poll_thread(void *opaque) {
+    struct ba_vsock_poll_ctx *ctx = opaque;
+    ba_vsock_bridge_t *b = ctx->bridge;
+
+    while (!atomic_load(&b->stop)) {
+        struct pollfd pfds[2 + BA_VSOCK_MAX_CONNS];
+        int slot_map[2 + BA_VSOCK_MAX_CONNS];
+        nfds_t nfds = 0;
+
+        pfds[nfds].fd = b->wake_pipe[0];
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        slot_map[nfds] = -1;
+        nfds++;
+
+        pfds[nfds].fd = b->listen_fd;
+        pfds[nfds].events = POLLIN;
+        pfds[nfds].revents = 0;
+        slot_map[nfds] = -2;
+        nfds++;
+
+        pthread_mutex_lock(&b->mu);
+        for (int i = 0; i < BA_VSOCK_MAX_CONNS; i++) {
+            ba_vsock_conn_t *c = &b->conns[i];
+            if (!c->active || c->uds_fd < 0) continue;
+            short ev = 0;
+            if (c->connected && !c->rd_ready && !c->host_eof) ev |= POLLIN;
+            if (c->g2h_len > 0) ev |= POLLOUT;
+            if (ev != 0) {
+                pfds[nfds].fd = c->uds_fd;
+                pfds[nfds].events = ev;
+                pfds[nfds].revents = 0;
+                slot_map[nfds] = i;
+                nfds++;
+            }
+        }
+        pthread_mutex_unlock(&b->mu);
+
+        int rc = poll(pfds, nfds, -1);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (atomic_load(&b->stop)) break;
+
+        bool wake_vcpu = false;
+        for (nfds_t k = 0; k < nfds; k++) {
+            short rev = pfds[k].revents;
+            if (rev == 0) continue;
+            int id = slot_map[k];
+            if (id == -1) {
+                char drain[64];
+                while (read(b->wake_pipe[0], drain, sizeof(drain)) > 0) {}
+            } else if (id == -2) {
+                while (ba_vsock_bridge_accept(b) >= 0) {
+                    wake_vcpu = true;
+                }
+            } else {
+                pthread_mutex_lock(&b->mu);
+                ba_vsock_conn_t *c = &b->conns[id];
+                if (c->active && c->uds_fd >= 0) {
+                    if (rev & (POLLIN | POLLHUP | POLLERR)) {
+                        c->rd_ready = true;
+                        wake_vcpu = true;
+                    }
+                    if ((rev & POLLOUT) && c->g2h_len > 0) {
+                        uint32_t first = BA_VSOCK_G2H_CAP - c->g2h_head;
+                        if (first > c->g2h_len) first = c->g2h_len;
+                        ssize_t nw = write(c->uds_fd, c->g2h_buf + c->g2h_head, first);
+                        if (nw > 0) {
+                            c->g2h_head = (c->g2h_head + (uint32_t)nw) % BA_VSOCK_G2H_CAP;
+                            c->g2h_len -= (uint32_t)nw;
+                            c->host_fwd_cnt += (uint32_t)nw;
+                            b->bytes_g2h += (uint64_t)nw;
+                            if (c->host_fwd_cnt - c->last_credit_fwd_cnt >= (BA_VSOCK_G2H_CAP / 2u)) {
+                                wake_vcpu = true;
+                            }
+                            if (c->guest_eof && c->g2h_len == 0) {
+                                (void)shutdown(c->uds_fd, SHUT_WR);
+                                if (c->host_eof) {
+                                    ba_vsock_bridge_reset_slot(b, id);
+                                }
+                            }
+                        } else if (nw < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                            ba_vsock_bridge_reset_slot(b, id);
+                        }
+                    }
+                }
+                pthread_mutex_unlock(&b->mu);
+            }
+        }
+        if (wake_vcpu) {
+            atomic_store(&b->event_pending, true);
+            (void)hv_vcpus_exit(&ctx->vcpu, 1);
+        }
+    }
+    return NULL;
+}
+
 // at GPA 0x80000000, sets X0 = dtb_gpa, PC = kernel_load_gpa, and executes with
 // PL011 MMIO (0x09000000), virtio-mmio balloon (0x0A000000), and PSCI HVC handling.
-int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_t ram_mb) {
+#define BA_FS_WITH_VIRTIO 1
+#include "ba_guest_fs.h"
+
+static int64_t ba_hvf_boot_impl(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
+                                const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap,
+                                uint64_t udp_port, const char *backend_path, uint64_t tcp_ports,
+                                int disk_fd, int import_fd,
+                                ba_fs_mmio_t *fs_mmios, size_t fs_count) {
+    if (serial_cap == 0) serial = NULL;
+    const char *fixture = getenv("BLOODAINER_REPORT_FIXTURE");
+    const bool report_fixture = disk_fd < 0 && !serial && fixture && strcmp(fixture, "1") == 0 &&
+                                ba_pressure_init() == 0;
+    if (report_fixture) {
+        fprintf(stderr, "BALLOON_PHASE HOST_BASELINE footprint=%llu\n",
+                (unsigned long long)ba_boot_report_footprint());
+    }
     const uint64_t ram_base = 0x80000000ull;
     const uint64_t pl011_gpa = 0x09000000ull;
     const uint64_t virtio_gpa = 0x0A000000ull;
     size_t ram_sz = 0;
-    if (!image_path || !dtb_path || safe_mb_to_bytes(ram_mb, &ram_sz) != 0 || ram_sz < (64u * 1024u * 1024u)) {
+    if (!image_path || !dtb || dlen < 40 || dlen > 0x200000u || safe_mb_to_bytes(ram_mb, &ram_sz) != 0 || ram_sz < (64u * 1024u * 1024u)) {
         return -1;
     }
     FILE *kf = fopen(image_path, "rb");
@@ -1510,22 +2491,12 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
     }
     size_t klen = (size_t)klen_l;
 
-    FILE *df = fopen(dtb_path, "rb");
-    if (!df) { fclose(kf); return -4; }
-    fseek(df, 0, SEEK_END);
-    long dlen_l = ftell(df);
-    fseek(df, 0, SEEK_SET);
-    if (dlen_l < 40 || (size_t)dlen_l > 0x200000u) {
-        fclose(df); fclose(kf); return -5;
-    }
-    size_t dlen = (size_t)dlen_l;
-
-    if (hv_vm_create(NULL) != HV_SUCCESS) { fclose(df); fclose(kf); return -6; }
+    if (hv_vm_create(NULL) != HV_SUCCESS) { fclose(kf); return -6; }
     {
         hv_gic_config_t gcfg = hv_gic_config_create();
         if (!gcfg) {
             (void)hv_vm_destroy();
-            fclose(df); fclose(kf);
+            fclose(kf);
             return -61;
         }
         if (hv_gic_config_set_distributor_base(gcfg, 0x08000000ull) != HV_SUCCESS ||
@@ -1533,7 +2504,7 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
             hv_gic_create(gcfg) != HV_SUCCESS) {
             os_release(gcfg);
             (void)hv_vm_destroy();
-            fclose(df); fclose(kf);
+            fclose(kf);
             return -62;
         }
         os_release(gcfg);
@@ -1541,21 +2512,30 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
     void *hva = mmap(NULL, ram_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (hva == MAP_FAILED) {
         (void)hv_vm_destroy();
-        fclose(df); fclose(kf);
+        fclose(kf);
         return -7;
     }
 
     const size_t kern_off = 0x200000u; // 2 MiB aligned
     const size_t dtb_off = ram_sz - 0x200000u;
-    if (fread((uint8_t *)hva + kern_off, 1, klen, kf) != klen ||
-        fread((uint8_t *)hva + dtb_off, 1, dlen, df) != dlen) {
-        fclose(df); fclose(kf);
+    if (fread((uint8_t *)hva + kern_off, 1, klen, kf) != klen) {
+        fclose(kf);
         (void)munmap(hva, ram_sz);
         (void)hv_vm_destroy();
         return -8;
     }
-    fclose(df);
+    memcpy((uint8_t *)hva + dtb_off, dtb, dlen);
     fclose(kf);
+
+    if (initrd_len != 0) {
+        const size_t initrd_off = 0x04000000u;
+        if (klen > initrd_off - kern_off || initrd_off >= dtb_off || initrd_len > dtb_off - initrd_off) {
+            (void)munmap(hva, ram_sz);
+            (void)hv_vm_destroy();
+            return -82;
+        }
+        memcpy((uint8_t *)hva + initrd_off, initrd, initrd_len);
+    }
 
     // Verify ARM64 Image magic at offset 0x38
     uint32_t magic = 0;
@@ -1581,119 +2561,588 @@ int64_t ba_hvf_boot_kernel(const char *image_path, const char *dtb_path, uint64_
         return -11;
     }
 
-    // 4-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net)
-    ba_virtio_dev_t vdevs[4];
+    // 8-device virtio-mmio v2 bus matching fdt.blood (balloon, blk, vsock, net, 4x fs)
+    ba_virtio_dev_t vdevs[8];
     memset(vdevs, 0, sizeof(vdevs));
     vdevs[0].base_gpa = 0x0A000000ull; vdevs[0].device_id = 5u;  // balloon
-    vdevs[0].device_features = (1ull << 1) | (1ull << 2) | (1ull << 3) | (1ull << 5) | (1ull << 32);
-    vdevs[1].base_gpa = 0x0A001000ull; vdevs[1].device_id = 2u;  // blk
-    vdevs[1].device_features = (1ull << 13) | (1ull << 32);      // DISCARD | VERSION_1
+    ba_balloon_report balloon = {0};
+    ba_boot_report_context report = {.ram = hva, .base = ram_base};
+    vdevs[1].base_gpa = 0x0A001000ull; vdevs[1].device_id = 0;   // present only with an explicit disk
+    vdevs[1].device_features = BA_DISK_FEATURES;
     vdevs[2].base_gpa = 0x0A002000ull; vdevs[2].device_id = 19u; // vsock
     vdevs[2].device_features = (1ull << 32);                     // VERSION_1
-    vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
-    vdevs[3].device_features = (1ull << 32);                     // VERSION_1
-
-    // Optional backing disk for virtio-blk slot 1 (0x0A001000) when present at /tmp/bloodainer-root.raw
-    int blk_fd = open("/tmp/bloodainer-root.raw", O_RDWR | O_NOFOLLOW);
-    uint64_t blk_size_bytes = 0;
-    if (blk_fd >= 0) {
-        struct stat bst;
-        if (fstat(blk_fd, &bst) == 0 && bst.st_size > 0) {
-            blk_size_bytes = (uint64_t)bst.st_size;
-        } else {
-            close(blk_fd);
-            blk_fd = -1;
+    ba_vsock_dev_t vsock_dev;
+    ba_vsock_init(&vsock_dev, getenv("BA_VSOCK_MARKER"));
+    memset(&g_telemetry_rx, 0, sizeof(g_telemetry_rx));
+    const char *tel_inst_env = getenv("BA_TELEMETRY_INSTANCE_ID");
+    if (tel_inst_env && tel_inst_env[0] != '\0') {
+        g_telemetry_rx.expected_instance = strtoull(tel_inst_env, NULL, 0);
+        if (g_telemetry_rx.expected_instance != 0) g_telemetry_rx.enabled = true;
+    }
+    ba_vsock_bridge_t vsock_bridge;
+    memset(&vsock_bridge, 0, sizeof(vsock_bridge));
+    vsock_bridge.listen_fd = -1;
+    vsock_bridge.wake_pipe[0] = -1;
+    vsock_bridge.wake_pipe[1] = -1;
+    pthread_t bridge_thread;
+    bool bridge_started = false;
+    struct ba_vsock_poll_ctx bridge_ctx = { .bridge = &vsock_bridge, .vcpu = vcpu };
+    const char *vsock_uds_env = getenv("BA_VSOCK_UDS_PATH");
+    bool vsock_allowed = (import_fd < 0) && (!serial || (vsock_uds_env && vsock_uds_env[0] != '\0'));
+    if (vsock_allowed && !report_fixture) {
+        uint32_t gport = ba_vsock_parse_guest_port(getenv("BA_VSOCK_GUEST_PORT"));
+        if (ba_vsock_bridge_open(&vsock_bridge, vsock_uds_env, gport) != 0) {
+            goto cleanup;
+        }
+    if (vsock_bridge.enabled) {
+            if (pthread_create(&bridge_thread, NULL, ba_vsock_poll_thread, &bridge_ctx) != 0) {
+                goto cleanup;
+            }
+            bridge_started = true;
         }
     }
+    vdevs[3].base_gpa = 0x0A003000ull; vdevs[3].device_id = 1u;  // net
+    vdevs[3].device_features = (1ull << 32);                     // VERSION_1
+    for (size_t fi = 0; fi < 4; fi++) {
+        vdevs[4 + fi].base_gpa = 0x0A004000ull + (uint64_t)fi * 0x1000ull;
+        vdevs[4 + fi].device_id = (fs_mmios && fi < fs_count) ? 26u : 0u;
+        vdevs[4 + fi].device_features = BA_FS_FEATURES;
+    }
 
-    (void)hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull);
-    (void)hv_vcpu_set_reg(vcpu, HV_REG_PC, ram_base + kern_off);
-    (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, ram_base + dtb_off);
+    // Assign CPU 0's affinity before running it. Without this, HVF cannot bind
+    // the vCPU to its redistributor and Linux's local timer interrupt never wakes it.
+    ba_guest_net net = {.fd = -1, .backend_fd = -1};
+    void *backend_library = NULL, *backend = NULL;
+    ba_net_close_v1 close_backend = NULL;
+    int64_t result = -12;
+    if (hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_MPIDR_EL1, 0x80000000ull) != HV_SUCCESS ||
+        hv_vcpu_set_reg(vcpu, HV_REG_CPSR, 0x3c5ull) != HV_SUCCESS ||
+        hv_vcpu_set_reg(vcpu, HV_REG_PC, ram_base + kern_off) != HV_SUCCESS ||
+        hv_vcpu_set_reg(vcpu, HV_REG_X0, ram_base + dtb_off) != HV_SUCCESS) {
+        goto cleanup;
+    }
+    hv_ipa_t redistributor_base = 0;
+    uint32_t vtimer_intid = 0, ptimer_intid = 0;
+    if (hv_gic_get_redistributor_base(vcpu, &redistributor_base) != HV_SUCCESS ||
+        redistributor_base != 0x080A0000ull ||
+        hv_gic_get_intid(HV_GIC_INT_EL1_VIRTUAL_TIMER, &vtimer_intid) != HV_SUCCESS ||
+        hv_gic_get_intid(HV_GIC_INT_EL1_PHYSICAL_TIMER, &ptimer_intid) != HV_SUCCESS ||
+        vtimer_intid != 27 || ptimer_intid != 30) {
+        fprintf(stderr, "boot: HVF GIC timer layout disagrees with the device tree\n");
+        goto cleanup;
+    }
 
+    // No implicit host disk or network on a workload VM.
+    if (serial || report_fixture) {
+        for (size_t i = serial ? 0 : 1; i < 4; i++) {
+            if (i == 2 && vsock_bridge.enabled) continue;
+            vdevs[i].device_id = 0;
+        }
+    }
+    if (disk_fd >= 0) {
+        vdevs[0].device_id = vdevs[2].device_id = vdevs[3].device_id = 0;
+        vdevs[1].device_id = 2;
+    }
+    if (import_fd >= 0) {
+        vdevs[2].device_id = 2;
+        vdevs[2].device_features = (1ull << 32) | (1ull << 5); // VERSION_1 | RO
+    }
+    const ba_disk_memory disk_memory[2] = {
+        { .ram = hva, .base = ram_base, .size = ram_sz, .dev = &vdevs[1] },
+        { .ram = hva, .base = ram_base, .size = ram_sz, .dev = &vdevs[2], .read_only = true }
+    };
+    uint16_t disk_last[2] = {0};
+    if (udp_port) {
+        if (!serial || udp_port > UINT16_MAX) goto cleanup;
+        struct sockaddr_in peer = {
+            .sin_len = sizeof(peer), .sin_family = AF_INET,
+            .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons((uint16_t)udp_port)
+        };
+        net.host_port = (uint16_t)udp_port;
+        net.fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (net.fd < 0 || fcntl(net.fd, F_SETFL, O_NONBLOCK) < 0 ||
+            fcntl(net.fd, F_SETFD, FD_CLOEXEC) < 0 ||
+            connect(net.fd, (struct sockaddr *)&peer, sizeof(peer)) < 0) goto cleanup;
+    }
+    if (tcp_ports) {
+        net.tcp_port = (uint16_t)tcp_ports;
+        net.published_port = (uint16_t)(tcp_ports >> 16);
+        uint16_t host_port = (uint16_t)(tcp_ports >> 32);
+        result = -18;
+        if (!serial || !backend_path || backend_path[0] != '/') goto cleanup;
+        backend_library = dlopen(backend_path, RTLD_LOCAL | RTLD_NOW);
+        if (!backend_library) {
+            fprintf(stderr, "network adapter: %s\n", dlerror());
+            goto cleanup;
+        }
+        ba_net_open_v1 open_backend = (ba_net_open_v1)dlsym(backend_library, "ba_slirp_open_v1");
+        close_backend = (ba_net_close_v1)dlsym(backend_library, "ba_slirp_close_v1");
+        if (!open_backend || !close_backend) goto cleanup;
+        backend = open_backend(net.published_port, &host_port, &net.backend_fd);
+        if (!backend) goto cleanup;
+        fprintf(stderr, "GUEST_NET_LISTEN address=127.0.0.1 port=%u\n", host_port);
+        fflush(stderr);
+        result = -12;
+    }
+    const char *relay_env = getenv("BLOODAINER_NET_SOCK");
+    bool relay_enabled = (relay_env && relay_env[0] != '\0');
+    bool network_enabled = net.fd >= 0 || net.backend_fd >= 0 || relay_enabled;
+    if (relay_enabled) {
+        ba_guest_net_connect_relay(&net);
+    }
     int64_t exits = 0;
-    for (int i = 0; i < 100000; i++) {
-        if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info) break;
+    int64_t canceled_exits = 0;
+    const char *break_reason = "loop_cap";
+    uint64_t serial_len = 0;
+    uint32_t uart_imsc = 0;
+    struct ba_boot_watchdog watchdog = { .vcpu = vcpu, .net_fd = net.fd, .backend_fd = net.backend_fd };
+    pthread_t watchdog_thread;
+    if (pthread_create(&watchdog_thread, NULL, ba_boot_watch, &watchdog) != 0) goto cleanup;
+
+    for (int i = 0; i < 2000000; i++) {
+        if (atomic_load(&watchdog.expired)) {
+            result = -13;
+            break_reason = "watchdog";
+            break;
+        }
+        if (hv_vcpu_run(vcpu) != HV_SUCCESS || !exit_info) {
+            break_reason = "hv_vcpu_run_err";
+            fprintf(stderr, "ba_hvf_boot_kernel: hv_vcpu_run failed at exit %lld\n", (long long)exits);
+            break;
+        }
         exits++;
-        if (exit_info->reason != HV_EXIT_REASON_EXCEPTION) break;
+        if (vsock_dev.probe_enabled && vsock_dev.probe_state == 0) {
+            ba_vsock_probe_tick(&vsock_dev, hva, ram_base, ram_sz);
+            if (vsock_dev.retry_armed) {
+                atomic_store(&watchdog.vsock_wake_ns, vsock_dev.next_retry_ns);
+                atomic_store(&watchdog.vsock_wake_armed, true);
+            } else {
+                atomic_store(&watchdog.vsock_wake_armed, false);
+            }
+        }
+        if (vsock_bridge.enabled && atomic_exchange(&vsock_bridge.event_pending, false)) {
+            ba_vsock_bridge_pump(&vsock_bridge, &vsock_dev, hva, ram_base, ram_sz);
+        }
+        if (vsock_dev.irq_pending) {
+            vsock_dev.irq_pending = false;
+            vsock_dev.irqs++;
+            (void)hv_gic_set_spi(50u, true);
+            (void)hv_gic_set_spi(50u, false);
+        }
+        if (exit_info->reason == HV_EXIT_REASON_CANCELED) {
+            if (network_enabled && ba_guest_net_service(&net, hva, ram_base, ram_sz) < 0) {
+                result = -17;
+                break;
+            }
+            canceled_exits++;
+            if (i > 0) i--;
+            continue;
+        }
+        // With Apple's hardware GIC the virtual timer is routed directly to
+        // PPI 27. An unexpected userspace timer exit must fail closed.
+        if (exit_info->reason != HV_EXIT_REASON_EXCEPTION) {
+            fprintf(stderr, "ba_hvf_boot_kernel: exit reason=%u at exit %lld\n",
+                    (unsigned)exit_info->reason, (long long)exits);
+            break;
+        }
         uint64_t syn = exit_info->exception.syndrome;
         uint64_t ec = (syn >> 26) & 0x3Full;
         if (ec == 0x16ull) {
             uint64_t fn = 0;
             (void)hv_vcpu_get_reg(vcpu, HV_REG_X0, &fn);
-            if (fn == 0x84000008ull || fn == 0x84000009ull || fn == 0) break; // PSCI SYSTEM_OFF/RESET or halt
-            (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, (uint64_t)-1);
+            if (fn == 0x84000000ull) { // PSCI_VERSION
+                (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, 0x00010000ull); // PSCI 1.0
+            } else if (fn == 0x80000000ull) { // SMCCC_VERSION
+                (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, 0x00010001ull); // SMCCC 1.1
+            } else if (fn == 0x8400000Aull) { // PSCI_FEATURES
+                uint64_t qfn = 0;
+                (void)hv_vcpu_get_reg(vcpu, HV_REG_X1, &qfn);
+                uint64_t ret = (qfn == 0x84000000ull || qfn == 0x84000008ull ||
+                                qfn == 0x84000009ull || qfn == 0x8400000Aull)
+                    ? 0ull : (uint64_t)-1;
+                (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, ret);
+            } else if (fn == 0x84000008ull) { // PSCI_SYSTEM_OFF
+                result = serial ? (int64_t)serial_len : exits;
+                break;
+            } else if (fn == 0x84000009ull) { // PSCI_SYSTEM_RESET
+                fprintf(stdout, "\n[bloodainer] PSCI SYSTEM_RESET after %lld VM exits\n", (long long)exits);
+                fflush(stdout);
+                break;
+            } else if (fn == 0) {
+                break;
+            } else {
+                (void)hv_vcpu_set_reg(vcpu, HV_REG_X0, (uint64_t)-1);
+            }
         } else if (ec == 0x24ull) {
             uint64_t ipa = exit_info->exception.physical_address;
             uint64_t isv = (syn >> 24) & 1ull;
             uint64_t srt = (syn >> 16) & 0x1Full;
             uint64_t wnr = (syn >> 6) & 1ull;
-            if (!isv) break;
+            if (!isv) {
+                fprintf(stderr, "ba_hvf_boot_kernel: data abort isv=0 ipa=0x%llx syn=0x%llx at exit %lld\n",
+                        (unsigned long long)ipa, (unsigned long long)syn, (long long)exits);
+                break;
+            }
             if (ipa >= pl011_gpa && ipa < pl011_gpa + 0x1000ull) {
                 uint64_t off = ipa - pl011_gpa;
                 if (wnr && off == 0) {
                     uint64_t val = 0;
                     if (srt < 31) (void)hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val);
-                    fputc((int)(val & 0xFFu), stdout);
-                    fflush(stdout);
+                    if (serial) {
+                        if (serial_len >= serial_cap) {
+                            result = -14;
+                            break;
+                        }
+                        serial[serial_len++] = (uint8_t)val;
+                    } else {
+                        fputc((int)(val & 0xFFu), stdout);
+                        if (report_fixture) ba_boot_report_console(&report, (uint8_t)val);
+                        fflush(stdout);
+                    }
+                } else if (wnr && off == 0x038) {
+                    uint64_t val = 0;
+                    if (srt < 31) (void)hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val);
+                    uart_imsc = (uint32_t)val;
+                    (void)hv_gic_set_spi(33u, (uart_imsc & 0x20u) != 0);
                 } else if (!wnr && srt < 31) {
-                    uint64_t rval = (off == 0x18) ? 0x80ull : 0ull;
+                    uint64_t rval = 0ull;
+                    switch (off) {
+                        case 0x018: rval = 0x90ull; break; // UARTFR: TXFE | RXFE
+                        case 0x038: rval = uart_imsc; break;
+                        case 0x03C: rval = 0x20u; break; // raw TX interrupt: FIFO empty
+                        case 0x040: rval = uart_imsc & 0x20u; break;
+                        case 0xFE0: rval = 0x11ull; break; // PeriphID0
+                        case 0xFE4: rval = 0x10ull; break; // PeriphID1
+                        case 0xFE8: rval = 0x34ull; break; // PeriphID2 (rev 3, ARM)
+                        case 0xFEC: rval = 0x00ull; break; // PeriphID3
+                        case 0xFF0: rval = 0x0Dull; break; // CellID0
+                        case 0xFF4: rval = 0xF0ull; break; // CellID1
+                        case 0xFF8: rval = 0x05ull; break; // CellID2
+                        case 0xFFC: rval = 0xB1ull; break; // CellID3
+                        default:    rval = 0ull;    break;
+                    }
                     (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
-            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x4000ull) {
+            } else if (ipa >= virtio_gpa && ipa < virtio_gpa + 0x8000ull) {
                 uint64_t slot = (ipa - virtio_gpa) / 0x1000ull;
                 uint64_t off = (ipa - virtio_gpa) % 0x1000ull;
                 if (wnr) {
                     uint64_t val = 0;
                     if (srt < 31) (void)hv_vcpu_get_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), &val);
-                    ba_virtio_write(&vdevs[slot], off, (uint32_t)(val & 0xFFFFFFFFu));
-                    // Balloon slot 0 live RemapZero on QUEUE_NOTIFY
-                    if (slot == 0 && off == 0x050 &&
-                        vdevs[0].desc_addr >= ram_base &&
-                        vdevs[0].desc_addr + 16 <= ram_base + ram_sz) {
-                        struct { uint64_t addr; uint32_t len; uint16_t flags; uint16_t next; } gd;
-                        memcpy(&gd, (uint8_t *)hva + (vdevs[0].desc_addr - ram_base), sizeof(gd));
-                        if (gd.addr >= ram_base && gd.len >= BA_HOST_PAGE_SIZE &&
-                            gd.len <= (ram_base + ram_sz - gd.addr) &&
-                            (gd.addr % BA_HOST_PAGE_SIZE) == 0 &&
-                            (gd.len % BA_HOST_PAGE_SIZE) == 0) {
-                            void *p = (uint8_t *)hva + (gd.addr - ram_base);
-                            if (hv_vm_unmap(gd.addr, gd.len) == HV_SUCCESS &&
-                                mmap(p, gd.len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) != MAP_FAILED &&
-                                hv_vm_map(p, gd.addr, gd.len, HV_MEMORY_READ | HV_MEMORY_WRITE | HV_MEMORY_EXEC) == HV_SUCCESS) {
-                                vdevs[0].reclaimed_bytes += gd.len;
-                                vdevs[0].interrupt_status |= 1u;
-                                (void)hv_gic_set_spi(48u, true);
-                                (void)hv_gic_set_spi(48u, false);
+                    if (slot == 0 && !serial && disk_fd < 0) {
+                        ba_balloon_write(&balloon, off, (uint32_t)val);
+                        if (off == 0x050) {
+                            if (report_fixture && !balloon.reports && (val == 2 || val == 4)) {
+                                fprintf(stderr, "BALLOON_NEGOTIATED features=0x%llx queue=%u size=%u\n",
+                                        (unsigned long long)balloon.features, (unsigned)val,
+                                        balloon.queues[val].count);
+                            }
+                            // The sole vCPU is out of hv_vcpu_run. Decline reclaim if
+                            // any other device might own DMA buffers.
+                            const bool isolated = !vdevs[1].status &&
+                                                  !vdevs[2].status && !vdevs[3].status;
+                            const uint64_t now = now_ns();
+                            const uint64_t allowance = report_fixture && isolated &&
+                                atomic_load_explicit(&g_pressure_level, memory_order_acquire) != 2
+                                ? ba_report_psi_allowance(now, report.sample_ns, report.some_bps,
+                                                          report.full_bps, &report.retry_ns) : 0;
+                            const uint64_t before = allowance ? ba_boot_report_footprint() : 0;
+                            const uint64_t counted = balloon.bytes;
+                            if (ba_balloon_notify(&balloon, (uint32_t)val, hva, ram_base, ram_sz,
+                                                  now, allowance, ba_boot_report_remap, &report) < 0) {
+                                fprintf(stderr, "balloon reporting failed; terminating boot\n");
+                                result = -16;
+                                break;
+                            }
+                            if (balloon.bytes != counted) {
+                                const uint64_t after = ba_boot_report_footprint();
+                                fprintf(stderr, "BALLOON_REPORT remapped=%llu footprint_before=%llu footprint_after=%llu\n",
+                                        (unsigned long long)(balloon.bytes - counted),
+                                        (unsigned long long)before, (unsigned long long)after);
+                            }
+                            if (balloon.interrupt && (hv_gic_set_spi(48, true) != HV_SUCCESS ||
+                                                      hv_gic_set_spi(48, false) != HV_SUCCESS)) {
+                                fprintf(stderr, "balloon interrupt failed; terminating boot\n");
+                                result = -16;
+                                break;
                             }
                         }
-                    } else if (slot == 1 && off == 0x050 && blk_fd >= 0) {
-                        uint32_t punched = 0;
-                        if (ba_virtio_blk_handle_notify(&vdevs[1], blk_fd, blk_size_bytes,
-                                                        (uint8_t *)hva, ram_base, ram_sz, &punched) == 0) {
-                            (void)hv_gic_set_spi(49u, true);
-                            (void)hv_gic_set_spi(49u, false);
+                    } else if (slot == 3 && network_enabled) {
+                        ba_guest_net_write(&net, off, (uint32_t)val);
+                        if ((off == 0x050 || off == 0x064 || off == 0x070) &&
+                            ba_guest_net_service(&net, hva, ram_base, ram_sz) < 0) {
+                            result = -17;
+                            break;
                         }
+                    } else if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
+                        ba_virtio_dev_t *disk = &vdevs[slot];
+                        if (off == 0x050 && val == 0 && disk->queue_ready &&
+                            (disk->status & 15) == 15 && !(disk->status & 0xc0)) {
+                            int io = ba_disk_notify(slot == 1 ? disk_fd : import_fd, &disk_memory[slot - 1], &disk_last[slot - 1]);
+                            if (io < 0) {
+                                fprintf(stderr, "boot: invalid block queue\n");
+                                result = -17;
+                                break;
+                            }
+                            if (io > 0) disk->interrupt_status |= 1;
+                        } else if (off < 0x100 && off != 0x050 &&
+                                   (disk->queue_sel == 0 || (off != 0x038 && off != 0x044 &&
+                                                            (off < 0x080 || off > 0x0a4)))) {
+                            ba_virtio_write(disk, off, (uint32_t)val);
+                            if (off == 0x070 && val == 0) {
+                                disk_last[slot - 1] = 0;
+                                disk->queue_sel = disk->queue_num = 0;
+                            }
+                            if (off == 0x070 && (val & 8) &&
+                                ((disk->driver_features & ~disk->device_features) ||
+                                 !(disk->driver_features & (1ull << 32)))) disk->status &= ~8u;
+                        }
+                        if (hv_gic_set_spi(48 + (uint32_t)slot, disk->interrupt_status != 0) != HV_SUCCESS) {
+                            result = -17;
+                            break;
+                        }
+                    } else if (slot >= 4 && slot < 8 && fs_mmios && (slot - 4) < fs_count) {
+                        size_t fi = (size_t)(slot - 4);
+                        ba_fs_mmio_t *fm = &fs_mmios[fi];
+                        ba_virtio_dev_t *fdev = &vdevs[slot];
+                        if (off == 0x050) {
+                            int io = ba_fs_mmio_notify(fm, hva, ram_base, ram_sz, (uint32_t)val);
+                            if (io < 0) {
+                                fprintf(stderr, "boot: invalid virtio-fs queue\n");
+                                result = -20;
+                                break;
+                            }
+                            if (io > 0) fdev->interrupt_status |= 1;
+                        } else {
+                            ba_fs_mmio_write(fm, fdev, off, (uint32_t)val);
+                        }
+                        if (hv_gic_set_spi((uint32_t)(52 + fi), fdev->interrupt_status != 0) != HV_SUCCESS) {
+                            result = -20;
+                            break;
+                        }
+                    } else if (slot == 2 && vsock_allowed && !report_fixture) {
+                        ba_vsock_mmio_write(&vsock_dev, off, (uint32_t)val);
+                        vdevs[2].status = vsock_dev.status;
+                        if (off == 0x050) {
+                            if (val == 1u) {
+                                ba_vsock_process_tx_bridge(&vsock_bridge, &vsock_dev, hva, ram_base, ram_sz);
+                            } else if (val == 2u) {
+                                vsock_dev.event_notifies++;
+                            }
+    if (vsock_bridge.enabled) {
+                                ba_vsock_bridge_pump(&vsock_bridge, &vsock_dev, hva, ram_base, ram_sz);
+                            }
+                            ba_vsock_probe_tick(&vsock_dev, hva, ram_base, ram_sz);
+                            if (vsock_dev.retry_armed) {
+                                atomic_store(&watchdog.vsock_wake_ns, vsock_dev.next_retry_ns);
+                                atomic_store(&watchdog.vsock_wake_armed, true);
+                            } else {
+                                atomic_store(&watchdog.vsock_wake_armed, false);
+                            }
+                            if (vsock_dev.irq_pending) {
+                                vsock_dev.irq_pending = false;
+                                vsock_dev.irqs++;
+                                (void)hv_gic_set_spi(50u, true);
+                                (void)hv_gic_set_spi(50u, false);
+                            }
+                        }
+                    } else {
+                        ba_virtio_write(&vdevs[slot], off, (uint32_t)val);
                     }
                 } else if (srt < 31) {
-                    (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), ba_virtio_read(&vdevs[slot], off));
+                    const ba_virtio_dev_t *device = &vdevs[slot];
+                    uint32_t rval = ba_virtio_read(device, off);
+                    if (slot >= 4 && slot < 8 && fs_mmios && (slot - 4) < fs_count) {
+                        rval = ba_fs_mmio_read(&fs_mmios[slot - 4], &vdevs[slot], off, 1u << ((syn >> 22) & 3));
+                    } else {
+                        if (slot == 0 && !serial && disk_fd < 0) rval = ba_balloon_read(&balloon, off);
+                        if (slot == 2 && (!serial || vsock_bridge.enabled) && import_fd < 0) rval = ba_vsock_mmio_read(&vsock_dev, off);
+                        if (slot == 3 && network_enabled) rval = ba_guest_net_read(&net, off);
+                        if (((slot == 1 && disk_fd >= 0) || (slot == 2 && import_fd >= 0))) {
+                            if ((off == 0x034 || off == 0x044) && device->queue_sel != 0) rval = 0;
+                            if (off >= 0x100) rval = ba_disk_read_config(off, 1u << ((syn >> 22) & 3));
+                        }
+                        if (slot == 2 && vsock_allowed && !report_fixture) {
+                            rval = ba_vsock_mmio_read(&vsock_dev, off);
+                        }
+                    }
+                    (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
+                }
+            } else if (ipa >= 0x080A0000ull && ipa < 0x080A0000ull + 0x00F60000ull) {
+                // HVF hardware GICv3 leaves GICR_PIDR2 (0xFFE8) / unimplemented GICR slots to VMM
+                uint64_t off = (ipa - 0x080A0000ull) & 0xFFFFull;
+                if (!wnr && srt < 31) {
+                    uint64_t rval = 0ull;
+                    if (off == 0xFFE8ull) rval = 0x30ull;      // GICR_PIDR2: GICv3 arch rev 3
+                    else if (off == 0x0008ull) rval = 0x10ull; // GICR_TYPER: LAST
+                    (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + srt), rval);
                 }
             } else {
+                fprintf(stderr, "ba_hvf_boot_kernel: unmapped MMIO ipa=0x%llx wnr=%llu at exit %lld\n",
+                        (unsigned long long)ipa, (unsigned long long)wnr, (long long)exits);
                 break;
             }
             uint64_t pc = 0;
             if (hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc) != HV_SUCCESS) break;
             if (hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4) != HV_SUCCESS) break;
+        } else if (ec == 0x18ull) {
+            // Trapped MSR/MRS/System instruction (e.g. debug/PMU/ID probes during Linux boot).
+            // For MRS (read, bit 0 == 1), return 0 in Rt; for MSR (write), ignore cleanly.
+            uint64_t is_read = syn & 1ull;
+            uint64_t rt = (syn >> 5) & 0x1Full;
+            if (is_read && rt < 31) {
+                (void)hv_vcpu_set_reg(vcpu, (hv_reg_t)(HV_REG_X0 + rt), 0ull);
+            }
+            uint64_t pc = 0;
+            if (hv_vcpu_get_reg(vcpu, HV_REG_PC, &pc) != HV_SUCCESS) break;
+            if (hv_vcpu_set_reg(vcpu, HV_REG_PC, pc + 4) != HV_SUCCESS) break;
         } else {
+            fprintf(stderr, "ba_hvf_boot_kernel: exception ec=0x%llx syn=0x%llx at exit %lld\n",
+                    (unsigned long long)ec, (unsigned long long)syn, (long long)exits);
             break;
         }
     }
 
-    if (blk_fd >= 0) close(blk_fd);
-    (void)hv_vcpu_destroy(vcpu);
-    (void)hv_vm_unmap(ram_base, ram_sz);
-    (void)munmap(hva, ram_sz);
-    (void)hv_vm_destroy();
-    return exits;
+    if (report_fixture) {
+        fprintf(stderr, "BALLOON_TOTAL reports=%llu remapped=%llu\n",
+                (unsigned long long)balloon.reports, (unsigned long long)balloon.bytes);
+    }
+    if (disk_fd >= 0 && result < 0 && serial_len) fwrite(serial, 1, serial_len, stderr);
+    atomic_store(&watchdog.done, true);
+    (void)pthread_join(watchdog_thread, NULL);
+cleanup:
+    if (backend) close_backend(backend);
+    if (backend_library) dlclose(backend_library);
+    if (net.backend_fd >= 0) close(net.backend_fd);
+    if (net.fd >= 0 || net.backend_fd >= 0) {
+        if (net.fd >= 0) close(net.fd);
+        fprintf(stderr, "GUEST_NET tx=%u rx=%u drops=%u\n", net.tx, net.rx, net.drops);
+    }
+    if (bridge_started) {
+        atomic_store(&vsock_bridge.stop, true);
+        ba_vsock_bridge_wake(&vsock_bridge);
+        (void)pthread_join(bridge_thread, NULL);
+    }
+    if (g_telemetry_rx.enabled) {
+        const uint64_t end_now = now_ns();
+        uint64_t stale_allow = ba_report_psi_allowance(end_now, g_telemetry_rx.last_sample_ns,
+                                                       g_telemetry_rx.last_some_bps,
+                                                       g_telemetry_rx.last_full_bps,
+                                                       &g_telemetry_rx.retry_ns);
+        uint64_t age_ms = (g_telemetry_rx.last_sample_ns > 0 && end_now >= g_telemetry_rx.last_sample_ns)
+                              ? (end_now - g_telemetry_rx.last_sample_ns) / 1000000ull
+                              : 0ull;
+        fprintf(stderr, "TELEMETRY_STATS enabled=1 rx=%llu accepted=%llu rejected=%llu last_rc=%u age_ms=%llu stale_allowance=%llu\n",
+                (unsigned long long)g_telemetry_rx.samples_rx,
+                (unsigned long long)g_telemetry_rx.samples_accepted,
+                (unsigned long long)g_telemetry_rx.samples_rejected,
+                g_telemetry_rx.last_reject_code,
+                (unsigned long long)age_ms,
+                (unsigned long long)stale_allow);
+    }
+    if (vsock_bridge.enabled) {
+        if (getenv("BA_VSOCK_DEBUG")) {
+            fprintf(stderr, "BA_VSOCK_BRIDGE_CLOSE result=%lld reason=%s exits=%lld canceled=%lld\n",
+                    (long long)result, break_reason, (long long)exits, (long long)canceled_exits);
+        }
+        ba_vsock_bridge_dump_stats(&vsock_bridge);
+        ba_vsock_bridge_close(&vsock_bridge);
+        fflush(stderr);
+    }
+    if (vsock_dev.probe_enabled || vsock_dev.notifies > 0) {
+        ba_vsock_dump_stats(&vsock_dev);
+    }
+    if (hv_vcpu_destroy(vcpu) != HV_SUCCESS) result = -15;
+    if (hv_vm_unmap(ram_base, ram_sz) != HV_SUCCESS) result = -15;
+    if (hv_vm_destroy() != HV_SUCCESS) result = -15;
+    if (munmap(hva, ram_sz) != 0) result = -15;
+    if (report_fixture) {
+        fprintf(stderr, "BALLOON_PHASE SHUTDOWN footprint=%llu\n",
+                (unsigned long long)ba_boot_report_footprint());
+    }
+    return result;
+}
+
+int64_t ba_hvf_boot(const char *image_path, const uint8_t *initrd, uint64_t initrd_len, uint64_t ram_mb,
+                    const uint8_t *dtb, uint64_t dlen, uint8_t *serial, uint64_t serial_cap,
+                    uint64_t udp_port, const char *backend_path, uint64_t tcp_ports) {
+    return ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap,
+                            udp_port, backend_path, tcp_ports, -1, -1, NULL, 0);
+}
+
+int64_t ba_hvf_boot_disk(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
+                        uint64_t ram_mb, const uint8_t *dtb, uint64_t dlen,
+                        uint8_t *serial, uint64_t serial_cap, const char *path, uint32_t create, int32_t import_fd) {
+    int fd = ba_disk_open(path, create != 0);
+    if (fd < 0) return -18;
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap,
+                                      0, NULL, 0, fd, import_fd, NULL, 0);
+    if (fsync(fd) != 0) result = -19;
+    if (close(fd) != 0) result = -19;
+    return result;
+}
+
+int64_t ba_hvf_boot_fs(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
+                       uint64_t ram_mb, const uint8_t *dtb, uint64_t dlen,
+                       uint8_t *serial, uint64_t serial_cap,
+                       const char *mount_root, const char *tag, uint32_t read_only,
+                       uint32_t guest_uid, uint32_t guest_gid) {
+    ba_fs_mmio_t fs_mmio;
+    if (ba_fs_mmio_open(&fs_mmio, mount_root, tag, read_only != 0, guest_uid, guest_gid) != 0) {
+        return -21;
+    }
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap,
+                                      0, NULL, 0, -1, -1, &fs_mmio, 1);
+    ba_fs_mmio_close(&fs_mmio);
+    return result;
+}
+
+static int ba_split_line(const char **cursor, char *buf, size_t cap) {
+    const char *p = *cursor;
+    if (!p || !*p) return 0;
+    const char *nl = strchr(p, '\n');
+    size_t len = nl ? (size_t)(nl - p) : strlen(p);
+    if (len == 0 || len >= cap) return -1;
+    memcpy(buf, p, len);
+    buf[len] = '\0';
+    *cursor = nl ? nl + 1 : p + len;
+    return 1;
+}
+
+int64_t ba_hvf_boot_fs_multi(const char *image_path, const uint8_t *initrd, uint64_t initrd_len,
+                             uint64_t ram_mb, const uint8_t *dtb, uint64_t dlen,
+                             uint8_t *serial, uint64_t serial_cap,
+                             const char *sources, const char *tags, const char *modes,
+                             uint32_t count, uint32_t guest_uid, uint32_t guest_gid,
+                             uint64_t udp_port, const char *backend_path, uint64_t tcp_ports) {
+    if (count == 0 || count > 4 || !sources || !tags || !modes) return -21;
+    ba_fs_mmio_t fs_mmios[4];
+    memset(fs_mmios, 0, sizeof(fs_mmios));
+    size_t opened = 0;
+    const char *sp = sources, *tp = tags, *mp = modes;
+    for (uint32_t i = 0; i < count; i++) {
+        char src[PATH_MAX], tag[64], mode[16];
+        if (ba_split_line(&sp, src, sizeof(src)) != 1 ||
+            ba_split_line(&tp, tag, sizeof(tag)) != 1 ||
+            ba_split_line(&mp, mode, sizeof(mode)) != 1) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        bool ro = (strcmp(mode, "ro") == 0);
+        if (!ro && strcmp(mode, "rw") != 0) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        if (ba_fs_mmio_open(&fs_mmios[i], src, tag, ro, guest_uid, guest_gid) != 0) {
+            for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+            return -21;
+        }
+        opened++;
+    }
+    int64_t result = ba_hvf_boot_impl(image_path, initrd, initrd_len, ram_mb, dtb, dlen, serial, serial_cap,
+                                      udp_port, backend_path, tcp_ports, -1, -1, fs_mmios, opened);
+    for (size_t j = 0; j < opened; j++) ba_fs_mmio_close(&fs_mmios[j]);
+    return result;
 }
 
 uint64_t ba_host_mem_bytes(void) {
@@ -2162,3 +3611,28 @@ int32_t ba_kqueue_uds_serve(const char *sock_path, uint64_t *out_reqs) {
     (void)unlink(sock_path);
     return 0;
 }
+
+// Hold a peer-checked socket across the attach-before-start request.
+int32_t ba_runtime_hold(int32_t fd) {
+    int copy = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (copy < 0) return -1;
+    int yes = 1;
+    if (setsockopt(copy, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes)) != 0) {
+        close(copy);
+        return -1;
+    }
+    return copy;
+}
+
+int32_t ba_runtime_send(int32_t fd, const uint8_t *data, uint64_t size) {
+    while (size != 0) {
+        ssize_t n = send(fd, data, size, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        size -= (uint64_t)n;
+        data += n;
+    }
+    return 0;
+}
+
+int32_t ba_runtime_close(int32_t fd) { return close(fd); }

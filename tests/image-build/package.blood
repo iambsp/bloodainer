@@ -1,0 +1,25 @@
+Package {
+    name: "bloodainer"
+    version: "0.9.5"
+    entry: "bloodainer.main"
+    ffi: Ffi {
+        symbols: [
+            "ba_image_context",
+            "ba_image_close",
+            "ba_image_read",
+            "ba_image_hash",
+            "ba_image_publish",
+            "ba_image_get",
+            "ba_image_gzip_digest",
+            "ba_image_cache",
+            "ba_image_cache_read",
+            "ba_image_cache_store",
+            "ba_image_publish_pull",
+        ]
+        macos: Link {
+            c_sources: ["native/ba_image.c", "native/ba_image_pull.c"]
+            libs: ["z"]
+            c_flags: ["-O2", "-Wall", "-Wextra"]
+        }
+    }
+}

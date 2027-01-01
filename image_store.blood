@@ -1,0 +1,71 @@
+namespace bloodainer
+
+extern service ImageNative {
+    fn context(path: std.ffi.CStr) -> i32 = "ba_image_context"
+    fn close(fd: i32) -> i32 = "ba_image_close"
+    fn read(fd: i32, path: std.ffi.CStr, mut data: [u8], mut executable: u64) -> i64 = "ba_image_read"
+    fn hash(data: [u8], mut out: [u8]) -> i32 = "ba_image_hash"
+    fn publish(path: std.ffi.CStr, layer: [u8],
+        config: [u8], manifest: [u8],
+        index: [u8]) -> i32 = "ba_image_publish"
+    fn load_tar(tar: [u8], image_root: std.ffi.CStr, mut out_digest: [u8], mut out_tag: [u8], mut out_size: u64) -> i32 = "ba_image_load_tar"
+    fn export_tar(layout_path: std.ffi.CStr, mut out: [u8]) -> i64 = "ba_image_export_tar"
+}
+
+priv fn image_digest(data: [u8]) -> Result<str, str> needs { ImageNative, std.mem.Arena } {
+    let hex = Vec.filled<u8>(65, 0)
+    if (ImageNative.hash(data, mut hex.items.slice_mut(0, 65)) != 0) {
+        return .Err("OCI SHA-256 failed")
+    }
+    let value = std.text.from_utf8_slice(hex.items.slice_mut(0, 64)) catch {
+        _ => return .Err("invalid SHA-256 output")
+    }
+    .Ok("sha256:$value")
+}
+
+priv fn image_descriptor(media_type: str, digest: str, size: u64) -> str {
+    "{\"mediaType\":\"$media_type\",\"digest\":\"$digest\",\"size\":$size}"
+}
+
+priv fn image_write_layout(path: str, reference: str, process: str, layer: [u8]) -> Result<str, str>
+    needs { ImageNative, std.mem.Arena } {
+    let descriptors = ""
+    let diff_ids = ""
+    if (layer.len() != 0) {
+        let digest = ""
+        match (image_digest(layer)) {
+            .Ok(value) => { digest = value }
+            .Err(message) => return .Err(message)
+        }
+        descriptors = image_descriptor("application/vnd.oci.image.layer.v1.tar", digest, layer.len())
+        diff_ids = "\"$digest\""
+    }
+
+    let config = "{\"architecture\":\"arm64\",\"os\":\"linux\",\"config\":$process,\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[$diff_ids]}}"
+    let config_bytes = std.bytes.of_str(config)
+    let config_digest = ""
+    match (image_digest(config_bytes.view_of())) {
+        .Ok(value) => { config_digest = value }
+        .Err(message) => return .Err(message)
+    }
+    let cfg = image_descriptor("application/vnd.oci.image.config.v1+json", config_digest, config_bytes.len())
+    let manifest = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"config\":$cfg,\"layers\":[$descriptors]}"
+    let manifest_bytes = std.bytes.of_str(manifest)
+    let manifest_digest = ""
+    match (image_digest(manifest_bytes.view_of())) {
+        .Ok(value) => { manifest_digest = value }
+        .Err(message) => return .Err(message)
+    }
+
+    let reference_json = json_escape(reference)
+    let manifest_len = manifest_bytes.len()
+    let index = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[{\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"digest\":\"$manifest_digest\",\"size\":$manifest_len,\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\"},\"annotations\":{\"org.opencontainers.image.ref.name\":\"$reference_json\"}}]}"
+    let index_bytes = std.bytes.of_str(index)
+    let output = std.ffi.CStr.from_str(path) catch { _ => return .Err("invalid OCI output path") }
+    let result = ImageNative.publish(output, layer,
+        config_bytes.view_of(), manifest_bytes.view_of(), index_bytes.view_of())
+    if (result != 0) {
+        return .Err("OCI publication failed (errno $result)")
+    }
+    .Ok(manifest_digest)
+}

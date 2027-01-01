@@ -1,0 +1,196 @@
+namespace bloodainer
+
+/// Virtio-fs device constants (MMIO slot 4, SPI 52 = IRQ 20).
+pub const VIRTIO_DEV_FS: u32 = 26
+pub const VIRTIO_FS_MMIO_BASE: u64 = 0x0a004000
+pub const VIRTIO_FS_MMIO_SIZE: u64 = 0x00001000
+pub const VIRTIO_FS_IRQ: u32 = 20
+pub const VIRTIO_FS_DEFAULT_TAG: str = "project"
+
+/// Strict allowlisted host bind-mount path validator (`virtio-fs` foundation).
+/// Rejects path traversal (`..`, `%2e%2e`, `%2f`, `%5c`), NUL bytes, root/system
+/// directories (`/`, `/etc`, `/var`, etc.), and any path escaping the allowlisted
+/// `/Users/<user>` root directory.
+pub fn validate_virtiofs_path(allow_root: str, guest_rel: str) -> Result<str, str> {
+    if (!allow_root.starts_with("/Users/") || allow_root.len() <= 7) {
+        return .Err("allow_root must be under /Users/<user>")
+    }
+    if (allow_root.contains("..") || allow_root.contains("\\") || allow_root.contains("\0")) {
+        return .Err("allow_root contains forbidden characters")
+    }
+    if (guest_rel.len() == 0) {
+        return .Err("empty relative path")
+    }
+    if (guest_rel.starts_with("/") || guest_rel.starts_with("\\")) {
+        return .Err("absolute paths are not permitted inside bind mount")
+    }
+    if (guest_rel.contains("\0") || guest_rel.contains("\\")) {
+        return .Err("path contains NUL or backslash")
+    }
+    let lower = guest_rel.lower()
+    if (lower.contains("%2e%2e") || lower.contains("%2f") || lower.contains("%5c") || lower.contains("%00")) {
+        return .Err("encoded path traversal rejected")
+    }
+    let parts = guest_rel.split("/")
+    let clean = Vec.new<str>()
+    for p in parts {
+        if (p == "" || p == ".") {
+            continue
+        }
+        if (p == "..") {
+            return .Err("parent traversal (..) rejected")
+        }
+        clean.push(p.clone())
+    }
+    if (clean.len() == 0) {
+        return .Err("normalized relative path is empty")
+    }
+    let root_trimmed = if (allow_root.ends_with("/")) {
+        allow_root[0..(allow_root.len() - 1)]
+    } else {
+        allow_root
+    }
+    let out = std.bytes.Bytes.with_capacity(root_trimmed.len() + guest_rel.len() + 2)
+    out.push_str(root_trimmed)
+    for seg in clean.view_of() {
+        out.push_str("/")
+        out.push_str(seg)
+    }
+    let full = out.to_str() catch { std.Malformed { .. } => return .Err("invalid UTF-8 path") }
+    if (!full.starts_with("/Users/")) {
+        return .Err("resolved path escaped /Users allowlist")
+    }
+    .Ok(full)
+}
+
+/// Validates a symlink target created inside a bind mount at `parent_depth`
+/// directory levels below the mount root. Rejects absolute targets and any
+/// relative target whose `..` traversal would escape the mount root.
+pub fn validate_symlink_within_scope(parent_depth: u64, target: str) -> Result<str, str> {
+    if (target.len() == 0) {
+        return .Err("empty symlink target")
+    }
+    if (target.starts_with("/") || target.starts_with("\\")) {
+        return .Err("absolute symlink target escapes bind mount scope")
+    }
+    if (target.contains("\0") || target.contains("\\")) {
+        return .Err("symlink target contains forbidden characters")
+    }
+    let depth = parent_depth
+    for seg in target.split("/") {
+        if (seg == "" || seg == ".") {
+            continue
+        }
+        if (seg == "..") {
+            if (depth == 0) {
+                return .Err("symlink target escapes bind mount root")
+            }
+            depth -= 1
+        } else {
+            depth += 1
+        }
+    }
+    .Ok(target.clone())
+}
+
+/// Explicit opt-in host-to-guest bind mount specification.
+/// Rootless defaults: only explicitly selected project directories are allowed,
+/// never the bare `/Users/<user>` home directory itself or system roots.
+pub struct BindMountSpec {
+    pub source: str
+    pub target: str
+    pub read_only: bool
+    pub tag: str
+    pub guest_uid: u32
+    pub guest_gid: u32
+}
+
+/// Validates a host bind-mount source root. Allows explicit project subdirectories
+/// under `/Users/<user>/<dir>` or isolated temp dirs under `/tmp/` or `/var/folders/`.
+/// Rejects bare `/Users/<user>` home directories, `/`, `/etc`, `/var`, and traversals.
+pub fn validate_bind_source_root(source: str) -> Result<str, str> {
+    if (source.len() == 0 || source.contains("\0") || source.contains("\\")) {
+        return .Err("invalid bind source path")
+    }
+    if (!source.starts_with("/")) {
+        return .Err("bind source must be an absolute path")
+    }
+    for seg in source.split("/") {
+        if (seg == "..") {
+            return .Err("bind source must not contain parent traversal")
+        }
+    }
+    let trimmed = if (source.len() > 1 && source.ends_with("/")) {
+        source[0..(source.len() - 1)].clone()
+    } else {
+        source.clone()
+    }
+    if (trimmed.starts_with("/Users/")) {
+        let rest = trimmed[7..trimmed.len()]
+        let idx = rest.find("/") catch { _ => return .Err("refusing to mount bare home directory /Users/<user>") }
+        if (idx + 1 >= rest.len()) {
+            return .Err("refusing to mount bare home directory /Users/<user>")
+        }
+        return .Ok(trimmed)
+    }
+    if (trimmed.starts_with("/tmp/") && trimmed.len() > 5) {
+        return .Ok(trimmed)
+    }
+    if (trimmed.starts_with("/private/tmp/") && trimmed.len() > 13) {
+        return .Ok(trimmed)
+    }
+    if (trimmed.starts_with("/var/folders/") && trimmed.len() > 13) {
+        return .Ok(trimmed)
+    }
+    if (trimmed.starts_with("/private/var/folders/") && trimmed.len() > 21) {
+        return .Ok(trimmed)
+    }
+    .Err("bind source is outside allowlisted project/temp roots")
+}
+
+/// Validates a guest mount target path (must be absolute, non-root, no traversal).
+pub fn validate_bind_target(target: str) -> Result<str, str> {
+    if (target.len() < 2 || !target.starts_with("/") || target.contains("\0") || target.contains("\\")) {
+        return .Err("invalid bind target path")
+    }
+    for seg in target.split("/") {
+        if (seg == "..") {
+            return .Err("bind target must not contain parent traversal")
+        }
+    }
+    let trimmed = if (target.ends_with("/")) { target[0..(target.len() - 1)].clone() } else { target.clone() }
+    if (trimmed == "" || trimmed == "/") {
+        return .Err("refusing to mount over guest root /")
+    }
+    .Ok(trimmed)
+}
+
+/// Parses a Docker/Podman bind string `source:target[:ro|:rw]`.
+pub fn parse_bind_spec(raw: str) -> Result<BindMountSpec, str> {
+    let parts = raw.split(":")
+    let count = parts.len()
+    if (count < 2 || count > 3) {
+        return .Err("bind spec must be source:target or source:target:ro|rw")
+    }
+    let .Ok(src) = validate_bind_source_root(parts[0]) else {
+        return .Err("bind source rejected by allowlist")
+    }
+    let .Ok(dst) = validate_bind_target(parts[1]) else {
+        return .Err("bind target rejected")
+    }
+    let read_only = if (count == 3) {
+        if (parts[2] == "ro") { true }
+        else if (parts[2] == "rw") { false }
+        else { return .Err("bind mode must be ro or rw") }
+    } else {
+        false
+    }
+    .Ok(BindMountSpec {
+        source: src,
+        target: dst,
+        read_only,
+        tag: VIRTIO_FS_DEFAULT_TAG.clone(),
+        guest_uid: 0,
+        guest_gid: 0,
+    })
+}
