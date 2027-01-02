@@ -21,7 +21,12 @@ enum {
     BA_RELAY_POLL_TICK_MS = 250,
     BA_SESSION_MAX_HEADERS = 32,
     BA_SESSION_MAX_KEY = 64,
-    BA_SESSION_MAX_VAL = 256
+    BA_SESSION_MAX_VAL = 256,
+    BA_GRPC_LPM_HEADER_LEN = 5,
+    BA_H2_FRAME_HEADER_LEN = 9,
+    BA_H2_FRAME_TYPE_DATA = 0x00,
+    BA_H2_FLAG_END_STREAM = 0x01,
+    BA_BYTESMSG_MAX_PAYLOAD = BA_RELAY_BUF_SIZE
 };
 
 typedef struct {
@@ -193,6 +198,244 @@ const char *ba_buildkit_exporter_translate(const char *exporter) {
 /* Guard atomic image store tag publication against partial or canceled exports. */
 int ba_buildkit_can_publish_export(int complete, int canceled, uint64_t byte_count) {
     return (complete && !canceled && byte_count > 0) ? 1 : 0;
+}
+
+static size_t varint_encoded_len(uint64_t v) {
+    size_t n = 1;
+    while (v >= 0x80u) {
+        v >>= 7;
+        n++;
+    }
+    return n;
+}
+
+/* Encode protobuf BytesMessage { bytes data = 1; } (tag 0x0A + varint len + data).
+ * Returns bytes written, or -1 on invalid input, oversize payload, or overflow. */
+int ba_buildkit_bytesmsg_encode(const uint8_t *data, size_t data_len, uint8_t *out, size_t cap) {
+    if (!out) return -1;
+    if (data_len > 0 && !data) return -1;
+    if (data_len > (size_t)BA_BYTESMSG_MAX_PAYLOAD) return -1;
+
+    size_t vlen = varint_encoded_len((uint64_t)data_len);
+    size_t hdr_len = 1 + vlen;
+    if (cap < hdr_len || data_len > cap - hdr_len) return -1;
+
+    size_t pos = 0;
+    out[pos++] = 0x0A; /* field 1, wire type 2 (length-delimited) */
+    uint64_t v = (uint64_t)data_len;
+    while (v >= 0x80u) {
+        out[pos++] = (uint8_t)((v & 0x7Fu) | 0x80u);
+        v >>= 7;
+    }
+    out[pos++] = (uint8_t)v;
+    if (data_len > 0) {
+        memcpy(out + pos, data, data_len);
+        pos += data_len;
+    }
+    return (int)pos;
+}
+
+/* Decode protobuf BytesMessage { bytes data = 1; } from [in, in + in_len).
+ * Sets *data_out and *data_len_out (pointing into in; no heap allocation).
+ * Accepts proto3 omitted empty message (in_len == 0) and explicit 0x0A 0x00.
+ * Returns bytes consumed, or -1 on truncation, bad tag, overflow, or oversize. */
+int ba_buildkit_bytesmsg_decode(const uint8_t *in, size_t in_len,
+                                const uint8_t **data_out, size_t *data_len_out) {
+    if (!data_out || !data_len_out || !in) return -1;
+    if (in_len == 0) {
+        *data_out = in;
+        *data_len_out = 0;
+        return 0;
+    }
+    if (in[0] != 0x0A) return -1;
+
+    uint64_t val = 0;
+    size_t shift = 0;
+    size_t pos = 1;
+    int done = 0;
+    while (pos < in_len) {
+        uint8_t b = in[pos++];
+        if (shift >= 64 || (shift == 63 && (b & 0x7Fu) > 1u)) return -1;
+        val |= ((uint64_t)(b & 0x7Fu)) << shift;
+        if ((b & 0x80u) == 0) {
+            done = 1;
+            break;
+        }
+        shift += 7;
+    }
+    if (!done) return -1;
+    if (val > (uint64_t)BA_BYTESMSG_MAX_PAYLOAD) return -1;
+    if (val > (uint64_t)(in_len - pos)) return -1;
+
+    *data_out = in + pos;
+    *data_len_out = (size_t)val;
+    return (int)(pos + (size_t)val);
+}
+
+/* Encode a 5-byte gRPC Length-Prefixed-Message ([compressed=0][u32 BE len]) + payload.
+ * Returns bytes written, or -1 on invalid input, oversize payload, or overflow. */
+int ba_buildkit_grpc_lpm_encode(const uint8_t *msg, size_t msg_len, uint8_t *out, size_t cap) {
+    if (!out) return -1;
+    if (msg_len > 0 && !msg) return -1;
+    if (msg_len > (size_t)BA_BYTESMSG_MAX_PAYLOAD) return -1;
+    if (cap < (size_t)BA_GRPC_LPM_HEADER_LEN || msg_len > cap - (size_t)BA_GRPC_LPM_HEADER_LEN) {
+        return -1;
+    }
+
+    out[0] = 0x00; /* uncompressed */
+    out[1] = (uint8_t)((msg_len >> 24) & 0xFFu);
+    out[2] = (uint8_t)((msg_len >> 16) & 0xFFu);
+    out[3] = (uint8_t)((msg_len >> 8) & 0xFFu);
+    out[4] = (uint8_t)(msg_len & 0xFFu);
+    if (msg_len > 0) {
+        memcpy(out + BA_GRPC_LPM_HEADER_LEN, msg, msg_len);
+    }
+    return (int)((size_t)BA_GRPC_LPM_HEADER_LEN + msg_len);
+}
+
+/* Decode a 5-byte gRPC Length-Prefixed-Message header + payload.
+ * Rejects compressed flag != 0, oversized lengths, and truncated input.
+ * Returns bytes consumed, or -1 on error. */
+int ba_buildkit_grpc_lpm_decode(const uint8_t *in, size_t in_len,
+                                const uint8_t **msg_out, size_t *msg_len_out) {
+    if (!in || !msg_out || !msg_len_out || in_len < (size_t)BA_GRPC_LPM_HEADER_LEN) return -1;
+    if (in[0] != 0x00) return -1;
+
+    uint32_t msg_len = ((uint32_t)in[1] << 24) |
+                       ((uint32_t)in[2] << 16) |
+                       ((uint32_t)in[3] << 8) |
+                       (uint32_t)in[4];
+    if (msg_len > (uint32_t)BA_BYTESMSG_MAX_PAYLOAD) return -1;
+    if ((size_t)msg_len > in_len - (size_t)BA_GRPC_LPM_HEADER_LEN) return -1;
+
+    *msg_out = in + BA_GRPC_LPM_HEADER_LEN;
+    *msg_len_out = (size_t)msg_len;
+    return (int)((size_t)BA_GRPC_LPM_HEADER_LEN + (size_t)msg_len);
+}
+
+/* Encode an HTTP/2 DATA frame (9-byte header + payload).
+ * Validates non-zero 31-bit stream ID and END_STREAM-only flags.
+ * Returns bytes written, or -1 on error. */
+int ba_buildkit_h2_data_encode(uint32_t stream_id, uint8_t flags,
+                               const uint8_t *payload, size_t payload_len,
+                               uint8_t *out, size_t cap) {
+    if (!out) return -1;
+    if (stream_id == 0 || stream_id > 0x7FFFFFFFu) return -1;
+    if ((flags & ~BA_H2_FLAG_END_STREAM) != 0) return -1;
+    if (payload_len > 0 && !payload) return -1;
+    if (payload_len > (size_t)BA_BYTESMSG_MAX_PAYLOAD || payload_len > 0xFFFFFFu) return -1;
+    if (cap < (size_t)BA_H2_FRAME_HEADER_LEN || payload_len > cap - (size_t)BA_H2_FRAME_HEADER_LEN) {
+        return -1;
+    }
+
+    out[0] = (uint8_t)((payload_len >> 16) & 0xFFu);
+    out[1] = (uint8_t)((payload_len >> 8) & 0xFFu);
+    out[2] = (uint8_t)(payload_len & 0xFFu);
+    out[3] = (uint8_t)BA_H2_FRAME_TYPE_DATA;
+    out[4] = flags;
+    out[5] = (uint8_t)((stream_id >> 24) & 0x7Fu);
+    out[6] = (uint8_t)((stream_id >> 16) & 0xFFu);
+    out[7] = (uint8_t)((stream_id >> 8) & 0xFFu);
+    out[8] = (uint8_t)(stream_id & 0xFFu);
+    if (payload_len > 0) {
+        memcpy(out + BA_H2_FRAME_HEADER_LEN, payload, payload_len);
+    }
+    return (int)((size_t)BA_H2_FRAME_HEADER_LEN + payload_len);
+}
+
+/* Decode an HTTP/2 DATA frame (9-byte header + payload).
+ * Rejects non-DATA frames, unknown/unsupported flags, stream ID 0, oversize, and truncation.
+ * Returns bytes consumed, or -1 on error. */
+int ba_buildkit_h2_data_decode(const uint8_t *in, size_t in_len,
+                               uint32_t *stream_id_out, uint8_t *flags_out,
+                               const uint8_t **payload_out, size_t *payload_len_out) {
+    if (!in || !stream_id_out || !flags_out || !payload_out || !payload_len_out) return -1;
+    if (in_len < (size_t)BA_H2_FRAME_HEADER_LEN) return -1;
+
+    uint32_t len = ((uint32_t)in[0] << 16) |
+                   ((uint32_t)in[1] << 8) |
+                   (uint32_t)in[2];
+    uint8_t type = in[3];
+    uint8_t flags = in[4];
+    uint32_t stream_id = (((uint32_t)in[5] & 0x7Fu) << 24) |
+                         ((uint32_t)in[6] << 16) |
+                         ((uint32_t)in[7] << 8) |
+                         (uint32_t)in[8];
+
+    if (type != (uint8_t)BA_H2_FRAME_TYPE_DATA) return -1;
+    if ((flags & ~BA_H2_FLAG_END_STREAM) != 0) return -1;
+    if (stream_id == 0) return -1;
+    if (len > (uint32_t)BA_BYTESMSG_MAX_PAYLOAD) return -1;
+    if ((size_t)len > in_len - (size_t)BA_H2_FRAME_HEADER_LEN) return -1;
+
+    *stream_id_out = stream_id;
+    *flags_out = flags;
+    *payload_out = in + BA_H2_FRAME_HEADER_LEN;
+    *payload_len_out = (size_t)len;
+    return (int)((size_t)BA_H2_FRAME_HEADER_LEN + (size_t)len);
+}
+
+/* Wrap raw Control/Session bytes into HTTP/2 DATA(gRPC LPM(BytesMessage)).
+ * Zero heap allocation. Returns bytes written, or -1 on error. */
+int ba_buildkit_session_frame_encode(uint32_t stream_id, uint8_t flags,
+                                     const uint8_t *data, size_t data_len,
+                                     uint8_t *out, size_t cap) {
+    if (!out) return -1;
+    if (stream_id == 0 || stream_id > 0x7FFFFFFFu) return -1;
+    if ((flags & ~BA_H2_FLAG_END_STREAM) != 0) return -1;
+    if (data_len > 0 && !data) return -1;
+
+    const size_t prefix = (size_t)BA_H2_FRAME_HEADER_LEN + (size_t)BA_GRPC_LPM_HEADER_LEN;
+    if (cap < prefix) return -1;
+
+    int bm_len = ba_buildkit_bytesmsg_encode(data, data_len, out + prefix, cap - prefix);
+    if (bm_len < 0) return -1;
+
+    size_t lpm_total = (size_t)BA_GRPC_LPM_HEADER_LEN + (size_t)bm_len;
+    if (lpm_total > (size_t)BA_BYTESMSG_MAX_PAYLOAD || lpm_total > 0xFFFFFFu) return -1;
+
+    uint8_t *lpm = out + BA_H2_FRAME_HEADER_LEN;
+    lpm[0] = 0x00; /* uncompressed */
+    lpm[1] = (uint8_t)(((size_t)bm_len >> 24) & 0xFFu);
+    lpm[2] = (uint8_t)(((size_t)bm_len >> 16) & 0xFFu);
+    lpm[3] = (uint8_t)(((size_t)bm_len >> 8) & 0xFFu);
+    lpm[4] = (uint8_t)((size_t)bm_len & 0xFFu);
+
+    out[0] = (uint8_t)((lpm_total >> 16) & 0xFFu);
+    out[1] = (uint8_t)((lpm_total >> 8) & 0xFFu);
+    out[2] = (uint8_t)(lpm_total & 0xFFu);
+    out[3] = (uint8_t)BA_H2_FRAME_TYPE_DATA;
+    out[4] = flags;
+    out[5] = (uint8_t)((stream_id >> 24) & 0x7Fu);
+    out[6] = (uint8_t)((stream_id >> 16) & 0xFFu);
+    out[7] = (uint8_t)((stream_id >> 8) & 0xFFu);
+    out[8] = (uint8_t)(stream_id & 0xFFu);
+
+    return (int)((size_t)BA_H2_FRAME_HEADER_LEN + lpm_total);
+}
+
+/* Unwrap HTTP/2 DATA(gRPC LPM(BytesMessage)) into raw Control/Session bytes.
+ * Enforces exact 1:1 framing (no trailing bytes in LPM or BytesMessage).
+ * Returns total HTTP/2 frame bytes consumed, or -1 on error. */
+int ba_buildkit_session_frame_decode(const uint8_t *in, size_t in_len,
+                                     uint32_t *stream_id_out, uint8_t *flags_out,
+                                     const uint8_t **data_out, size_t *data_len_out) {
+    const uint8_t *h2_payload = NULL;
+    size_t h2_payload_len = 0;
+    int h2_consumed = ba_buildkit_h2_data_decode(in, in_len, stream_id_out, flags_out,
+                                                 &h2_payload, &h2_payload_len);
+    if (h2_consumed < 0) return -1;
+
+    const uint8_t *lpm_msg = NULL;
+    size_t lpm_msg_len = 0;
+    int lpm_consumed = ba_buildkit_grpc_lpm_decode(h2_payload, h2_payload_len,
+                                                   &lpm_msg, &lpm_msg_len);
+    if (lpm_consumed < 0 || (size_t)lpm_consumed != h2_payload_len) return -1;
+
+    int bm_consumed = ba_buildkit_bytesmsg_decode(lpm_msg, lpm_msg_len, data_out, data_len_out);
+    if (bm_consumed < 0 || (size_t)bm_consumed != lpm_msg_len) return -1;
+
+    return h2_consumed;
 }
 
 typedef struct {
