@@ -3,6 +3,7 @@
 
   let csrfToken = "";
   let pendingRemoveId = null;
+  let lastTriggerEl = null;
 
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
   const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
@@ -14,6 +15,30 @@
 
   function announce(msg) {
     liveStatus.textContent = msg;
+  }
+
+  function openConfirmDialog(id, name, shortId, triggerEl) {
+    pendingRemoveId = id;
+    lastTriggerEl = triggerEl || document.activeElement;
+    document.getElementById("confirm-text").textContent = "Remove container " + name + " (" + shortId + ")?";
+    dialog.showModal();
+    document.getElementById("confirm-cancel").focus();
+  }
+
+  function closeConfirmDialog(restoreFocus) {
+    pendingRemoveId = null;
+    if (dialog.open) {
+      dialog.close();
+    }
+    if (restoreFocus !== false) {
+      if (lastTriggerEl && lastTriggerEl.isConnected && typeof lastTriggerEl.focus === "function") {
+        lastTriggerEl.focus();
+      } else {
+        const fallback = document.getElementById("tab-containers");
+        if (fallback) fallback.focus();
+      }
+      lastTriggerEl = null;
+    }
   }
 
   function activateTab(tab) {
@@ -77,7 +102,7 @@
     staleDetail.textContent = "";
   }
 
-  function clearAndAppendTable(container, headers, rows) {
+  function clearAndAppendTable(container, headers, rows, captionLabel) {
     container.textContent = "";
     if (!rows.length) {
       const p = document.createElement("p");
@@ -88,10 +113,17 @@
       return;
     }
     const table = document.createElement("table");
+    if (captionLabel) {
+      const caption = document.createElement("caption");
+      caption.className = "sr-only";
+      caption.textContent = captionLabel;
+      table.appendChild(caption);
+    }
     const thead = document.createElement("thead");
     const trh = document.createElement("tr");
     headers.forEach((h) => {
       const th = document.createElement("th");
+      th.scope = "col";
       th.textContent = h;
       trh.appendChild(th);
     });
@@ -112,11 +144,12 @@
     container.appendChild(table);
   }
 
-  function mkBtn(label, cls, onClick) {
+  function mkBtn(label, cls, onClick, ariaLabel) {
     const b = document.createElement("button");
     b.type = "button";
     b.className = "btn " + cls;
     b.textContent = label;
+    if (ariaLabel) b.setAttribute("aria-label", ariaLabel);
     b.addEventListener("click", onClick);
     return b;
   }
@@ -160,35 +193,77 @@
           const box = document.getElementById("container-inspect");
           box.hidden = false;
           box.textContent = JSON.stringify(r.data, null, 2);
-        })
+        }, "Inspect container " + name)
       );
       actions.appendChild(
         mkBtn("Start", "", async () => {
           await apiMutate("POST", "/api/containers/" + encodeURIComponent(id) + "/start");
           announce("Start requested for " + shortId);
           refreshAll();
-        })
+        }, "Start container " + name)
       );
       actions.appendChild(
         mkBtn("Stop", "", async () => {
           await apiMutate("POST", "/api/containers/" + encodeURIComponent(id) + "/stop");
           announce("Stop requested for " + shortId);
           refreshAll();
-        })
+        }, "Stop container " + name)
       );
       actions.appendChild(
-        mkBtn("Remove", "btn-danger", () => {
-          pendingRemoveId = id;
-          document.getElementById("confirm-text").textContent = "Remove container " + name + " (" + shortId + ")?";
-          dialog.showModal();
-        })
+        mkBtn("Remove", "btn-danger", (ev) => {
+          openConfirmDialog(id, name, shortId, ev.currentTarget);
+        }, "Remove container " + name)
       );
       return [shortId, name, c.Image || "—", state, actions];
     });
     clearAndAppendTable(
       document.getElementById("containers-body"),
       ["ID", "Name", "Image", "State", "Actions"],
-      cRows
+      cRows,
+      "Containers"
+    );
+
+    const pods = await apiGet("/api/pods");
+    const podList = Array.isArray(pods.data) ? pods.data : [];
+    const podsNote = document.getElementById("pods-mode-note");
+    if (pods.ok) {
+      const hostMetaCount = podList.filter((p) => p && p.ExecutionMode === "host-metadata").length;
+      const emptyNs = podList.some((p) => p && Array.isArray(p.SharedNamespaces) && p.SharedNamespaces.length === 0);
+      if (hostMetaCount > 0 || emptyNs) {
+        podsNote.textContent = "Execution mode: host-metadata. SharedNamespaces is empty ([]): guest namespace sharing is not yet wired.";
+      } else {
+        podsNote.textContent = "Libpod pods report host metadata via GET /libpod/pods/json. Namespace sharing across guest containers is not yet wired (SharedNamespaces: []).";
+      }
+    } else {
+      podsNote.textContent = "Pods endpoint unavailable (" + pods.status + ").";
+    }
+    const pRows = podList.map((p) => {
+      const pid = p.Id || "";
+      const shortId = pid.slice(0, 12);
+      const pname = p.Name || shortId;
+      const status = p.Status || p.State || "unknown";
+      const count = Array.isArray(p.Containers) ? String(p.Containers.length) : "0";
+      const mode = p.ExecutionMode || "host-metadata";
+      const btn = mkBtn("Inspect", "", async () => {
+        const r = await apiGet("/api/pods/" + encodeURIComponent(pid || pname) + "/json");
+        const box = document.getElementById("pod-inspect");
+        box.hidden = false;
+        box.textContent = JSON.stringify(r.data, null, 2);
+        if (r.ok && r.data) {
+          const nsText = Array.isArray(r.data.SharedNamespaces) && r.data.SharedNamespaces.length === 0
+            ? "SharedNamespaces: []"
+            : "SharedNamespaces: " + JSON.stringify(r.data.SharedNamespaces || []);
+          const extra = r.data.Notes ? " — " + r.data.Notes : "";
+          podsNote.textContent = "Pod " + pname + " (" + (r.data.ExecutionMode || "host-metadata") + ", " + nsText + ")" + extra;
+        }
+      }, "Inspect pod " + pname);
+      return [shortId, pname, status, count, mode, btn];
+    });
+    clearAndAppendTable(
+      document.getElementById("pods-body"),
+      ["ID", "Name", "Status", "Containers", "Mode", "Actions"],
+      pRows,
+      "Pods"
     );
 
     const images = await apiGet("/api/images");
@@ -200,17 +275,18 @@
         const box = document.getElementById("image-inspect");
         box.hidden = false;
         box.textContent = JSON.stringify(r.data, null, 2);
-      });
+      }, "Inspect image " + tag);
       return [id.slice(0, 19), tag, String(img.Size ?? "—"), btn];
     });
-    clearAndAppendTable(document.getElementById("images-body"), ["ID", "Tag", "Size", "Actions"], iRows);
+    clearAndAppendTable(document.getElementById("images-body"), ["ID", "Tag", "Size", "Actions"], iRows, "Images");
 
     const vols = await apiGet("/api/volumes");
     const volList = (vols.data && Array.isArray(vols.data.Volumes)) ? vols.data.Volumes : [];
     clearAndAppendTable(
       document.getElementById("volumes-body"),
       ["Name", "Driver", "Mountpoint"],
-      volList.map((v) => [v.Name || "—", v.Driver || "—", v.Mountpoint || "—"])
+      volList.map((v) => [v.Name || "—", v.Driver || "—", v.Mountpoint || "—"]),
+      "Volumes"
     );
 
     const nets = await apiGet("/api/networks");
@@ -218,7 +294,8 @@
     clearAndAppendTable(
       document.getElementById("networks-body"),
       ["ID", "Name", "Driver", "Scope"],
-      netList.map((n) => [(n.Id || "").slice(0, 12), n.Name || "—", n.Driver || "—", n.Scope || "—"])
+      netList.map((n) => [(n.Id || "").slice(0, 12), n.Name || "—", n.Driver || "—", n.Scope || "—"]),
+      "Networks"
     );
 
     const res = await apiGet("/api/resources");
@@ -232,16 +309,31 @@
 
   document.getElementById("refresh-btn").addEventListener("click", refreshAll);
   document.getElementById("confirm-cancel").addEventListener("click", () => {
-    pendingRemoveId = null;
-    dialog.close();
+    closeConfirmDialog(true);
+  });
+  dialog.addEventListener("cancel", (ev) => {
+    ev.preventDefault();
+    closeConfirmDialog(true);
+  });
+  dialog.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      closeConfirmDialog(true);
+    }
   });
   document.getElementById("confirm-ok").addEventListener("click", async () => {
     if (pendingRemoveId) {
       await apiMutate("DELETE", "/api/containers/" + encodeURIComponent(pendingRemoveId));
       announce("Container removed");
-      pendingRemoveId = null;
-      dialog.close();
-      refreshAll();
+      closeConfirmDialog(false);
+      await refreshAll();
+      if (lastTriggerEl && lastTriggerEl.isConnected && typeof lastTriggerEl.focus === "function") {
+        lastTriggerEl.focus();
+      } else {
+        const fallback = document.getElementById("tab-containers");
+        if (fallback) fallback.focus();
+      }
+      lastTriggerEl = null;
     }
   });
   document.getElementById("socket-form").addEventListener("submit", async (ev) => {
