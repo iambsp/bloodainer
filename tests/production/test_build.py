@@ -45,6 +45,14 @@ extern int ba_buildkit_parse_session_headers(const uint8_t *head, size_t head_le
 extern int ba_buildkit_encode_control_session_h2(const ba_session_meta_t *meta, uint8_t *out, size_t cap);
 extern const char *ba_buildkit_exporter_translate(const char *exporter);
 extern int ba_buildkit_can_publish_export(int complete, int canceled, uint64_t byte_count);
+extern int ba_buildkit_bytesmsg_encode(const uint8_t *data, size_t data_len, uint8_t *out, size_t cap);
+extern int ba_buildkit_bytesmsg_decode(const uint8_t *in, size_t in_len, const uint8_t **data_out, size_t *data_len_out);
+extern int ba_buildkit_grpc_lpm_encode(const uint8_t *msg, size_t msg_len, uint8_t *out, size_t cap);
+extern int ba_buildkit_grpc_lpm_decode(const uint8_t *in, size_t in_len, const uint8_t **msg_out, size_t *msg_len_out);
+extern int ba_buildkit_h2_data_encode(uint32_t stream_id, uint8_t flags, const uint8_t *payload, size_t payload_len, uint8_t *out, size_t cap);
+extern int ba_buildkit_h2_data_decode(const uint8_t *in, size_t in_len, uint32_t *stream_id_out, uint8_t *flags_out, const uint8_t **payload_out, size_t *payload_len_out);
+extern int ba_buildkit_session_frame_encode(uint32_t stream_id, uint8_t flags, const uint8_t *data, size_t data_len, uint8_t *out, size_t cap);
+extern int ba_buildkit_session_frame_decode(const uint8_t *in, size_t in_len, uint32_t *stream_id_out, uint8_t *flags_out, const uint8_t **data_out, size_t *data_len_out);
 extern int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t head_len);
 extern void ba_buildkit_relay_stop_all(void);
 
@@ -165,6 +173,147 @@ static void test_relay_session_bridge(const char *sock_path) {
     close(srv);
 }
 
+static void test_bytesmsg_framing_roundtrip(void) {
+    uint8_t buf[70000];
+    const uint8_t *out_ptr = NULL;
+    size_t out_len = 0;
+    uint32_t sid = 0;
+    uint8_t flags = 0;
+
+    /* 1. Empty payload round-trip (flags=0 and flags=END_STREAM). */
+    int n = ba_buildkit_session_frame_encode(1, 0x00, NULL, 0, buf, sizeof(buf));
+    assert(n == 9 + 5 + 2);
+    int c = ba_buildkit_session_frame_decode(buf, (size_t)n, &sid, &flags, &out_ptr, &out_len);
+    assert(c == n && sid == 1 && flags == 0x00 && out_len == 0);
+
+    n = ba_buildkit_session_frame_encode(3, 0x01, NULL, 0, buf, sizeof(buf));
+    assert(n == 9 + 5 + 2);
+    c = ba_buildkit_session_frame_decode(buf, (size_t)n, &sid, &flags, &out_ptr, &out_len);
+    assert(c == n && sid == 3 && flags == 0x01 && out_len == 0);
+
+    /* Proto3 omitted empty BytesMessage (in_len == 0) is also valid. */
+    uint8_t dummy = 0;
+    assert(ba_buildkit_bytesmsg_decode(&dummy, 0, &out_ptr, &out_len) == 0 && out_len == 0);
+
+    /* 2. Binary payload containing NUL and all high bytes 0x80..0xff (len = 256 -> 2-byte varint). */
+    uint8_t bin[256];
+    for (size_t i = 0; i < sizeof(bin); i++) bin[i] = (uint8_t)i;
+    n = ba_buildkit_session_frame_encode(5, 0x00, bin, sizeof(bin), buf, sizeof(buf));
+    assert(n == 9 + 5 + 1 + 2 + 256);
+    c = ba_buildkit_session_frame_decode(buf, (size_t)n, &sid, &flags, &out_ptr, &out_len);
+    assert(c == n && sid == 5 && flags == 0x00 && out_len == sizeof(bin));
+    assert(memcmp(out_ptr, bin, sizeof(bin)) == 0);
+
+    /* 3. Multi-chunk boundary (16384-byte payload -> 3-byte varint) + concatenated frames. */
+    uint8_t big[16384];
+    for (size_t i = 0; i < sizeof(big); i++) big[i] = (uint8_t)((i * 37u) & 0xFFu);
+    int n1 = ba_buildkit_session_frame_encode(1, 0x00, bin, 128, buf, sizeof(buf));
+    assert(n1 > 0);
+    int n2 = ba_buildkit_session_frame_encode(1, 0x01, big, sizeof(big), buf + n1, sizeof(buf) - (size_t)n1);
+    assert(n2 > 0);
+    size_t total = (size_t)(n1 + n2);
+
+    size_t off = 0;
+    int c1 = ba_buildkit_session_frame_decode(buf + off, total - off, &sid, &flags, &out_ptr, &out_len);
+    assert(c1 == n1 && sid == 1 && flags == 0x00 && out_len == 128 && memcmp(out_ptr, bin, 128) == 0);
+    off += (size_t)c1;
+    int c2 = ba_buildkit_session_frame_decode(buf + off, total - off, &sid, &flags, &out_ptr, &out_len);
+    assert(c2 == n2 && sid == 1 && flags == 0x01 && out_len == sizeof(big) && memcmp(out_ptr, big, sizeof(big)) == 0);
+    off += (size_t)c2;
+    assert(off == total);
+
+    /* 4. Layer-by-layer round-trip check. */
+    uint8_t bm[64], lpm[64], h2[96];
+    const uint8_t sample[] = {0x00, 'h', 'i', 0x00, 0x80, 0xfe, 0xff};
+    int bm_n = ba_buildkit_bytesmsg_encode(sample, sizeof(sample), bm, sizeof(bm));
+    assert(bm_n == 2 + (int)sizeof(sample));
+    int lpm_n = ba_buildkit_grpc_lpm_encode(bm, (size_t)bm_n, lpm, sizeof(lpm));
+    assert(lpm_n == 5 + bm_n);
+    int h2_n = ba_buildkit_h2_data_encode(7, 0x01, lpm, (size_t)lpm_n, h2, sizeof(h2));
+    assert(h2_n == 9 + lpm_n);
+    assert(ba_buildkit_session_frame_decode(h2, (size_t)h2_n, &sid, &flags, &out_ptr, &out_len) == h2_n);
+    assert(sid == 7 && flags == 0x01 && out_len == sizeof(sample) && memcmp(out_ptr, sample, sizeof(sample)) == 0);
+}
+
+static void test_bytesmsg_framing_refusals(void) {
+    uint8_t out[128];
+    const uint8_t *ptr = NULL;
+    size_t len = 0;
+    uint32_t sid = 0;
+    uint8_t flags = 0;
+
+    /* Truncated varint. */
+    const uint8_t trunc_v1[] = {0x0A, 0x80};
+    assert(ba_buildkit_bytesmsg_decode(trunc_v1, sizeof(trunc_v1), &ptr, &len) == -1);
+    const uint8_t trunc_v2[] = {0x0A, 0xFF, 0xFF};
+    assert(ba_buildkit_bytesmsg_decode(trunc_v2, sizeof(trunc_v2), &ptr, &len) == -1);
+
+    /* Varint uint64 overflow (> 10 bytes / bit 64 set). */
+    const uint8_t ovf_v[] = {0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02};
+    assert(ba_buildkit_bytesmsg_decode(ovf_v, sizeof(ovf_v), &ptr, &len) == -1);
+
+    /* Oversized BytesMessage length (65537 = 0x10001). */
+    const uint8_t big_v[] = {0x0A, 0x81, 0x80, 0x04};
+    assert(ba_buildkit_bytesmsg_decode(big_v, sizeof(big_v), &ptr, &len) == -1);
+
+    /* Wrong protobuf field tag. */
+    const uint8_t bad_tag[] = {0x12, 0x00};
+    assert(ba_buildkit_bytesmsg_decode(bad_tag, sizeof(bad_tag), &ptr, &len) == -1);
+
+    /* Truncated BytesMessage payload. */
+    const uint8_t trunc_bm[] = {0x0A, 0x04, 'a', 'b'};
+    assert(ba_buildkit_bytesmsg_decode(trunc_bm, sizeof(trunc_bm), &ptr, &len) == -1);
+
+    /* gRPC LPM compressed flag != 0. */
+    const uint8_t comp_lpm[] = {0x01, 0x00, 0x00, 0x00, 0x02, 0x0A, 0x00};
+    assert(ba_buildkit_grpc_lpm_decode(comp_lpm, sizeof(comp_lpm), &ptr, &len) == -1);
+    const uint8_t comp_lpm2[] = {0xFF, 0x00, 0x00, 0x00, 0x00};
+    assert(ba_buildkit_grpc_lpm_decode(comp_lpm2, sizeof(comp_lpm2), &ptr, &len) == -1);
+
+    /* gRPC LPM oversized length prefix (65537). */
+    const uint8_t big_lpm[] = {0x00, 0x00, 0x01, 0x00, 0x01};
+    assert(ba_buildkit_grpc_lpm_decode(big_lpm, sizeof(big_lpm), &ptr, &len) == -1);
+
+    /* gRPC LPM truncated header / payload. */
+    assert(ba_buildkit_grpc_lpm_decode(big_lpm, 4, &ptr, &len) == -1);
+    const uint8_t trunc_lpm[] = {0x00, 0x00, 0x00, 0x00, 0x05, 'a', 'b'};
+    assert(ba_buildkit_grpc_lpm_decode(trunc_lpm, sizeof(trunc_lpm), &ptr, &len) == -1);
+
+    /* HTTP/2 DATA invalid stream ID 0 (encode & decode) and reserved high bit on encode. */
+    assert(ba_buildkit_h2_data_encode(0, 0x00, NULL, 0, out, sizeof(out)) == -1);
+    assert(ba_buildkit_h2_data_encode(0x80000001u, 0x00, NULL, 0, out, sizeof(out)) == -1);
+    const uint8_t sid0_frame[] = {0, 0, 0, 0x00, 0x00, 0, 0, 0, 0};
+    assert(ba_buildkit_h2_data_decode(sid0_frame, sizeof(sid0_frame), &sid, &flags, &ptr, &len) == -1);
+
+    /* HTTP/2 non-DATA frame type and unsupported PADDED flag. */
+    const uint8_t settings_frame[] = {0, 0, 0, 0x04, 0x00, 0, 0, 0, 1};
+    assert(ba_buildkit_h2_data_decode(settings_frame, sizeof(settings_frame), &sid, &flags, &ptr, &len) == -1);
+    const uint8_t padded_frame[] = {0, 0, 0, 0x00, 0x08, 0, 0, 0, 1};
+    assert(ba_buildkit_h2_data_decode(padded_frame, sizeof(padded_frame), &sid, &flags, &ptr, &len) == -1);
+    assert(ba_buildkit_h2_data_encode(1, 0x08, NULL, 0, out, sizeof(out)) == -1);
+
+    /* HTTP/2 DATA oversized length (65537 = 0x010001) and truncated frame. */
+    const uint8_t big_h2[] = {0x01, 0x00, 0x01, 0x00, 0x00, 0, 0, 0, 1};
+    assert(ba_buildkit_h2_data_decode(big_h2, sizeof(big_h2), &sid, &flags, &ptr, &len) == -1);
+    const uint8_t trunc_h2[] = {0, 0, 4, 0x00, 0x00, 0, 0, 0, 1, 'x'};
+    assert(ba_buildkit_h2_data_decode(trunc_h2, sizeof(trunc_h2), &sid, &flags, &ptr, &len) == -1);
+
+    /* Trailing junk inside LPM payload must be rejected by session_frame_decode. */
+    const uint8_t junk_bm[] = {0x0A, 0x00, 0xFF};
+    uint8_t lpm_junk[16], h2_junk[32];
+    int lj = ba_buildkit_grpc_lpm_encode(junk_bm, sizeof(junk_bm), lpm_junk, sizeof(lpm_junk));
+    assert(lj > 0);
+    int hj = ba_buildkit_h2_data_encode(1, 0x00, lpm_junk, (size_t)lj, h2_junk, sizeof(h2_junk));
+    assert(hj > 0);
+    assert(ba_buildkit_session_frame_decode(h2_junk, (size_t)hj, &sid, &flags, &ptr, &len) == -1);
+
+    /* Buffer capacity overflow and oversize encode rejections. */
+    assert(ba_buildkit_session_frame_encode(1, 0x00, (const uint8_t *)"abc", 3, out, 10) == -1);
+    assert(ba_buildkit_bytesmsg_encode((const uint8_t *)"a", 65537, out, sizeof(out)) == -1);
+    assert(ba_buildkit_grpc_lpm_encode((const uint8_t *)"a", 65537, out, sizeof(out)) == -1);
+    assert(ba_buildkit_h2_data_encode(1, 0x00, (const uint8_t *)"a", 65537, out, sizeof(out)) == -1);
+}
+
 static void test_relay_session_reject_before_101(const char *sock_path) {
     int sv[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
@@ -192,6 +341,8 @@ int main(int argc, char **argv) {
     assert(argc == 2);
     test_parse_and_encode();
     test_exporter_and_publish_guard();
+    test_bytesmsg_framing_roundtrip();
+    test_bytesmsg_framing_refusals();
     test_relay_session_reject_before_101(argv[1]);
     test_relay_session_bridge(argv[1]);
     printf("OK\n");
