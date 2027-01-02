@@ -69,6 +69,16 @@ int32_t ba_port_child_setenv_net_sock(const char *val) {
     return setenv("BLOODAINER_NET_SOCK", val, 1);
 }
 
+int32_t ba_port_child_getenv_net_sock(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return -1;
+    const char *val = getenv("BLOODAINER_NET_SOCK");
+    if (!val || val[0] == '\0') return 0;
+    size_t len = strlen(val);
+    if (len >= cap) return -1;
+    memcpy(out, val, len);
+    return (int32_t)len;
+}
+
 int32_t ba_port_child_setenv_self_ip(const char *val) {
     if (!val || val[0] == '\0') {
         unsetenv("BLOODAINER_SELF_IP");

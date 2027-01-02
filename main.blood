@@ -233,13 +233,13 @@ priv fn boot_guest_image(image_path: str, ram_mb: u64, initrd: [u8], workload: b
 /// Synchronous, one-shot executor for a resolved OCI layout. The caller owns
 /// asynchronous lifecycle, persistence, and delivery to any client sessions.
 pub fn run_verified_oci_capture(image: str, base: [u8], layout: str, reference: str, digest: str, args: [str])
-    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena } {
     let empty_binds = Vec.new<BindMountSpec>()
     run_verified_oci_network_binds(image, base, layout, reference, digest, args, "", 0, empty_binds.view_of())
 }
 
 pub fn run_verified_oci_capture_binds(image: str, base: [u8], layout: str, reference: str, digest: str, args: [str], binds: [BindMountSpec])
-    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena } {
     run_verified_oci_network_binds(image, base, layout, reference, digest, args, "", 0, binds)
 }
 
@@ -247,14 +247,14 @@ pub fn run_verified_oci_capture_binds(image: str, base: [u8], layout: str, refer
 /// from trusted runtime configuration and host port zero requests allocation.
 pub fn run_verified_oci_published(image: str, base: [u8], layout: str, reference: str, digest: str,
     args: [str], adapter: str, guest_port: u16, host_port: u16)
-    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena } {
     let empty_binds = Vec.new<BindMountSpec>()
     run_verified_oci_published_binds(image, base, layout, reference, digest, args, adapter, guest_port, host_port, empty_binds.view_of())
 }
 
 pub fn run_verified_oci_published_binds(image: str, base: [u8], layout: str, reference: str, digest: str,
     args: [str], adapter: str, guest_port: u16, host_port: u16, binds: [BindMountSpec])
-    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena } {
     if ((guest_port == 0 && host_port != 0) || !adapter.starts_with("/")) { return .Err("invalid localhost TCP publication") }
     let ports = (guest_port.to_u64() << 16) | (host_port.to_u64() << 32)
     run_verified_oci_network_binds(image, base, layout, reference, digest, args, adapter, ports, binds)
@@ -262,12 +262,14 @@ pub fn run_verified_oci_published_binds(image: str, base: [u8], layout: str, ref
 
 priv fn run_verified_oci_network_binds(image: str, base: [u8], layout: str, reference: str, digest: str,
     args: [str], adapter: str, ports: u64, binds: [BindMountSpec])
-    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, std.mem.Arena } {
+    -> Result<GuestResult, str> from {} needs { BaNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena } {
     let c_img = std.ffi.CStr.from_str(image) catch { _ => return .Err("invalid Linux kernel path") }
     match (prepare_guest_oci_binds(layout, reference, digest, args, base, binds)) {
         .Err(message) => .Err(message),
         .Ok(initrd) => {
-            let cmdline = if (adapter.len() > 0) {
+            let relay_buf = Vec.filled<u8>(256, 0)
+            let relay_len = PortChildNative.getenv_net_sock(mut relay_buf.items.slice_mut(0, 256))
+            let cmdline = if (adapter.len() > 0 || relay_len > 0) {
                 "console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init bloodainer.net=local"
             } else {
                 guest_network_cmdline("console=ttyAMA0 earlycon=pl011,0x09000000 rdinit=/init", 0, ports)
@@ -809,7 +811,7 @@ pub fn main() -> u8 {
                 }
                 provide { ImageNative, ImageRegistryNative, std.mem.Arena } {
                     if (cmd == "run-oci") {
-                        return write_guest_result(run_verified_oci_capture(args[1], base.view_of(), args[3], args[4], "", args[5..args.len()]))
+                        return write_guest_result(provide { PortChildNative } { run_verified_oci_capture(args[1], base.view_of(), args[3], args[4], "", args[5..args.len()]) })
                     }
                     let state_path = args[3]
                     let state_bytes = std.sys.Fs.read_regular_bounded_nofollow(state_path, 4194304) catch {
@@ -860,15 +862,15 @@ pub fn main() -> u8 {
                             }
                         }
                         if (args[5].len() == 0 && guest_port == 0 && host_port == 0) {
-                            return write_guest_result(run_verified_oci_capture(args[1], base.view_of(), image.layout,
-                                image.reference, image.digest, args[8..args.len()]))
+                            return write_guest_result(provide { PortChildNative } { run_verified_oci_capture(args[1], base.view_of(), image.layout,
+                                image.reference, image.digest, args[8..args.len()]) })
                         }
-                        return write_guest_result(run_verified_oci_published_binds(args[1], base.view_of(), image.layout,
+                        return write_guest_result(provide { PortChildNative } { run_verified_oci_published_binds(args[1], base.view_of(), image.layout,
                             image.reference, image.digest, args[8..args.len()], args[5], guest_port.to_u16(), host_port.to_u16(),
-                            binds.view_of()))
+                            binds.view_of()) })
                     }
-                    write_guest_result(run_verified_oci_capture(args[1], base.view_of(), image.layout,
-                        image.reference, image.digest, args[5..args.len()]))
+                    write_guest_result(provide { PortChildNative } { run_verified_oci_capture(args[1], base.view_of(), image.layout,
+                        image.reference, image.digest, args[5..args.len()]) })
                 }
             } else if (cmd == "dtb") {
                 let out = if (args.len() > 1) { args[1] } else { "/tmp/bloodainer.dtb" }

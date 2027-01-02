@@ -280,6 +280,7 @@ extern service PortChildNative {
     fn setenv_binds(val: std.ffi.CStr) -> i32 = "ba_port_child_setenv_binds"
     fn setenv_dns(val: std.ffi.CStr) -> i32 = "ba_port_child_setenv_dns"
     fn setenv_net_sock(val: std.ffi.CStr) -> i32 = "ba_port_child_setenv_net_sock"
+    fn getenv_net_sock(mut out: [u8]) -> i32 = "ba_port_child_getenv_net_sock"
     fn setenv_self_ip(val: std.ffi.CStr) -> i32 = "ba_port_child_setenv_self_ip"
     fn spawn_relay(exe: std.ffi.CStr, sock_path: std.ffi.CStr) -> i32 = "ba_port_child_spawn_relay"
     fn getenv_binds(mut out: [u8]) -> i32 = "ba_port_child_getenv_binds"

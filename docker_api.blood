@@ -340,14 +340,83 @@ priv fn register_generic_endpoints_from_config(mut st: EngineState, cid: str, cn
         if (ep_opt is .Some(ep_val)) {
             let ep_raw = std.text.from_utf8_slice(ep_val.raw() catch { _ => return }) catch { _ => "" }
             if (ep_raw.len() > 0 && ep_raw != "null" && ep_raw != "{}") {
-                for n in st.networks {
-                    if (json_obj_has_key(ep_raw, n.name) || json_obj_has_key(ep_raw, n.id)) {
-                        let _ = register_network_endpoint(mut st, n.name.clone(), cid.clone(), cname.clone())
+                for ni in 0..st.networks.len() {
+                    let n_name = st.networks[ni].name.clone()
+                    let n_id = st.networks[ni].id.clone()
+                    let key = if (json_obj_has_key(ep_raw, n_name)) {
+                        n_name.clone()
+                    } else if (json_obj_has_key(ep_raw, n_id)) {
+                        n_id
+                    } else {
+                        ""
+                    }
+                    if (key.len() > 0) {
+                        let _ = register_network_endpoint(mut st, n_name.clone(), cid.clone(), cname.clone())
+                        let entry_opt = ep_val.opt_field(key) catch { _ => .None }
+                        if (entry_opt is .Some(entry)) {
+                            let aliases_opt = entry.opt_field("Aliases") catch { _ => .None }
+                            if (aliases_opt is .Some(aliases_val)) {
+                                let aliases = aliases_val.decode<Vec<str>>() catch { _ => Vec.new<str>() }
+                                for alias in aliases {
+                                    if (alias.len() > 0) {
+                                        let _ = register_network_endpoint(mut st, n_name.clone(), cid.clone(), alias)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+const MAX_UNIX_SOCK_PATH: u64 = 103
+
+priv fn short_hash12(s: str) -> str {
+    let h1: u64 = 2166136261
+    let h2: u64 = 5381
+    let i: u64 = 0
+    while (i < s.len()) {
+        let b = s.byte(i).to_u64()
+        h1 = ((h1 ^ b) * 16777619) & 0xffffffff
+        h2 = ((h2 * 33) ^ b) & 0xffffffff
+        i += 1
+    }
+    let full = "${hex_u64_padded(h1, 8)}${hex_u64_padded(h2, 8)}"
+    full[0..12].clone()
+}
+
+priv fn fit_private_sock_path(state_path: str, primary: str, prefix: str, key: str) -> str needs { BuildApiNative, std.mem.Arena } {
+    if (primary.len() > 0 && primary.len() <= MAX_UNIX_SOCK_PATH) {
+        return primary.clone()
+    }
+    let short_dir = "/tmp/ba-${short_hash12(state_path)}"
+    let c_dir = std.ffi.CStr.from_str(short_dir.clone()) catch { _ => return "" }
+    if (BuildApiNative.private_dir(c_dir) != 0) {
+        return ""
+    }
+    let candidate = "$short_dir/$prefix-${short_hash12(key)}.sock"
+    if (candidate.len() > MAX_UNIX_SOCK_PATH) {
+        return ""
+    }
+    candidate
+}
+
+priv fn clear_container_net_env() needs { PortChildNative, std.mem.Arena } {
+    let empty = std.ffi.CStr.from_str("") catch { _ => return }
+    let _ = PortChildNative.setenv_dns(empty.clone())
+    let _ = PortChildNative.setenv_net_sock(empty.clone())
+    let _ = PortChildNative.setenv_self_ip(empty)
+}
+
+priv fn network_has_endpoints(st: EngineState, net_name: str, net_id: str) -> bool {
+    for ep in st.endpoints {
+        if (ep.network_id == net_name || ep.network_id == net_id) {
+            return true
+        }
+    }
+    false
 }
 
 priv fn ensure_network_relay(mut st: EngineState, exe_path: str, cid: str) -> str needs { BuildApiNative, PortChildNative, std.mem.Arena } {
@@ -374,11 +443,19 @@ priv fn ensure_network_relay(mut st: EngineState, exe_path: str, cid: str) -> st
         return st.networks[ni].relay_sock.clone()
     }
     let relay_dir = "${st.runtime_state_path}.nets"
-    let c_dir = std.ffi.CStr.from_str(relay_dir.clone()) catch { _ => return "" }
-    if (BuildApiNative.private_dir(c_dir) != 0) {
+    let primary_sock = "$relay_dir/${st.networks[ni].id}.sock"
+    let sock_path = if (primary_sock.len() <= MAX_UNIX_SOCK_PATH) {
+        let c_dir = std.ffi.CStr.from_str(relay_dir.clone()) catch { _ => return "" }
+        if (BuildApiNative.private_dir(c_dir) != 0) {
+            return ""
+        }
+        primary_sock
+    } else {
+        fit_private_sock_path(st.runtime_state_path, primary_sock, "n", st.networks[ni].id)
+    }
+    if (sock_path.len() == 0 || sock_path.len() > MAX_UNIX_SOCK_PATH) {
         return ""
     }
-    let sock_path = "$relay_dir/${st.networks[ni].id}.sock"
     let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return "" }
     let c_sock = std.ffi.CStr.from_str(sock_path.clone()) catch { _ => return "" }
     let pid = PortChildNative.spawn_relay(c_exe, c_sock)
@@ -1728,6 +1805,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             if (st.networks[i].builtin) {
                 return json_err("409 Conflict", "cannot remove pre-defined network")
             }
+            if (network_has_endpoints(st, st.networks[i].name, st.networks[i].id)) {
+                return json_err("409 Conflict", "network ${st.networks[i].name} has active endpoints")
+            }
             let nname = json_escape(st.networks[i].name)
             try {
                 let _ = st.networks.remove(i)?
@@ -1766,6 +1846,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         if (action == "" && method == "DELETE") {
             if (st.networks[i].builtin) {
                 return json_err("409 Conflict", "cannot remove pre-defined network")
+            }
+            if (network_has_endpoints(st, st.networks[i].name, st.networks[i].id)) {
+                return json_err("409 Conflict", "network ${st.networks[i].name} has active endpoints")
             }
             try {
                 let _ = st.networks.remove(i)?
@@ -2662,6 +2745,9 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         if (rc == -5) {
             return json_err("503 Service Unavailable", "BuildKit concurrent relay limit reached")
         }
+        if (rc == -7) {
+            return json_err("400 Bad Request", "malformed BuildKit upgrade request")
+        }
         return json_err("500 Internal Server Error", "BuildKit relay failed to start")
     }
 
@@ -3344,7 +3430,8 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let binds_str = binds_buf.to_str() catch { _ => "" }
             let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
             let _ = PortChildNative.setenv_binds(c_binds)
-            let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = "${st.runtime_state_path}.ba-${id_tag}.vsock.sock"
+            let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = fit_private_sock_path(st.runtime_state_path, "${st.runtime_state_path}.ba-${id_tag}.vsock.sock", "v", id_tag)
+            if (uds_path.len() == 0) { return .Some(json_err("500 Internal Server Error", "vsock unix socket path exceeds sun_path limit")) }
             let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
             let _ = PortChildNative.setenv_vsock_uds(c_uds)
             let dns_str = build_container_dns_env(st, id.clone())
@@ -3365,6 +3452,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                 args_encoded.view_of(), arg_count,
                 mut pid, mut out_fd, mut err_fd,
             )
+            clear_container_net_env()
             if (rc != 0 || pid <= 0) {
                 return .Some(json_err("500 Internal Server Error", "failed to launch run-stored-net child"))
             }
@@ -3433,7 +3521,8 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                 let binds_str = binds_buf.to_str() catch { _ => "" }
                 let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
                 let _ = PortChildNative.setenv_binds(c_binds)
-                let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = "${st.runtime_state_path}.ba-${id_tag}.vsock.sock"
+                let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = fit_private_sock_path(st.runtime_state_path, "${st.runtime_state_path}.ba-${id_tag}.vsock.sock", "v", id_tag)
+                if (uds_path.len() == 0) { return .Some(json_err("500 Internal Server Error", "vsock unix socket path exceeds sun_path limit")) }
                 let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
                 let _ = PortChildNative.setenv_vsock_uds(c_uds)
                 let dns_str = build_container_dns_env(st, id.clone())
@@ -3454,6 +3543,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                     args_encoded.view_of(), arg_count,
                     mut pid, mut out_fd, mut err_fd,
                 )
+                clear_container_net_env()
                 if (rc != 0 || pid <= 0) {
                     return .Some(json_err("500 Internal Server Error", "failed to launch detached guest child"))
                 }
@@ -3490,6 +3580,30 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                 return .Some(http_resp("204 No Content", "text/plain", ""))
             }
         }
+        let exe_buf = Vec.filled<u8>(4096, 0)
+        let exe_len = PortChildNative.self_exe(mut exe_buf.items.slice_mut(0, 4096))
+        let fg_exe = if (exe_len > 0) {
+            std.text.from_utf8_slice(exe_buf.items.slice(0, exe_len.to_u64())) catch { _ => "" }
+        } else {
+            ""
+        }
+        let fg_dns = build_container_dns_env(st, id.clone())
+        let fg_self_ip = container_self_ip(st, id.clone())
+        let fg_relay_sock = if (fg_exe.len() > 0 && fg_self_ip.len() > 0) {
+            ensure_network_relay(mut st, fg_exe, id.clone())
+        } else {
+            ""
+        }
+        if (fg_relay_sock.len() > 0) {
+            let c_dns = std.ffi.CStr.from_str(fg_dns) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid dns env")) }
+            let _ = PortChildNative.setenv_dns(c_dns)
+            let c_relay = std.ffi.CStr.from_str(fg_relay_sock) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid relay socket path")) }
+            let _ = PortChildNative.setenv_net_sock(c_relay)
+            let c_self_ip = std.ffi.CStr.from_str(fg_self_ip) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid self IP")) }
+            let _ = PortChildNative.setenv_self_ip(c_self_ip)
+        } else {
+            clear_container_net_env()
+        }
         let execution = {
             let image = st.runs[i].image.clone()
             let args = st.runs[i].args.clone()
@@ -3498,6 +3612,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             run_verified_oci_capture_binds(st.runtime_kernel.clone(), base.view_of(), image.layout, image.reference,
                 image.digest, args.items.slice_mut(0, args.len()), binds.view_of())
         }
+        clear_container_net_env()
         match (execution) {
             .Ok(result) => {
                 st.runs[i].status = result.status.to_i32()
