@@ -878,7 +878,7 @@ class Contract(unittest.TestCase):
                 self.assertEqual(st, 404)
                 st, _, _ = _api_req(sock, "POST", f"/v5.0.0/libpod/images/{enc_unused}/untag?repo=../bad&tag=t")
                 self.assertEqual(st, 400)
-                st, _, _ = _api_req(sock, "POST", f"/v5.0.0/libpod/images/{enc_unused}/untag")
+                st, _, _ = _api_req(sock, "POST", f"/v5.0.0/libpod/images/{enc_unused}/untag?repo=&tag=t1")
                 self.assertEqual(st, 400)
                 st, _, _ = _api_req(sock, "POST", f"/v5.0.0/libpod/images/{enc_unused}/untag?repo=w19-alias&tag=nope")
                 self.assertEqual(st, 404)
@@ -891,6 +891,40 @@ class Contract(unittest.TestCase):
                 st, _, _ = _api_req(sock, "GET", f"/libpod/images/{enc_unused}/exists")
                 self.assertEqual(st, 204)
                 st, _, _ = _api_req(sock, "GET", "/libpod/images/w19-alias%3At1/exists")
+                self.assertEqual(st, 404)
+
+                # Empty repo/tag query params (matching podman 6.2.1 CLI `podman untag <ref>`)
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    f"/v5.0.0/libpod/images/{enc_unused}/tag?repo=w19-alias&tag=t2",
+                )
+                self.assertEqual(st, 201, body)
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/v5.0.0/libpod/images/w19-alias%3At2/untag?repo=&tag=",
+                )
+                self.assertEqual(st, 200, body)
+                st, _, _ = _api_req(sock, "GET", f"/libpod/images/{enc_unused}/exists")
+                self.assertEqual(st, 204)
+                st, _, _ = _api_req(sock, "GET", "/libpod/images/w19-alias%3At2/exists")
+                self.assertEqual(st, 404)
+
+                # Repo without tag defaults tag to latest
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    f"/v5.0.0/libpod/images/{enc_unused}/tag?repo=w19-alias&tag=latest",
+                )
+                self.assertEqual(st, 201, body)
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    f"/v5.0.0/libpod/images/{enc_unused}/untag?repo=w19-alias",
+                )
+                self.assertEqual(st, 200, body)
+                st, _, _ = _api_req(sock, "GET", "/libpod/images/w19-alias%3Alatest/exists")
                 self.assertEqual(st, 404)
 
                 # History

@@ -2243,14 +2243,22 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                 return json_err("400 Bad Request", "invalid source image name")
             }
             let repo = api_url_value(extract_query_param(raw_path, "repo", ""))
-            let tag = api_url_value(extract_query_param(raw_path, "tag", "latest"))
-            if (tag.len() == 0) { tag = "latest" }
-            if (!libpod_tag_valid(repo, tag)) {
-                return json_err("400 Bad Request", "invalid repo or tag parameter")
-            }
-            let target_ref = "$repo:$tag"
-            if (!api_tag_valid(target_ref)) {
-                return json_err("400 Bad Request", "invalid target image reference")
+            let raw_tag = api_url_value(extract_query_param(raw_path, "tag", ""))
+            let target_ref = ""
+            if (repo.len() == 0 && raw_tag.len() == 0) {
+                target_ref = src.clone()
+                if (!api_tag_valid(target_ref)) {
+                    return json_err("400 Bad Request", "invalid target image reference")
+                }
+            } else {
+                let tag = if (raw_tag.len() == 0) { "latest" } else { raw_tag }
+                if (!libpod_tag_valid(repo, tag)) {
+                    return json_err("400 Bad Request", "invalid repo or tag parameter")
+                }
+                target_ref = "$repo:$tag"
+                if (!api_tag_valid(target_ref)) {
+                    return json_err("400 Bad Request", "invalid target image reference")
+                }
             }
             let .Some(found) = resolve_stored_image(st, src) else {
                 return json_err("404 Not Found", "no such local image: $src")

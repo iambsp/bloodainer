@@ -606,7 +606,7 @@
       "id": "POST /libpod/images/{name}/untag",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2239; tests/production/test_libpod.py:869-893 (explicit ?repo=&tag= verified; NOTE: podman 6.2.1 CLI untag sends empty ?repo=&tag= which returns 400)"
+      "evidence": "docker_api.blood:2239; tests/production/test_libpod.py:869-923 (explicit ?repo=&tag=, empty ?repo=&tag=, and repo-only default latest verified; podman 6.2.1 CLI untag passed)"
     },
     {
       "id": "POST /libpod/kube/apply",
