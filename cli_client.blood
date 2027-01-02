@@ -716,15 +716,6 @@ pub fn cli_run(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sys.
         std.sys.Stdio.write_out("$cid\n") catch { _ => () }
         return 0
     }
-    let lr = cli_http_request(sock_path, "GET", "/containers/$cid/logs?stdout=1&stderr=1", "", empty.view_of())
-    match (lr) {
-        .Ok(r) => {
-            if (r.status < 400 && r.status > 0) {
-                write_demuxed_logs(r.body.view_of())
-            }
-        },
-        .Err(_) => (),
-    }
     let exit_code: u8 = 0
     let wr = cli_http_request(sock_path, "POST", "/containers/$cid/wait", "", empty.view_of())
     match (wr) {
@@ -737,6 +728,15 @@ pub fn cli_run(sock_path: str, args: [str]) -> u8 needs { std.sys.Unix, std.sys.
             }
         },
         .Err(_) => { exit_code = 1 },
+    }
+    let lr = cli_http_request(sock_path, "GET", "/containers/$cid/logs?stdout=1&stderr=1", "", empty.view_of())
+    match (lr) {
+        .Ok(r) => {
+            if (r.status < 400 && r.status > 0) {
+                write_demuxed_logs(r.body.view_of())
+            }
+        },
+        .Err(_) => (),
     }
     if (auto_rm) {
         let _ = cli_http_request(sock_path, "DELETE", "/containers/$cid?force=true", "", empty.view_of())
