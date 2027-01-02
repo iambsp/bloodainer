@@ -7,6 +7,7 @@
   --muted: #525d6d;
   --accent: #b42318;
   --accent-hover: #912018;
+  --accent-text: #ffffff;
   --ok-bg: #e7f6ec;
   --ok-text: #065f46;
   --err-bg: #fef3f2;
@@ -26,6 +27,7 @@
     --muted: #9aa7b5;
     --accent: #f97066;
     --accent-hover: #f04438;
+    --accent-text: #0f1318;
     --ok-bg: #052e23;
     --ok-text: #6ee7b7;
     --err-bg: #3b1214;
@@ -75,7 +77,7 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
 
@@ -104,7 +106,7 @@ body {
   height: 36px;
   border-radius: var(--radius);
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-text);
   font-weight: 700;
 }
 
@@ -221,6 +223,16 @@ main {
   font-size: 0.88rem;
 }
 
+.note-box {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
 .banner {
   padding: 12px 16px;
   border-radius: var(--radius);
@@ -289,7 +301,7 @@ tr:last-child td {
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-text);
 }
 
 .btn-primary:hover {
@@ -323,6 +335,10 @@ dialog {
   color: var(--text);
   padding: 20px;
   max-width: 420px;
+}
+
+dialog::backdrop {
+  background: rgba(15, 19, 24, 0.55);
 }
 
 .dialog-actions {

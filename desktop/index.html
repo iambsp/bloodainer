@@ -25,20 +25,21 @@
 
   <nav class="app-nav" aria-label="Primary sections">
     <div class="tablist" role="tablist" aria-label="Bloodainer Desktop views">
-      <button class="tab" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview" tabindex="0">Overview</button>
-      <button class="tab" role="tab" id="tab-containers" aria-selected="false" aria-controls="panel-containers" tabindex="-1">Containers</button>
-      <button class="tab" role="tab" id="tab-images" aria-selected="false" aria-controls="panel-images" tabindex="-1">Images</button>
-      <button class="tab" role="tab" id="tab-volumes" aria-selected="false" aria-controls="panel-volumes" tabindex="-1">Volumes</button>
-      <button class="tab" role="tab" id="tab-networks" aria-selected="false" aria-controls="panel-networks" tabindex="-1">Networks</button>
-      <button class="tab" role="tab" id="tab-resources" aria-selected="false" aria-controls="panel-resources" tabindex="-1">Dynamic Resources</button>
-      <button class="tab" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings" tabindex="-1">Settings</button>
+      <button class="tab" type="button" role="tab" id="tab-overview" aria-selected="true" aria-controls="panel-overview" tabindex="0">Overview</button>
+      <button class="tab" type="button" role="tab" id="tab-containers" aria-selected="false" aria-controls="panel-containers" tabindex="-1">Containers</button>
+      <button class="tab" type="button" role="tab" id="tab-pods" aria-selected="false" aria-controls="panel-pods" tabindex="-1">Pods</button>
+      <button class="tab" type="button" role="tab" id="tab-images" aria-selected="false" aria-controls="panel-images" tabindex="-1">Images</button>
+      <button class="tab" type="button" role="tab" id="tab-volumes" aria-selected="false" aria-controls="panel-volumes" tabindex="-1">Volumes</button>
+      <button class="tab" type="button" role="tab" id="tab-networks" aria-selected="false" aria-controls="panel-networks" tabindex="-1">Networks</button>
+      <button class="tab" type="button" role="tab" id="tab-resources" aria-selected="false" aria-controls="panel-resources" tabindex="-1">Dynamic Resources</button>
+      <button class="tab" type="button" role="tab" id="tab-settings" aria-selected="false" aria-controls="panel-settings" tabindex="-1">Settings</button>
     </div>
   </nav>
 
   <div id="live-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
 
   <main id="main-content" tabindex="-1">
-    <section id="stale-banner" class="banner banner-error" hidden>
+    <section id="stale-banner" class="banner banner-error" role="alert" hidden>
       <strong>Engine unreachable / stale state.</strong>
       <span id="stale-detail"></span>
     </section>
@@ -68,14 +69,24 @@
     <section id="panel-containers" role="tabpanel" aria-labelledby="tab-containers" class="panel" hidden>
       <h2>Containers</h2>
       <div id="containers-body" class="table-wrap"></div>
-      <pre id="container-inspect" class="inspect-box" hidden></pre>
+      <pre id="container-inspect" class="inspect-box" tabindex="0" aria-label="Container inspect JSON" hidden></pre>
+    </section>
+
+    <section id="panel-pods" role="tabpanel" aria-labelledby="tab-pods" class="panel" hidden>
+      <h2>Pods</h2>
+      <p id="pods-mode-note" class="note-box">
+        Libpod pods run in <code>host-metadata</code> mode via <code>GET /libpod/pods/json</code>.
+        Namespace sharing across guest containers is not yet wired (<code>SharedNamespaces: []</code>).
+      </p>
+      <div id="pods-body" class="table-wrap"></div>
+      <pre id="pod-inspect" class="inspect-box" tabindex="0" aria-label="Pod inspect JSON" hidden></pre>
     </section>
 
     <section id="panel-images" role="tabpanel" aria-labelledby="tab-images" class="panel" hidden>
       <h2>Images</h2>
       <p class="hint">Import images offline with <code>bloodainer load -i image.tar</code> or via the bounded <code>POST /images/load</code> API.</p>
       <div id="images-body" class="table-wrap"></div>
-      <pre id="image-inspect" class="inspect-box" hidden></pre>
+      <pre id="image-inspect" class="inspect-box" tabindex="0" aria-label="Image inspect JSON" hidden></pre>
     </section>
 
     <section id="panel-volumes" role="tabpanel" aria-labelledby="tab-volumes" class="panel" hidden>
@@ -110,14 +121,14 @@
       <h2>Settings</h2>
       <form id="socket-form" class="card form-card">
         <label for="socket-input">Engine Unix Socket Path</label>
-        <input id="socket-input" name="socket" type="text" class="mono" required>
-        <p class="hint">Current source: <strong id="settings-source">&mdash;</strong></p>
+        <input id="socket-input" name="socket" type="text" class="mono" aria-describedby="socket-hint" required>
+        <p id="socket-hint" class="hint">Current source: <strong id="settings-source">&mdash;</strong></p>
         <button class="btn btn-primary" type="submit">Apply Endpoint</button>
       </form>
     </section>
   </main>
 
-  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-text">
     <h3 id="confirm-title">Confirm container removal</h3>
     <p id="confirm-text"></p>
     <div class="dialog-actions">

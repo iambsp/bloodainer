@@ -44,6 +44,10 @@ pub fn agent_cmd_mem_reclaim(bytes: u64) -> str { "MEM_RECLAIM $bytes" }
 pub fn agent_cmd_stats(container_id: str) -> str { "STATS $container_id" }
 pub fn agent_cmd_logs(container_id: str) -> str { "LOGS $container_id" }
 pub fn agent_cmd_exec_start(exec_id: str) -> str { "EXEC_START $exec_id" }
+pub fn agent_cmd_pod_create(pod_id: str, ns_req: str) -> str { "POD_CREATE $pod_id $ns_req" }
+pub fn agent_cmd_pod_inspect(pod_id: str) -> str { "POD_INSPECT $pod_id" }
+pub fn agent_cmd_pod_stop(pod_id: str) -> str { "POD_STOP $pod_id" }
+pub fn agent_cmd_pod_remove(pod_id: str) -> str { "POD_REMOVE $pod_id" }
 pub fn agent_cmd_poweroff() -> str { "POWEROFF" }
 
 /// Builds a concise `/containers/{id}/stats?stream=false` JSON telemetry payload.

@@ -78,6 +78,28 @@ class _MockEngineSocket:
         if target == "/networks":
             body = [{"Id": "net0011223344", "Name": "bridge", "Driver": "bridge", "Scope": "local"}]
             return "200 OK", "application/json", json.dumps(body).encode("utf-8")
+        if target == "/libpod/pods/json":
+            body = [
+                {
+                    "Id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "Name": "demo-pod",
+                    "Status": "Created",
+                    "Created": 1700000000,
+                    "Labels": {"env": "test"},
+                    "Containers": [],
+                }
+            ]
+            return "200 OK", "application/json", json.dumps(body).encode("utf-8")
+        if target.startswith("/libpod/pods/") and target.endswith("/json"):
+            body = {
+                "Id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "Name": "demo-pod",
+                "State": "Created",
+                "ExecutionMode": "host-metadata",
+                "SharedNamespaces": [],
+                "Notes": "guest namespace sharing not yet wired",
+            }
+            return "200 OK", "application/json", json.dumps(body).encode("utf-8")
         if method == "POST" and target.endswith("/stop"):
             return "204 No Content", "application/json", b""
         if method == "DELETE" and target.startswith("/containers/"):
@@ -166,15 +188,87 @@ class Contract(unittest.TestCase):
             'class="skip-link"',
             'role="tablist"',
             'role="tab"',
+            'role="tabpanel"',
             'aria-selected="true"',
+            'aria-controls="panel-pods"',
+            'aria-labelledby="tab-pods"',
             'aria-live="polite"',
+            'role="alert"',
+            'aria-describedby="confirm-text"',
+            'aria-describedby="socket-hint"',
+            "host-metadata",
+            "SharedNamespaces: []",
         ):
             self.assertIn(token, html, f"index.html missing accessibility token {token!r}")
+
+        # Verify strict 1:1 aria-controls / aria-labelledby linkage across all tabs and tabpanels.
+        tab_pairs = re.findall(
+            r'<button[^>]*role="tab"[^>]*id="([^"]+)"[^>]*aria-controls="([^"]+)"',
+            html,
+        )
+        panel_pairs = re.findall(
+            r'<section[^>]*id="([^"]+)"[^>]*role="tabpanel"[^>]*aria-labelledby="([^"]+)"',
+            html,
+        )
+        self.assertGreaterEqual(len(tab_pairs), 8)
+        self.assertEqual(len(tab_pairs), len(panel_pairs))
+        panel_map = dict(panel_pairs)
+        for tab_id, panel_id in tab_pairs:
+            self.assertIn(panel_id, panel_map, f"tab {tab_id} points to missing tabpanel {panel_id}")
+            self.assertEqual(
+                panel_map[panel_id],
+                tab_id,
+                f"tabpanel {panel_id} aria-labelledby must reference {tab_id}",
+            )
 
         self.assertIn("prefers-reduced-motion: reduce", css)
         self.assertIn(":focus-visible", css)
         self.assertIn("ArrowRight", js)
         self.assertIn("ArrowLeft", js)
+        self.assertIn('"Escape"', js)
+        self.assertIn('"cancel"', js)
+        self.assertIn("lastTriggerEl", js)
+        self.assertIn('th.scope = "col"', js)
+        self.assertIn("/api/pods", js)
+
+        # Verify WCAG 2.1 AA contrast ratios (>= 4.5:1) for light and dark palettes.
+        def _contrast(fg_hex: str, bg_hex: str) -> float:
+            def _lum(hx: str) -> float:
+                h = hx.lstrip("#")
+                r, g, b = (int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+                ch = lambda c: c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+                return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+
+            l1, l2 = _lum(fg_hex), _lum(bg_hex)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+
+        def _parse_vars(block: str) -> dict[str, str]:
+            return dict(re.findall(r"(--[a-z-]+):\s*(#[0-9a-fA-F]{6})\s*;", block))
+
+        light_block, _, dark_rest = css.partition("@media (prefers-color-scheme: dark)")
+        dark_block = dark_rest.split("}", 1)[0]
+        light_vars = _parse_vars(light_block)
+        dark_vars = dict(light_vars)
+        dark_vars.update(_parse_vars(dark_block))
+        for theme_name, tv in (("light", light_vars), ("dark", dark_vars)):
+            for fg_key, bg_key in (
+                ("--text", "--bg"),
+                ("--text", "--surface"),
+                ("--muted", "--bg"),
+                ("--muted", "--surface"),
+                ("--accent", "--surface"),
+                ("--accent-text", "--accent"),
+                ("--accent-text", "--accent-hover"),
+                ("--ok-text", "--ok-bg"),
+                ("--err-text", "--err-bg"),
+                ("--focus", "--surface"),
+            ):
+                ratio = _contrast(tv[fg_key], tv[bg_key])
+                self.assertGreaterEqual(
+                    ratio,
+                    4.5,
+                    f"{theme_name} theme {fg_key} ({tv[fg_key]}) on {bg_key} ({tv[bg_key]}) contrast {ratio:.2f}:1 < 4.5:1",
+                )
 
         # Zero external CDN URLs.
         ext_url_re = re.compile(r"https?://", re.IGNORECASE)
@@ -235,6 +329,15 @@ class Contract(unittest.TestCase):
                     self.assertEqual(st, 200)
                     self.assertEqual(nets[0]["Name"], "bridge")
 
+                    st, pods = _http_req(host, port, "GET", "/api/pods")
+                    self.assertEqual(st, 200)
+                    self.assertEqual(pods[0]["Name"], "demo-pod")
+
+                    st, pod_insp = _http_req(host, port, "GET", "/api/pods/demo-pod/json")
+                    self.assertEqual(st, 200)
+                    self.assertEqual(pod_insp["ExecutionMode"], "host-metadata")
+                    self.assertEqual(pod_insp["SharedNamespaces"], [])
+
                     # Secret field redacted in /api/resources
                     st, res = _http_req(host, port, "GET", "/api/resources")
                     self.assertEqual(st, 200)
@@ -257,6 +360,8 @@ class Contract(unittest.TestCase):
 
                     # Traversal path rejected (400)
                     st, _ = _http_req(host, port, "GET", "/api/containers/..%2fetc/json")
+                    self.assertEqual(st, 400)
+                    st, _ = _http_req(host, port, "GET", "/api/pods/..%2fetc/json")
                     self.assertEqual(st, 400)
 
                     # Switch to unreachable socket -> explicit 503 stale error
@@ -438,6 +543,42 @@ class Contract(unittest.TestCase):
                 st, nets = _http_req(host, port, "GET", "/api/networks")
                 self.assertEqual(st, 200)
                 self.assertIsInstance(nets, list)
+
+                # Create a real Libpod pod on the live daemon to verify /api/pods proxy.
+                pod_payload = json.dumps({"name": "desktop-demo-pod", "labels": {"env": "desktop"}}).encode("utf-8")
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    s.settimeout(5.0)
+                    s.connect(str(sock_path))
+                    req = (
+                        "POST /v5.0.0/libpod/pods/create HTTP/1.1\r\n"
+                        "Host: localhost\r\n"
+                        "Content-Type: application/json\r\n"
+                        f"Content-Length: {len(pod_payload)}\r\n"
+                        "Connection: close\r\n\r\n"
+                    ).encode("utf-8") + pod_payload
+                    s.sendall(req)
+                    pod_resp = b""
+                    while True:
+                        chunk = s.recv(4096)
+                        if not chunk:
+                            break
+                        pod_resp += chunk
+                finally:
+                    s.close()
+                pod_create_status = pod_resp.split(b"\r\n", 1)[0].decode("utf-8", "replace")
+                self.assertIn(" 201 ", pod_create_status, f"unexpected pod create response: {pod_create_status}")
+
+                st, pods = _http_req(host, port, "GET", "/api/pods")
+                self.assertEqual(st, 200)
+                self.assertIsInstance(pods, list)
+                self.assertTrue(any(p.get("Name") == "desktop-demo-pod" for p in pods if isinstance(p, dict)))
+
+                st, pod_insp = _http_req(host, port, "GET", "/api/pods/desktop-demo-pod/json")
+                self.assertEqual(st, 200)
+                self.assertEqual(pod_insp.get("Name"), "desktop-demo-pod")
+                self.assertEqual(pod_insp.get("ExecutionMode"), "host-metadata")
+                self.assertEqual(pod_insp.get("SharedNamespaces"), [])
 
                 st, res = _http_req(host, port, "GET", "/api/resources")
                 self.assertEqual(st, 200)

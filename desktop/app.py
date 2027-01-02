@@ -276,6 +276,9 @@ def make_handler(state: DesktopState) -> type[BaseHTTPRequestHandler]:
             if path == "/api/networks":
                 self._proxy_json("GET", "/networks")
                 return
+            if path == "/api/pods":
+                self._proxy_json("GET", "/libpod/pods/json")
+                return
             if path == "/api/resources":
                 self._proxy_json("GET", "/info")
                 return
@@ -298,6 +301,16 @@ def make_handler(state: DesktopState) -> type[BaseHTTPRequestHandler]:
                     self._send_error_json(400, "bad_request", str(exc))
                     return
                 self._proxy_json("GET", f"/images/{urllib.parse.quote(iid, safe='')}/json")
+                return
+
+            m_p = re.match(r"^/api/pods/([^/]+)/json$", path)
+            if m_p:
+                try:
+                    pid = _validate_resource_id(m_p.group(1))
+                except ValueError as exc:
+                    self._send_error_json(400, "bad_request", str(exc))
+                    return
+                self._proxy_json("GET", f"/libpod/pods/{urllib.parse.quote(pid, safe='')}/json")
                 return
 
             self._send_error_json(404, "not_found", f"unknown route: {path}")

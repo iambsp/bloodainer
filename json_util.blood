@@ -264,6 +264,21 @@ pub fn extract_query_param(raw_path: str, key: str, fallback: str) -> str {
     fallback.clone()
 }
 
+/// Extracts all values for a repeated query parameter key from a URL path.
+pub fn extract_query_params(raw_path: str, key: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let qpos = raw_path.find("?") catch { NotFound => return out }
+    let query = raw_path[(qpos + 1)..raw_path.len()].clone()
+    let needle = "$key="
+    let parts = query.split("&")
+    for p in parts {
+        if (p.starts_with(needle)) {
+            out.push(p[needle.len()..p.len()].clone())
+        }
+    }
+    out
+}
+
 priv fn eq_ascii_icase(a: str, b: str) -> bool {
     if (a.len() != b.len()) {
         return false

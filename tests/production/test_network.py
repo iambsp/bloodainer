@@ -134,12 +134,12 @@ class Contract(unittest.TestCase):
     def test_generic_network_nonce(self) -> None:
         """Live generic docker network create + peer DNS/nonce contract.
 
-        Requires BLOODAINER_BIN, BLOODAINER_NET_ADAPTER, BLOODAINER_KERNEL_IMAGE,
+        Requires BLOODAINER_BIN, BLOODAINER_KERNEL_IMAGE,
         BLOODAINER_BUSYBOX_APK, and BLOODAINER_KERNEL_APK in the environment.
+        BLOODAINER_NET_ADAPTER is optional for relay-only peer networking.
         """
         required = (
             "BLOODAINER_BIN",
-            "BLOODAINER_NET_ADAPTER",
             "BLOODAINER_KERNEL_IMAGE",
             "BLOODAINER_BUSYBOX_APK",
             "BLOODAINER_KERNEL_APK",
@@ -149,12 +149,13 @@ class Contract(unittest.TestCase):
             self.skipTest(f"live guest artifacts not provided: {', '.join(missing)}")
 
         engine = Path(os.environ["BLOODAINER_BIN"]).resolve()
-        adapter = Path(os.environ["BLOODAINER_NET_ADAPTER"]).resolve()
+        adapter_raw = os.environ.get("BLOODAINER_NET_ADAPTER", "")
+        adapter = Path(adapter_raw).resolve() if adapter_raw else None
         image = Path(os.environ["BLOODAINER_KERNEL_IMAGE"]).resolve()
         busybox = Path(os.environ["BLOODAINER_BUSYBOX_APK"]).resolve()
         kernel = Path(os.environ["BLOODAINER_KERNEL_APK"]).resolve()
 
-        with tempfile.TemporaryDirectory(prefix="ba-net-live-") as td:
+        with tempfile.TemporaryDirectory(prefix="ba-n-", dir="/tmp") as td:
             root = Path(td)
             os.chmod(root, 0o700)
             for d in ("home", "config", "docker", "context"):
@@ -197,11 +198,14 @@ class Contract(unittest.TestCase):
 
             sock, state = root / "engine.sock", root / "state"
             dlog = (root / "daemon.log").open("w+b")
+            daemon_env = dict(env)
+            if adapter is not None:
+                daemon_env["BLOODAINER_NET_ADAPTER"] = str(adapter)
             daemon = subprocess.Popen(
                 [str(engine), "docker-api", str(sock), str(state), str(image), str(base)],
                 stdout=dlog,
                 stderr=dlog,
-                env={**env, "BLOODAINER_NET_ADAPTER": str(adapter)},
+                env=daemon_env,
             )
             self.addCleanup(dlog.close)
             self.addCleanup(self._stop_relay, daemon)

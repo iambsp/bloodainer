@@ -3,6 +3,7 @@ namespace bloodainer
 priv const MAX_CONTAINERS: u64 = 1024
 priv const MAX_NETWORKS: u64 = 256
 priv const MAX_VOLUMES: u64 = 512
+priv const MAX_PODS: u64 = 256
 priv const MAX_IMAGES: u64 = 512
 priv const MAX_EVENTS: u64 = 256
 extern service BuildApiNative {
@@ -50,6 +51,20 @@ pub struct VolumeMountRec {
     pub volume_name: str
     pub dest: str
     pub read_only: bool
+}
+
+pub struct PodRec {
+    pub id: str
+    pub name: str
+    pub status: str
+    pub created: u64
+    pub labels: str
+    pub infra_container_id: str
+    pub hostname: str
+    pub infra_pid: i32
+    pub shared_namespaces: str
+    pub requested_namespaces: str
+    pub infra_vsock_uds: str
 }
 
 pub struct ImageRec {
@@ -182,6 +197,7 @@ pub struct EngineState {
     pub endpoints: Vec<NetworkEndpointRec>
     pub volumes: Vec<VolumeRec>
     pub volume_mounts: Vec<VolumeMountRec>
+    pub pods: Vec<PodRec>
     pub images: Vec<ImageRec>
     pub image_root: str
     pub events: Vec<EventRec>
@@ -214,6 +230,7 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         endpoints: Vec.new<NetworkEndpointRec>(),
         volumes: Vec.new<VolumeRec>(),
         volume_mounts: Vec.new<VolumeMountRec>(),
+        pods: Vec.new<PodRec>(),
         images: Vec.new<ImageRec>(),
         image_root: "",
         events: Vec.new<EventRec>(),
@@ -327,14 +344,84 @@ priv fn register_generic_endpoints_from_config(mut st: EngineState, cid: str, cn
         if (ep_opt is .Some(ep_val)) {
             let ep_raw = std.text.from_utf8_slice(ep_val.raw() catch { _ => return }) catch { _ => "" }
             if (ep_raw.len() > 0 && ep_raw != "null" && ep_raw != "{}") {
-                for n in st.networks {
-                    if (json_obj_has_key(ep_raw, n.name) || json_obj_has_key(ep_raw, n.id)) {
-                        let _ = register_network_endpoint(mut st, n.name.clone(), cid.clone(), cname.clone())
+                for ni in 0..st.networks.len() {
+                    let n_name = st.networks[ni].name.clone()
+                    let n_id = st.networks[ni].id.clone()
+                    let key = if (json_obj_has_key(ep_raw, n_name)) {
+                        n_name.clone()
+                    } else if (json_obj_has_key(ep_raw, n_id)) {
+                        n_id
+                    } else {
+                        ""
+                    }
+                    if (key.len() > 0) {
+                        let _ = register_network_endpoint(mut st, n_name.clone(), cid.clone(), cname.clone())
+                        let entry_opt = ep_val.opt_field(key) catch { _ => .None }
+                        if (entry_opt is .Some(entry)) {
+                            let aliases_opt = entry.opt_field("Aliases") catch { _ => .None }
+                            if (aliases_opt is .Some(aliases_val)) {
+                                let aliases = aliases_val.decode<Vec<str>>() catch { _ => Vec.new<str>() }
+                                for alias in aliases {
+                                    if (alias.len() > 0) {
+                                        let _ = register_network_endpoint(mut st, n_name.clone(), cid.clone(), alias)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+const MAX_UNIX_SOCK_PATH: u64 = 103
+
+priv fn short_hash12(s: str) -> str {
+    let h1: u64 = 2166136261
+    let h2: u64 = 5381
+    let i: u64 = 0
+    while (i < s.len()) {
+        let b = s.byte(i).to_u64()
+        h1 = ((h1 ^ b) * 16777619) & 0xffffffff
+        h2 = ((h2 * 33) ^ b) & 0xffffffff
+        i += 1
+    }
+    let full = "${hex_u64_padded(h1, 8)}${hex_u64_padded(h2, 8)}"
+    full[0..12].clone()
+}
+
+priv fn fit_private_sock_path(state_path: str, primary: str, prefix: str, key: str) -> str needs { BuildApiNative, std.mem.Arena } {
+    if (primary.len() > 0 && primary.len() <= MAX_UNIX_SOCK_PATH) {
+        return primary.clone()
+    }
+    let short_dir = "/tmp/ba-${short_hash12(state_path)}"
+    let c_dir = std.ffi.CStr.from_str(short_dir.clone()) catch { _ => return "" }
+    if (BuildApiNative.private_dir(c_dir) != 0) {
+        return ""
+    }
+    let candidate = "$short_dir/$prefix-${short_hash12(key)}.sock"
+    if (candidate.len() > MAX_UNIX_SOCK_PATH) {
+        return ""
+    }
+    candidate
+}
+
+priv fn clear_container_net_env() needs { PortChildNative, std.mem.Arena } {
+    let empty = std.ffi.CStr.from_str("") catch { _ => return }
+    let _ = PortChildNative.setenv_dns(empty.clone())
+    let _ = PortChildNative.setenv_net_sock(empty.clone())
+    let _ = PortChildNative.setenv_self_ip(empty.clone())
+    let _ = PortChildNative.setenv_vsock_uds(empty)
+}
+
+priv fn network_has_endpoints(st: EngineState, net_name: str, net_id: str) -> bool {
+    for ep in st.endpoints {
+        if (ep.network_id == net_name || ep.network_id == net_id) {
+            return true
+        }
+    }
+    false
 }
 
 priv fn ensure_network_relay(mut st: EngineState, exe_path: str, cid: str) -> str needs { BuildApiNative, PortChildNative, std.mem.Arena } {
@@ -361,11 +448,19 @@ priv fn ensure_network_relay(mut st: EngineState, exe_path: str, cid: str) -> st
         return st.networks[ni].relay_sock.clone()
     }
     let relay_dir = "${st.runtime_state_path}.nets"
-    let c_dir = std.ffi.CStr.from_str(relay_dir.clone()) catch { _ => return "" }
-    if (BuildApiNative.private_dir(c_dir) != 0) {
+    let primary_sock = "$relay_dir/${st.networks[ni].id}.sock"
+    let sock_path = if (primary_sock.len() <= MAX_UNIX_SOCK_PATH) {
+        let c_dir = std.ffi.CStr.from_str(relay_dir.clone()) catch { _ => return "" }
+        if (BuildApiNative.private_dir(c_dir) != 0) {
+            return ""
+        }
+        primary_sock
+    } else {
+        fit_private_sock_path(st.runtime_state_path, primary_sock, "n", st.networks[ni].id)
+    }
+    if (sock_path.len() == 0 || sock_path.len() > MAX_UNIX_SOCK_PATH) {
         return ""
     }
-    let sock_path = "$relay_dir/${st.networks[ni].id}.sock"
     let c_exe = std.ffi.CStr.from_str(exe_path) catch { _ => return "" }
     let c_sock = std.ffi.CStr.from_str(sock_path.clone()) catch { _ => return "" }
     let pid = PortChildNative.spawn_relay(c_exe, c_sock)
@@ -410,6 +505,22 @@ priv fn remove_container_endpoints(mut st: EngineState, container_id: str) {
     let kept = Vec.new<NetworkEndpointRec>()
     for ep in st.endpoints {
         if (ep.container_id != container_id) {
+            kept.push(NetworkEndpointRec {
+                network_id: ep.network_id.clone(),
+                container_id: ep.container_id.clone(),
+                alias: ep.alias.clone(),
+                ipv4: ep.ipv4.clone(),
+            })
+        }
+    }
+    st.endpoints = kept
+}
+
+priv fn remove_network_endpoint(mut st: EngineState, net_name: str, net_id: str, container_id: str) {
+    let kept = Vec.new<NetworkEndpointRec>()
+    for ep in st.endpoints {
+        let same_net = ep.network_id == net_name || ep.network_id == net_id
+        if (!(same_net && ep.container_id == container_id)) {
             kept.push(NetworkEndpointRec {
                 network_id: ep.network_id.clone(),
                 container_id: ep.container_id.clone(),
@@ -473,6 +584,9 @@ priv fn serialize_state_images(st: EngineState, images: Vec<ImageRec>) -> str {
         let ro = if (m.read_only) { "1" } else { "0" }
         out.push("M\t${tsv_clean(m.container_id)}\t${tsv_clean(m.volume_name)}\t${tsv_clean(m.dest)}\t$ro\n")
     }
+    for p in st.pods {
+        out.push("P\t${tsv_clean(p.id)}\t${tsv_clean(p.name)}\t${tsv_clean(p.status)}\t${p.created}\t${tsv_clean(p.infra_container_id)}\t${tsv_clean(p.hostname)}\t${tsv_clean(labels_or_empty(p.labels))}\t${tsv_clean(p.requested_namespaces)}\n")
+    }
     for img in images {
         out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\t${img.config_id}\t${img.registry_digest}\n")
     }
@@ -534,6 +648,31 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
                     read_only: parts[4] == "1",
                 })
             }
+        } else if (parts.len() >= 6 && parts[0] == "P") {
+            if (st.pods.len() < MAX_PODS && is_safe_name(parts[2])) {
+                let lbls = if (parts.len() >= 8) { labels_or_empty(parts[7]) } else { "{}" }
+                let host = if (parts.len() >= 7 && parts[6].len() > 0) { parts[6].clone() } else { parts[2].clone() }
+                let req_ns = if (parts.len() >= 9 && parts[8].len() > 0) {
+                    filter_verified_namespaces(parts[8])
+                } else {
+                    "ipc,net,uts,pid"
+                }
+                // Never persist live infra_pid or verified SharedNamespaces across restarts;
+                // they must be re-created/re-verified against a live guest agent.
+                st.pods.push(PodRec {
+                    id: parts[1].clone(),
+                    name: parts[2].clone(),
+                    status: parts[3].clone(),
+                    created: std.num.parse_u64(parts[4]) catch { _ => 0 },
+                    labels: lbls,
+                    infra_container_id: parts[5].clone(),
+                    hostname: host,
+                    infra_pid: 0,
+                    shared_namespaces: "",
+                    requested_namespaces: req_ns,
+                    infra_vsock_uds: "",
+                })
+            }
         } else if (parts.len() >= 4 && parts[0] == "I") {
             if (st.images.len() < MAX_IMAGES && stored_digest_valid(parts[1])) {
                 st.images.push(ImageRec {
@@ -578,6 +717,8 @@ pub fn strip_api_version(raw_path: str) -> str {
             } else if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 47) {
                 return raw_path[i..qpos].clone()
             }
+        } else if (major_digits > 0 && i < qpos && raw_path[i..qpos].starts_with("/libpod/")) {
+            return raw_path[i..qpos].clone()
         }
     }
     raw_path[0..qpos].clone()
@@ -825,6 +966,37 @@ priv fn networks_json(st: EngineState, raw_path: str) -> str {
             }
             first = false
             out.push("{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"EnableIPv6\":false,\"Labels\":${labels_or_empty(n.labels)}}")
+        }
+    }
+    out.push("]")
+    out
+}
+
+priv fn libpod_network_id(raw_id: str) -> str {
+    if (raw_id.len() >= 12) {
+        return raw_id.clone()
+    }
+    "ba-net-${short_hash12(raw_id)}"
+}
+
+priv fn libpod_network_json(n: NetworkRec) -> str {
+    let ename = json_escape(n.name)
+    let eid = json_escape(libpod_network_id(n.id))
+    let edrv = json_escape(n.driver)
+    let lbls = labels_or_empty(n.labels)
+    "{\"name\":\"$ename\",\"id\":\"$eid\",\"driver\":\"$edrv\",\"network_interface\":\"\",\"created\":\"2027-01-02T00:00:00Z\",\"subnets\":[],\"ipv6_enabled\":false,\"internal\":false,\"dns_enabled\":false,\"labels\":$lbls,\"ipam_options\":{}}"
+}
+
+priv fn libpod_networks_json(st: EngineState, raw_path: str) -> str {
+    let out = "["
+    let first = true
+    for n in st.networks {
+        if (labels_match_filters(n.labels, raw_path)) {
+            if (!first) {
+                out.push(",")
+            }
+            first = false
+            out.push(libpod_network_json(n))
         }
     }
     out.push("]")
@@ -1094,6 +1266,183 @@ priv fn api_image_count(st: EngineState) -> u64 {
     seen.len()
 }
 
+priv fn image_hex_id(rec: ImageRec) -> str {
+    if (stored_digest_valid(rec.config_id)) {
+        return rec.config_id[7..71].clone()
+    }
+    if (stored_digest_valid(rec.id)) {
+        return rec.id[7..71].clone()
+    }
+    rec.id.clone()
+}
+
+priv fn is_dangling_tag(tag: str) -> bool {
+    tag.len() == 0 || tag == "<none>:<none>" || tag.starts_with("<none>")
+}
+
+priv fn json_str_array(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if (i > 0) { out.push(",") }
+        out.push("\"${json_escape(items[i])}\"")
+    }
+    out.push("]")
+    out
+}
+
+priv fn libpod_tag_valid(repo: str, tag: str) -> bool {
+    if (repo.len() == 0 || tag.len() == 0) { return false }
+    if (repo.contains("..") || repo.contains("\\") || repo.contains(":") || repo.contains("@") || repo.starts_with("/") || repo.ends_with("/") || repo.contains("//")) {
+        return false
+    }
+    if (tag.contains("..") || tag.contains("\\") || tag.contains("/") || tag.contains(":") || tag.contains("@") || tag.starts_with(".") || tag.starts_with("-")) {
+        return false
+    }
+    if (!is_safe_image_ref(repo) || !is_safe_image_ref(tag)) { return false }
+    true
+}
+
+priv fn image_in_use(st: EngineState, target_id: str, target_config_id: str, tags: Vec<str>) -> bool {
+    for c in st.containers {
+        if (c.image == target_id || (target_config_id.len() > 0 && c.image == target_config_id)) {
+            return true
+        }
+        if (stored_digest_valid(target_config_id) && c.image.len() >= 12 && target_config_id[7..71].starts_with(c.image)) {
+            return true
+        }
+        if (stored_digest_valid(target_id) && c.image.len() >= 12 && target_id[7..71].starts_with(c.image)) {
+            return true
+        }
+        for t in tags {
+            if (c.image == t || stored_name_key(c.image) == stored_name_key(t)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn yaml_trim_spaces(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while (start < end && s.byte(start) == 32) { start += 1 }
+    while (end > start && (s.byte(end - 1) == 32 || s.byte(end - 1) == 13)) { end -= 1 }
+    s[start..end].clone()
+}
+
+priv fn yaml_unquote(s: str) -> str {
+    let t = yaml_trim_spaces(s)
+    if (t.len() >= 2) {
+        let first = t.byte(0)
+        let last = t.byte(t.len() - 1)
+        if ((first == 34 && last == 34) || (first == 39 && last == 39)) {
+            return t[1..t.len() - 1].clone()
+        }
+    }
+    t
+}
+
+priv fn parse_kube_pod_yaml(raw: str) -> Result<str, str> {
+    if (raw.len() == 0 || raw.len() > 262144) {
+        return .Err("400:empty or oversized Kubernetes manifest")
+    }
+    for idx in 0..raw.len() {
+        if (raw.byte(idx) == 0) {
+            return .Err("400:invalid NUL byte in Kubernetes manifest")
+        }
+    }
+    let kind = ""
+    let pod_name = ""
+    let section = ""
+    let metadata_child_indent: u64 = 0
+    let in_containers = false
+    let containers_indent: u64 = 0
+    let container_count: u64 = 0
+    let lines = raw.split("\n")
+    for line in lines {
+        let clean = if (line.ends_with("\r")) { line[0..line.len() - 1].clone() } else { line.clone() }
+        if (clean.len() == 0) { continue }
+        let indent: u64 = 0
+        while (indent < clean.len()) {
+            let b = clean.byte(indent)
+            if (b == 32) {
+                indent += 1
+            } else if (b == 9) {
+                return .Err("400:tab indentation is not supported in YAML")
+            } else {
+                break
+            }
+        }
+        let trimmed = yaml_trim_spaces(clean[indent..clean.len()].clone())
+        if (trimmed.len() == 0 || trimmed.starts_with("#") || trimmed == "---" || trimmed == "...") {
+            continue
+        }
+        if (indent == 0) {
+            in_containers = false
+            if (trimmed == "metadata:") {
+                section = "metadata"
+                metadata_child_indent = 0
+            } else if (trimmed == "spec:") {
+                section = "spec"
+            } else if (trimmed.starts_with("kind:")) {
+                section = "top"
+                kind = yaml_unquote(trimmed[5..trimmed.len()].clone())
+                if (kind.contains("..") || kind.contains("\\")) {
+                    return .Err("400:invalid kind field")
+                }
+            } else if (trimmed.contains(":")) {
+                section = "other"
+            } else {
+                return .Err("400:invalid YAML syntax")
+            }
+        } else if (section == "metadata") {
+            if (metadata_child_indent == 0) {
+                metadata_child_indent = indent
+            }
+            if (indent == metadata_child_indent && trimmed.starts_with("name:")) {
+                pod_name = yaml_unquote(trimmed[5..trimmed.len()].clone())
+            }
+        } else if (section == "spec") {
+            if (trimmed == "containers:") {
+                in_containers = true
+                containers_indent = indent
+            } else if (in_containers && indent <= containers_indent) {
+                in_containers = false
+            } else if (in_containers) {
+                let item = trimmed
+                if (item.starts_with("- ")) {
+                    container_count += 1
+                    if (container_count > 16) {
+                        return .Err("400:too many containers in Pod manifest")
+                    }
+                    item = yaml_trim_spaces(item[2..item.len()].clone())
+                }
+                if (item.starts_with("name:")) {
+                    let cname = yaml_unquote(item[5..item.len()].clone())
+                    if (!is_safe_name(cname)) {
+                        return .Err("400:invalid container name in Pod manifest")
+                    }
+                } else if (item.starts_with("image:")) {
+                    let cimg = yaml_unquote(item[6..item.len()].clone())
+                    if (!is_safe_image_ref(cimg) || cimg.contains("..")) {
+                        return .Err("400:invalid container image in Pod manifest")
+                    }
+                }
+            }
+        }
+    }
+    if (kind.len() == 0) {
+        return .Err("400:missing kind field in Kubernetes manifest")
+    }
+    if (kind != "Pod") {
+        return .Err("501:unsupported Kubernetes kind: $kind")
+    }
+    if (!is_safe_name(pod_name)) {
+        return .Err("400:missing or invalid metadata.name in Pod manifest")
+    }
+    .Ok(pod_name)
+}
+
 priv fn images_json(st: EngineState, libpod: bool) -> str {
     let out = "["
     let seen = Vec.new<str>()
@@ -1132,7 +1481,7 @@ priv fn find_container_idx(st: EngineState, target: str) -> Option<u64> {
 priv fn find_network_idx(st: EngineState, target: str) -> Option<u64> {
     for i in 0..st.networks.len() {
         let n = st.networks[i]
-        if (n.id == target || n.name == target) {
+        if (n.id == target || n.name == target || libpod_network_id(n.id) == target) {
             return .Some(i)
         }
     }
@@ -1146,6 +1495,264 @@ priv fn find_volume_idx(st: EngineState, target: str) -> Option<u64> {
         }
     }
     .None
+}
+
+priv fn hex_u64_padded(val: u64, width: u64) -> str {
+    let digits = "0123456789abcdef"
+    let rev = Vec.new<u8>()
+    let v = val
+    while (rev.len() < width) {
+        let nib = v & 15
+        rev.push(digits.byte(nib))
+        v = v >> 4
+    }
+    let out = std.bytes.Bytes.with_capacity(width)
+    let i = rev.len()
+    while (i > 0) {
+        i -= 1
+        out.push_byte(rev[i])
+    }
+    out.to_str() catch { _ => "" }
+}
+
+priv fn format_pod_id(seq: u64, prefix: str) -> str {
+    let pad_len: u64 = if (prefix.len() < 64) { 64 - prefix.len() } else { 0 }
+    "${prefix}${hex_u64_padded(seq, pad_len)}"
+}
+
+priv fn find_pod_idx(st: EngineState, target: str) -> Option<u64> {
+    for i in 0..st.pods.len() {
+        let p = st.pods[i]
+        if (p.id == target || p.name == target) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn pod_state_label(status: str) -> str {
+    if (status == "running") {
+        "Running"
+    } else if (status == "stopped") {
+        "Stopped"
+    } else if (status == "exited") {
+        "Exited"
+    } else if (status == "paused") {
+        "Paused"
+    } else {
+        "Created"
+    }
+}
+
+priv fn extract_libpod_labels(body: str) -> str {
+    let lower = extract_json_object_raw(body, "labels")
+    if (lower != "{}") {
+        return labels_or_empty(lower)
+    }
+    extract_json_labels(body)
+}
+
+priv fn pad2(v: u64) -> str {
+    if (v < 10) {
+        "0${v}"
+    } else {
+        "${v}"
+    }
+}
+
+priv fn pad4(v: u64) -> str {
+    if (v < 10) {
+        "000${v}"
+    } else if (v < 100) {
+        "00${v}"
+    } else if (v < 1000) {
+        "0${v}"
+    } else {
+        "${v}"
+    }
+}
+
+/// Converts a Unix epoch timestamp (seconds since 1970-01-01T00:00:00Z)
+/// into an RFC3339 UTC timestamp string (YYYY-MM-DDTHH:MM:SSZ).
+priv fn format_rfc3339_utc(epoch: u64) -> str {
+    let days = epoch / 86400
+    let secs_of_day = epoch % 86400
+    let hour = secs_of_day / 3600
+    let minute = (secs_of_day % 3600) / 60
+    let second = secs_of_day % 60
+
+    // Howard Hinnant's civil_from_days (non-negative for epoch >= 0).
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if (mp < 10) { mp + 3 } else { mp - 9 }
+    let year = if (m <= 2) { y + 1 } else { y }
+
+    "${pad4(year)}-${pad2(m)}-${pad2(d)}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}Z"
+}
+
+priv fn pod_ns_token_allowed(tok: str) -> bool {
+    tok == "ipc" || tok == "net" || tok == "uts" || tok == "pid"
+}
+
+priv fn filter_verified_namespaces(raw: str) -> str {
+    let out = ""
+    let has_ipc = false
+    let has_net = false
+    let has_uts = false
+    let has_pid = false
+    for part in raw.split(",") {
+        let tok = part.trim()
+        if (tok == "ipc" && !has_ipc) { has_ipc = true }
+        else if (tok == "net" && !has_net) { has_net = true }
+        else if (tok == "uts" && !has_uts) { has_uts = true }
+        else if (tok == "pid" && !has_pid) { has_pid = true }
+    }
+    if (has_ipc) { out.push("ipc") }
+    if (has_net) {
+        if (out.len() > 0) { out.push(",") }
+        out.push("net")
+    }
+    if (has_uts) {
+        if (out.len() > 0) { out.push(",") }
+        out.push("uts")
+    }
+    if (has_pid) {
+        if (out.len() > 0) { out.push(",") }
+        out.push("pid")
+    }
+    out
+}
+
+priv fn parse_pod_requested_namespaces(body: str) -> Result<str, str> {
+    let raw = extract_json_str(body, "shared_namespaces", extract_json_str(body, "share_namespaces", ""))
+    if (raw.len() > 0) {
+        for part in raw.split(",") {
+            let tok = part.trim()
+            if (tok.len() > 0 && !pod_ns_token_allowed(tok)) {
+                return .Err("invalid shared namespace: $tok")
+            }
+        }
+        return .Ok(filter_verified_namespaces(raw))
+    }
+    let key_idx = body.find("\"shared_namespaces\"") catch {
+        NotFound => body.find("\"share_namespaces\"") catch { NotFound => return .Ok("ipc,net,uts,pid") }
+    }
+    let bracket = body[key_idx..body.len()].find("[") catch { NotFound => return .Ok("ipc,net,uts,pid") }
+    let start = key_idx + bracket + 1
+    let close = body[start..body.len()].find("]") catch { NotFound => return .Err("malformed shared_namespaces array") }
+    let inner = body[start..(start + close)].trim()
+    if (inner.len() == 0) {
+        return .Ok("")
+    }
+    let collected = ""
+    for item in inner.split(",") {
+        let t = item.trim()
+        if (t.len() >= 2 && t.byte(0) == 34 && t.byte(t.len() - 1) == 34) {
+            let tok = t[1..(t.len() - 1)].trim()
+            if (!pod_ns_token_allowed(tok)) {
+                return .Err("invalid shared namespace: $tok")
+            }
+            if (collected.len() > 0) { collected.push(",") }
+            collected.push(tok)
+        } else if (t.len() > 0) {
+            return .Err("invalid shared namespace entry")
+        }
+    }
+    .Ok(filter_verified_namespaces(collected))
+}
+
+priv fn shared_namespaces_json(ns_csv: str) -> str {
+    let filtered = filter_verified_namespaces(ns_csv)
+    if (filtered.len() == 0) {
+        return "[]"
+    }
+    let out = "["
+    let first = true
+    for part in filtered.split(",") {
+        if (!first) { out.push(",") }
+        first = false
+        out.push("\"$part\"")
+    }
+    out.push("]")
+    out
+}
+
+priv fn pod_execution_mode(p: PodRec) -> str {
+    let verified = filter_verified_namespaces(p.shared_namespaces)
+    if (p.infra_pid > 0 && verified.len() > 0) {
+        "guest-infra"
+    } else {
+        "host-metadata"
+    }
+}
+
+priv fn pod_notes(p: PodRec) -> str {
+    if (pod_execution_mode(p) == "guest-infra") {
+        "guest infra pause container active with verified shared kernel namespaces"
+    } else {
+        "host-metadata pod lifecycle only; no live guest infra container is attached"
+    }
+}
+
+priv fn parse_kv_token(resp: str, key: str) -> str {
+    let needle = "$key="
+    let pos = resp.find(needle) catch { NotFound => return "" }
+    let start = pos + needle.len()
+    let end = start
+    while (end < resp.len()) {
+        let b = resp.byte(end)
+        if (b == 32 || b == 10 || b == 13 || b == 9) { break }
+        end += 1
+    }
+    resp[start..end].clone()
+}
+
+priv fn pod_list_item_json(p: PodRec) -> str {
+    let eid = json_escape(p.id)
+    let ename = json_escape(p.name)
+    let einfra = json_escape(p.infra_container_id)
+    let state = pod_state_label(p.status)
+    let created = format_rfc3339_utc(p.created)
+    let lbls = labels_or_empty(p.labels)
+    let mode = pod_execution_mode(p)
+    "{\"Id\":\"$eid\",\"Name\":\"$ename\",\"Status\":\"$state\",\"Created\":\"$created\",\"Labels\":$lbls,\"InfraId\":\"$einfra\",\"Containers\":[{\"Id\":\"$einfra\",\"Names\":\"${ename}-infra\",\"Status\":\"$state\"}],\"ExecutionMode\":\"$mode\"}"
+}
+
+priv fn pods_list_json(st: EngineState, raw_path: str) -> str {
+    let out = "["
+    let first = true
+    for p in st.pods {
+        if (labels_match_filters(p.labels, raw_path)) {
+            if (!first) {
+                out.push(",")
+            }
+            first = false
+            out.push(pod_list_item_json(p))
+        }
+    }
+    out.push("]")
+    out
+}
+
+priv fn pod_inspect_json(p: PodRec) -> str {
+    let eid = json_escape(p.id)
+    let ename = json_escape(p.name)
+    let einfra = json_escape(p.infra_container_id)
+    let ehost = json_escape(p.hostname)
+    let state = pod_state_label(p.status)
+    let created = format_rfc3339_utc(p.created)
+    let lbls = labels_or_empty(p.labels)
+    let mode = pod_execution_mode(p)
+    let shared_json = shared_namespaces_json(p.shared_namespaces)
+    let notes = json_escape(pod_notes(p))
+    let ipid = if (p.infra_pid > 0) { p.infra_pid } else { 0 }
+    "{\"Id\":\"$eid\",\"Name\":\"$ename\",\"Created\":\"$created\",\"State\":\"$state\",\"Status\":\"$state\",\"Hostname\":\"$ehost\",\"Labels\":$lbls,\"InfraContainerId\":\"$einfra\",\"InfraPid\":$ipid,\"InfraConfig\":{\"PortBindings\":{},\"HostNetwork\":false,\"StaticIP\":\"\",\"NoManageResolvConf\":false,\"NoManageHostname\":false,\"NoManageHosts\":false},\"Containers\":[{\"Id\":\"$einfra\",\"Name\":\"${ename}-infra\",\"State\":\"$state\"}],\"NumContainers\":1,\"ExecutionMode\":\"$mode\",\"SharedNamespaces\":$shared_json,\"Notes\":\"$notes\"}"
 }
 
 priv fn pressure_tag(lvl: u32) -> HostPressure {
@@ -1163,7 +1770,8 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     let path = strip_api_version(raw_path)
 
     // Reject raw AND percent-encoded path traversal (`%2e%2e`, `%5c`, `%2f`, `%00`).
-    if (has_path_traversal(path)) {
+    let is_image_route = path.starts_with("/images/") || path.starts_with("/libpod/images/")
+    if (if (is_image_route) { has_image_path_traversal(raw_path) } else { has_path_traversal(path) }) {
         return json_err("400 Bad Request", "invalid path traversal sequence")
     }
 
@@ -1244,7 +1852,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         return http_resp("200 OK", "application/json", json)
     }
 
-    if (path == "/system/df" && method == "GET") {
+    if ((path == "/system/df" || path == "/libpod/system/df") && method == "GET") {
         let c_cnt = st.containers.len()
         let v_cnt = st.volumes.len()
         let i_cnt = st.images.len()
@@ -1342,6 +1950,131 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         })
         push_event(mut st, "container", "create", id.clone(), name)
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warnings\":[]}")
+    }
+
+    if (path == "/libpod/containers/prune" && method == "POST") {
+        let kept = Vec.new<ContainerRec>()
+        let deleted = "["
+        let first = true
+        for rec in st.containers {
+            if (rec.state == "running" || rec.state == "paused") {
+                kept.push(ContainerRec {
+                    id: rec.id.clone(),
+                    name: rec.name.clone(),
+                    image: rec.image.clone(),
+                    state: rec.state.clone(),
+                    created: rec.created,
+                    mem_limit_bytes: rec.mem_limit_bytes,
+                    readonly_rootfs: rec.readonly_rootfs,
+                    labels: rec.labels.clone(),
+                })
+            } else {
+                if (!first) {
+                    deleted.push(",")
+                }
+                first = false
+                deleted.push("{\"Id\":\"${json_escape(rec.id)}\",\"Size\":0,\"Err\":null}")
+                release_container_volumes(mut st, rec.id.clone())
+                push_event(mut st, "container", "remove", rec.id.clone(), rec.name.clone())
+            }
+        }
+        deleted.push("]")
+        st.containers = kept
+        return http_resp("200 OK", "application/json", deleted)
+    }
+
+    if (path.starts_with("/libpod/containers/")) {
+        let rest = path[19..path.len()].clone()
+        if (rest.ends_with("/exists") && method == "GET") {
+            let target = rest[0..rest.len() - 7].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            if (find_container_idx(st, target).is_some()) {
+                return http_resp("204 No Content", "text/plain", "")
+            }
+            return json_err("404 Not Found", "no such container: $target")
+        }
+        if ((rest.ends_with("/top") || rest.ends_with("/stats")) && method == "GET") {
+            let is_top = rest.ends_with("/top")
+            let suf_len: u64 = if (is_top) { 4 } else { 6 }
+            let target = rest[0..rest.len() - suf_len].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            if (st.containers[i].state != "running") {
+                return json_err("409 Conflict", "container $target is not running")
+            }
+            let msg = if (is_top) {
+                "live guest process table is unavailable in this runtime"
+            } else {
+                "live guest container stats are unavailable in this runtime"
+            }
+            return json_err("501 Not Implemented", msg)
+        }
+        if (rest.ends_with("/restart") && rest.len() > 8 && method == "POST") {
+            let target = rest[0..rest.len() - 8].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            st.containers[i].state = "running"
+            let cid = st.containers[i].id.clone()
+            let cname = st.containers[i].name.clone()
+            push_event(mut st, "container", "restart", cid, cname)
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (rest.ends_with("/rename") && rest.len() > 7 && method == "POST") {
+            let target = rest[0..rest.len() - 7].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            let new_name = api_url_value(extract_query_param(raw_path, "name", ""))
+            if (!is_safe_name(new_name)) {
+                return json_err("400 Bad Request", "invalid container name")
+            }
+            if (find_container_idx(st, new_name).is_some()) {
+                return json_err("409 Conflict", "container name already in use: $new_name")
+            }
+            st.containers[i].name = new_name.clone()
+            let cid = st.containers[i].id.clone()
+            push_event(mut st, "container", "rename", cid, new_name)
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (rest.ends_with("/pause") && rest.len() > 6 && method == "POST") {
+            let target = rest[0..rest.len() - 6].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            if (st.containers[i].state != "running") {
+                return json_err("409 Conflict", "container $target is not running")
+            }
+            return json_err("501 Not Implemented", "guest cgroup freezer is unavailable in this runtime")
+        }
+        if (rest.ends_with("/unpause") && rest.len() > 8 && method == "POST") {
+            let target = rest[0..rest.len() - 8].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            if (st.containers[i].state != "paused") {
+                return json_err("409 Conflict", "container $target is not paused")
+            }
+            return json_err("501 Not Implemented", "guest cgroup freezer is unavailable in this runtime")
+        }
     }
 
     if (path.starts_with("/containers/")) {
@@ -1463,17 +2196,312 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         return http_resp("200 OK", "application/json", "{\"ImagesDeleted\":[],\"SpaceReclaimed\":0}")
     }
 
-    // --- Networks ---
-    if (path == "/networks" && method == "GET") {
+    if (path == "/libpod/images/prune" && method == "POST") {
+        let prune_all = is_query_true(raw_path, "all")
+        let kept = Vec.new<ImageRec>()
+        let pruned_json = "["
+        let pruned_count: u64 = 0
+        for rec in st.images {
+            let tags_for_id = Vec.new<str>()
+            for other in st.images {
+                if (other.id == rec.id) {
+                    tags_for_id.push(other.repo_tag.clone())
+                }
+            }
+            let in_use = image_in_use(st, rec.id, rec.config_id, tags_for_id)
+            let should_prune = !in_use && (prune_all || is_dangling_tag(rec.repo_tag))
+            if (should_prune) {
+                if (pruned_count > 0) { pruned_json.push(",") }
+                let hid = image_hex_id(rec)
+                pruned_json.push("{\"Id\":\"${json_escape(hid)}\",\"Err\":null,\"Size\":${rec.size_bytes}}")
+                pruned_count += 1
+            } else {
+                kept.push(ImageRec {
+                    id: rec.id.clone(),
+                    repo_tag: rec.repo_tag.clone(),
+                    config_id: rec.config_id.clone(),
+                    registry_digest: rec.registry_digest.clone(),
+                    size_bytes: rec.size_bytes,
+                })
+            }
+        }
+        st.images = kept
+        pruned_json.push("]")
+        return http_resp("200 OK", "application/json", pruned_json)
+    }
+
+    if (path == "/libpod/images/search" && method == "GET") {
+        return json_err("501 Not Implemented", "registry search is unavailable in offline mode")
+    }
+
+    if (path.starts_with("/libpod/images/")) {
+        let rest = path[15..path.len()].clone()
+        if (rest.ends_with("/untag") && rest.len() > 6 && method == "POST") {
+            let src_raw = rest[0..rest.len() - 6].clone()
+            let src = api_url_value(src_raw)
+            if (src.len() == 0 || src.contains("..") || src.contains("\\")) {
+                return json_err("400 Bad Request", "invalid source image name")
+            }
+            let repo = api_url_value(extract_query_param(raw_path, "repo", ""))
+            let raw_tag = api_url_value(extract_query_param(raw_path, "tag", ""))
+            let target_ref = ""
+            if (repo.len() == 0 && raw_tag.len() == 0) {
+                target_ref = src.clone()
+                if (!api_tag_valid(target_ref)) {
+                    return json_err("400 Bad Request", "invalid target image reference")
+                }
+            } else {
+                let tag = if (raw_tag.len() == 0) { "latest" } else { raw_tag }
+                if (!libpod_tag_valid(repo, tag)) {
+                    return json_err("400 Bad Request", "invalid repo or tag parameter")
+                }
+                target_ref = "$repo:$tag"
+                if (!api_tag_valid(target_ref)) {
+                    return json_err("400 Bad Request", "invalid target image reference")
+                }
+            }
+            let .Some(found) = resolve_stored_image(st, src) else {
+                return json_err("404 Not Found", "no such local image: $src")
+            }
+            let target_key = stored_name_key(target_ref)
+            let match_count: u64 = 0
+            let remaining_for_digest: u64 = 0
+            let sample_config = ""
+            let sample_reg = ""
+            let sample_size: u64 = 0
+            for rec in st.images {
+                if (rec.id == found.digest) {
+                    if (sample_config.len() == 0) {
+                        sample_config = rec.config_id.clone()
+                        sample_reg = rec.registry_digest.clone()
+                        sample_size = rec.size_bytes
+                    }
+                    if (rec.repo_tag == target_ref || stored_name_key(rec.repo_tag) == target_key) {
+                        match_count += 1
+                    } else {
+                        remaining_for_digest += 1
+                    }
+                }
+            }
+            if (match_count == 0) {
+                return json_err("404 Not Found", "no such tag $target_ref on image: $src")
+            }
+            let kept = Vec.new<ImageRec>()
+            for rec in st.images {
+                let remove_this = rec.id == found.digest &&
+                    (rec.repo_tag == target_ref || stored_name_key(rec.repo_tag) == target_key)
+                if (!remove_this) {
+                    kept.push(ImageRec {
+                        id: rec.id.clone(),
+                        repo_tag: rec.repo_tag.clone(),
+                        config_id: rec.config_id.clone(),
+                        registry_digest: rec.registry_digest.clone(),
+                        size_bytes: rec.size_bytes,
+                    })
+                }
+            }
+            if (remaining_for_digest == 0) {
+                kept.push(ImageRec {
+                    id: found.digest.clone(),
+                    repo_tag: "<none>:<none>",
+                    config_id: sample_config,
+                    registry_digest: sample_reg,
+                    size_bytes: sample_size,
+                })
+            }
+            st.images = kept
+            push_event(mut st, "image", "untag", found.digest.clone(), target_ref)
+            return http_resp("200 OK", "application/json", "")
+        }
+        if (rest.ends_with("/tag") && method == "POST") {
+            let src_raw = rest[0..rest.len() - 4].clone()
+            let src = api_url_value(src_raw)
+            if (src.len() == 0 || src.contains("..") || src.contains("\\")) {
+                return json_err("400 Bad Request", "invalid source image name")
+            }
+            let repo = api_url_value(extract_query_param(raw_path, "repo", ""))
+            let tag = api_url_value(extract_query_param(raw_path, "tag", "latest"))
+            if (tag.len() == 0) { tag = "latest" }
+            if (!libpod_tag_valid(repo, tag)) {
+                return json_err("400 Bad Request", "invalid repo or tag parameter")
+            }
+            let new_ref = "$repo:$tag"
+            if (!api_tag_valid(new_ref)) {
+                return json_err("400 Bad Request", "invalid target image reference")
+            }
+            let .Some(found) = resolve_stored_image(st, src) else {
+                return json_err("404 Not Found", "no such local image: $src")
+            }
+            let config_id = ""
+            let registry_digest = ""
+            let size_bytes: u64 = 0
+            for rec in st.images {
+                if (rec.id == found.digest) {
+                    config_id = rec.config_id.clone()
+                    registry_digest = rec.registry_digest.clone()
+                    size_bytes = rec.size_bytes
+                    break
+                }
+            }
+            let kept = Vec.new<ImageRec>()
+            for rec in st.images {
+                if (rec.repo_tag != new_ref) {
+                    kept.push(ImageRec {
+                        id: rec.id.clone(),
+                        repo_tag: rec.repo_tag.clone(),
+                        config_id: rec.config_id.clone(),
+                        registry_digest: rec.registry_digest.clone(),
+                        size_bytes: rec.size_bytes,
+                    })
+                }
+            }
+            if (kept.len() >= MAX_IMAGES) {
+                return json_err("507 Insufficient Storage", "image tag limit reached")
+            }
+            kept.push(ImageRec {
+                id: found.digest.clone(),
+                repo_tag: new_ref.clone(),
+                config_id: config_id,
+                registry_digest: registry_digest,
+                size_bytes: size_bytes,
+            })
+            st.images = kept
+            push_event(mut st, "image", "tag", found.digest.clone(), new_ref)
+            return http_resp("201 Created", "application/json", "")
+        }
+        if (method == "DELETE" && rest.len() > 0 && rest != "json" && rest != "pull" && rest != "load" && rest != "prune" && rest != "search") {
+            let raw_targets = if (rest == "remove") {
+                extract_query_params(raw_path, "images")
+            } else {
+                let single = Vec.new<str>()
+                single.push(rest.clone())
+                single
+            }
+            if (raw_targets.len() == 0) {
+                return json_err("400 Bad Request", "invalid image name")
+            }
+            let force = is_query_true(raw_path, "force")
+            let targets = Vec.new<str>()
+            // Pre-check validity, existence, and in-use status for EVERY requested image
+            // before mutating state so a later 409 Conflict never leaves earlier images deleted.
+            for raw_t in raw_targets {
+                let target = api_url_value(raw_t)
+                if (target.len() == 0 || target.contains("..") || target.contains("\\")) {
+                    return json_err("400 Bad Request", "invalid image name")
+                }
+                let .Some(found) = resolve_stored_image(st, target) else {
+                    return json_err("404 Not Found", "no such local image: $target")
+                }
+                if (!force) {
+                    let target_tag = stored_tag(target)
+                    let target_key = stored_name_key(target)
+                    let exact_tag_match = false
+                    let all_tags = Vec.new<str>()
+                    let sample_config_id = ""
+                    let have_sample = false
+                    for rec in st.images {
+                        if (rec.id == found.digest) {
+                            if (!have_sample) {
+                                sample_config_id = rec.config_id.clone()
+                                have_sample = true
+                            }
+                            all_tags.push(rec.repo_tag.clone())
+                            if (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key) {
+                                exact_tag_match = true
+                            }
+                        }
+                    }
+                    let in_use = if (exact_tag_match) {
+                        let single = Vec.new<str>()
+                        single.push(target_tag.clone())
+                        image_in_use(st, found.digest, sample_config_id, single)
+                    } else {
+                        image_in_use(st, found.digest, sample_config_id, all_tags)
+                    }
+                    if (in_use) {
+                        return json_err("409 Conflict", "image is used by container: $target")
+                    }
+                }
+                targets.push(target)
+            }
+            let deleted = Vec.new<str>()
+            let untagged = Vec.new<str>()
+            for target in targets {
+                let .Some(found) = resolve_stored_image(st, target) else {
+                    continue
+                }
+                let target_tag = stored_tag(target)
+                let target_key = stored_name_key(target)
+                let exact_tag_match = false
+                let sample_rec = ImageRec { id: found.digest.clone(), repo_tag: "", config_id: "", registry_digest: "", size_bytes: 0 }
+                let have_sample = false
+                for rec in st.images {
+                    if (rec.id == found.digest) {
+                        if (!have_sample) {
+                            sample_rec = ImageRec {
+                                id: rec.id.clone(),
+                                repo_tag: rec.repo_tag.clone(),
+                                config_id: rec.config_id.clone(),
+                                registry_digest: rec.registry_digest.clone(),
+                                size_bytes: rec.size_bytes,
+                            }
+                            have_sample = true
+                        }
+                        if (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key) {
+                            exact_tag_match = true
+                        }
+                    }
+                }
+                let kept = Vec.new<ImageRec>()
+                let remaining_for_digest: u64 = 0
+                for rec in st.images {
+                    let remove_this = if (exact_tag_match) {
+                        rec.id == found.digest && (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key)
+                    } else {
+                        rec.id == found.digest
+                    }
+                    if (remove_this) {
+                        untagged.push(rec.repo_tag.clone())
+                    } else {
+                        if (rec.id == found.digest) { remaining_for_digest += 1 }
+                        kept.push(ImageRec {
+                            id: rec.id.clone(),
+                            repo_tag: rec.repo_tag.clone(),
+                            config_id: rec.config_id.clone(),
+                            registry_digest: rec.registry_digest.clone(),
+                            size_bytes: rec.size_bytes,
+                        })
+                    }
+                }
+                st.images = kept
+                if (remaining_for_digest == 0) {
+                    deleted.push(image_hex_id(sample_rec))
+                }
+                push_event(mut st, "image", "remove", found.digest.clone(), target)
+            }
+            return http_resp("200 OK", "application/json", "{\"Deleted\":${json_str_array(deleted)},\"Untagged\":${json_str_array(untagged)}}")
+        }
+    }
+
+    // --- Networks (Docker + Libpod) ---
+    if ((path == "/networks" || path == "/libpod/networks/json") && method == "GET") {
+        if (path == "/libpod/networks/json") {
+            return http_resp("200 OK", "application/json", libpod_networks_json(st, raw_path))
+        }
         return http_resp("200 OK", "application/json", networks_json(st, raw_path))
     }
 
-    if (path == "/networks/create" && method == "POST") {
+    if ((path == "/networks/create" || path == "/libpod/networks/create") && method == "POST") {
+        let is_libpod = path.starts_with("/libpod/")
         if (st.networks.len() >= MAX_NETWORKS) {
             return json_err("507 Insufficient Storage", "network limit reached")
         }
         let seq = st.next_seq
-        let name = extract_json_str(body, "Name", "ba-net-$seq")
+        let name = if (is_libpod) {
+            extract_json_str(body, "name", extract_json_str(body, "Name", "ba-net-$seq"))
+        } else {
+            extract_json_str(body, "Name", "ba-net-$seq")
+        }
         if (!is_safe_name(name)) {
             return json_err("400 Bad Request", "invalid network name")
         }
@@ -1482,13 +2510,19 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         st.next_seq += 1
         let id = "ba-net-$seq"
-        let labels = extract_json_labels(body)
-        st.networks.push(NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false, labels: labels, relay_pid: -1, relay_sock: "" })
+        let labels = if (is_libpod) { extract_libpod_labels(body) } else { extract_json_labels(body) }
+        let rec = NetworkRec { id: id.clone(), name: name.clone(), driver: "bridge", builtin: false, labels: labels, relay_pid: -1, relay_sock: "" }
+        let libpod_body = if (is_libpod) { libpod_network_json(rec) } else { "" }
+        st.networks.push(rec)
         push_event(mut st, "network", "create", id.clone(), name)
+        if (is_libpod) {
+            return http_resp("201 Created", "application/json", libpod_body)
+        }
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warning\":\"\"}")
     }
 
-    if (path == "/networks/prune" && method == "POST") {
+    if ((path == "/networks/prune" || path == "/libpod/networks/prune") && method == "POST") {
+        let is_libpod = path.starts_with("/libpod/")
         let kept = Vec.new<NetworkRec>()
         let deleted = "["
         let first = true
@@ -1508,12 +2542,70 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                     deleted.push(",")
                 }
                 first = false
-                deleted.push("\"${json_escape(n.name)}\"")
+                let ename = json_escape(n.name)
+                if (is_libpod) {
+                    deleted.push("{\"Name\":\"$ename\",\"Err\":null}")
+                } else {
+                    deleted.push("\"$ename\"")
+                }
             }
         }
         deleted.push("]")
         st.networks = kept
+        if (is_libpod) {
+            return http_resp("200 OK", "application/json", deleted)
+        }
         return http_resp("200 OK", "application/json", "{\"NetworksDeleted\":$deleted}")
+    }
+
+    if (path.starts_with("/libpod/networks/")) {
+        let rest = path[17..path.len()].clone()
+        let slash = rest.find("/") catch { NotFound => rest.len() }
+        let target = rest[0..slash].clone()
+        let action = if (slash < rest.len()) { rest[slash..rest.len()].clone() } else { "" }
+        if (!is_safe_name(target)) {
+            return json_err("400 Bad Request", "invalid network identifier")
+        }
+        let .Some(i) = find_network_idx(st, target) else {
+            return json_err("404 Not Found", "network $target not found")
+        }
+        if (action == "/exists" && method == "GET") {
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (action == "/json" && method == "GET") {
+            return http_resp("200 OK", "application/json", libpod_network_json(st.networks[i]))
+        }
+        if ((action == "/connect" || action == "/disconnect") && method == "POST") {
+            let cid_or_name = extract_json_str(body, "container", extract_json_str(body, "Container", ""))
+            if (cid_or_name.len() > 0) {
+                let .Some(cidx) = find_container_idx(st, cid_or_name) else {
+                    return json_err("404 Not Found", "no such container: $cid_or_name")
+                }
+                let c = st.containers[cidx]
+                if (action == "/connect") {
+                    let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
+                } else {
+                    remove_network_endpoint(mut st, st.networks[i].name.clone(), st.networks[i].id.clone(), c.id.clone())
+                }
+            }
+            return http_resp("200 OK", "application/json", "")
+        }
+        if (action == "" && method == "DELETE") {
+            if (st.networks[i].builtin) {
+                return json_err("409 Conflict", "cannot remove pre-defined network")
+            }
+            if (network_has_endpoints(st, st.networks[i].name, st.networks[i].id)) {
+                return json_err("409 Conflict", "network ${st.networks[i].name} has active endpoints")
+            }
+            let nname = json_escape(st.networks[i].name)
+            try {
+                let _ = st.networks.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            return http_resp("200 OK", "application/json", "[{\"Name\":\"$nname\",\"Err\":null}]")
+        }
+        return json_err("404 Not Found", "unsupported network endpoint: $action")
     }
 
     if (path.starts_with("/networks/")) {
@@ -1529,13 +2621,16 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             return http_resp("200 OK", "application/json", "{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(n.labels)},\"Containers\":{}}")
         }
         if ((action == "/connect" || action == "/disconnect") && method == "POST") {
-            if (action == "/connect") {
-                let cid_or_name = extract_json_str(body, "Container", "")
-                if (cid_or_name.len() > 0) {
-                    if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
-                        let c = st.containers[cidx]
-                        let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
-                    }
+            let cid_or_name = extract_json_str(body, "Container", "")
+            if (cid_or_name.len() > 0) {
+                let .Some(cidx) = find_container_idx(st, cid_or_name) else {
+                    return json_err("404 Not Found", "no such container: $cid_or_name")
+                }
+                let c = st.containers[cidx]
+                if (action == "/connect") {
+                    let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
+                } else {
+                    remove_network_endpoint(mut st, st.networks[i].name.clone(), st.networks[i].id.clone(), c.id.clone())
                 }
             }
             return http_resp("200 OK", "application/json", "")
@@ -1543,6 +2638,9 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         if (action == "" && method == "DELETE") {
             if (st.networks[i].builtin) {
                 return json_err("409 Conflict", "cannot remove pre-defined network")
+            }
+            if (network_has_endpoints(st, st.networks[i].name, st.networks[i].id)) {
+                return json_err("409 Conflict", "network ${st.networks[i].name} has active endpoints")
             }
             try {
                 let _ = st.networks.remove(i)?
@@ -1638,7 +2736,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             }
             let ename = json_escape(st.volumes[i].name)
             let edrv = json_escape(st.volumes[i].driver)
-            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"$edrv\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\"}")
+            return http_resp("200 OK", "application/json", "{\"Name\":\"$ename\",\"Driver\":\"$edrv\",\"Mountpoint\":\"/var/lib/bloodainer/volumes/$ename/_data\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(st.volumes[i].labels)}}")
         }
         if (method == "DELETE") {
             let .Some(i) = find_volume_idx(st, rest) else {
@@ -1682,7 +2780,353 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
     }
 
-    if (path == "/events" && method == "GET") {
+    // --- Libpod Pods (host-metadata lifecycle) ---
+    if (path == "/libpod/pods/create" && method == "POST") {
+        if (st.pods.len() >= MAX_PODS) {
+            return json_err("507 Insufficient Storage", "pod limit reached")
+        }
+        let seq = st.next_seq
+        let default_name = "ba-pod-$seq"
+        let name = extract_json_str(body, "name", extract_json_str(body, "Name", default_name))
+        if (!is_safe_name(name)) {
+            return json_err("400 Bad Request", "invalid pod name")
+        }
+        if (find_pod_idx(st, name).is_some()) {
+            return json_err("409 Conflict", "pod name already in use: $name")
+        }
+        let hostname = extract_json_str(body, "hostname", name.clone())
+        if (!is_safe_name(hostname)) {
+            return json_err("400 Bad Request", "invalid pod hostname")
+        }
+        let req_ns = match (parse_pod_requested_namespaces(body)) {
+            .Ok(ns) => ns,
+            .Err(msg) => return json_err("400 Bad Request", msg),
+        }
+        st.next_seq += 1
+        let id = format_pod_id(seq, "ba0d")
+        let infra_id = format_pod_id(seq, "ba1f")
+        let labels = extract_libpod_labels(body)
+        st.pods.push(PodRec {
+            id: id.clone(),
+            name: name.clone(),
+            status: "created",
+            created: 1767050000 + seq,
+            labels: labels,
+            infra_container_id: infra_id,
+            hostname: hostname,
+            infra_pid: 0,
+            shared_namespaces: "",
+            requested_namespaces: req_ns,
+            infra_vsock_uds: "",
+        })
+        push_event(mut st, "pod", "create", id.clone(), name)
+        return http_resp("201 Created", "application/json", "{\"Id\":\"$id\"}")
+    }
+
+    if (path == "/libpod/pods/json" && method == "GET") {
+        return http_resp("200 OK", "application/json", pods_list_json(st, raw_path))
+    }
+
+    if (path == "/libpod/pods/prune" && method == "POST") {
+        let kept = Vec.new<PodRec>()
+        let deleted = "["
+        let first = true
+        for p in st.pods {
+            if (p.status == "running") {
+                kept.push(PodRec {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    status: p.status.clone(),
+                    created: p.created,
+                    labels: p.labels.clone(),
+                    infra_container_id: p.infra_container_id.clone(),
+                    hostname: p.hostname.clone(),
+                    infra_pid: p.infra_pid,
+                    shared_namespaces: p.shared_namespaces.clone(),
+                    requested_namespaces: p.requested_namespaces.clone(),
+                    infra_vsock_uds: p.infra_vsock_uds.clone(),
+                })
+            } else {
+                if (!first) { deleted.push(",") }
+                first = false
+                deleted.push("{\"Id\":\"${json_escape(p.id)}\",\"Err\":null}")
+                push_event(mut st, "pod", "remove", p.id.clone(), p.name.clone())
+            }
+        }
+        deleted.push("]")
+        st.pods = kept
+        return http_resp("200 OK", "application/json", deleted)
+    }
+
+    if (path.starts_with("/libpod/pods/")) {
+        let rest = path[13..path.len()].clone()
+        let slash = rest.find("/") catch { NotFound => rest.len() }
+        let target = rest[0..slash].clone()
+        let action = if (slash < rest.len()) { rest[slash..rest.len()].clone() } else { "" }
+        if (!is_safe_name(target)) {
+            return json_err("400 Bad Request", "invalid pod identifier")
+        }
+        let .Some(i) = find_pod_idx(st, target) else {
+            return json_err("404 Not Found", "no such pod: $target")
+        }
+        if (action == "/exists" && method == "GET") {
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (action == "/json" && method == "GET") {
+            return http_resp("200 OK", "application/json", pod_inspect_json(st.pods[i]))
+        }
+        if (action == "/start" && method == "POST") {
+            if (st.pods[i].status == "running") {
+                return http_resp("304 Not Modified", "text/plain", "")
+            }
+            st.pods[i].status = "running"
+            let pid = st.pods[i].id.clone()
+            let pname = st.pods[i].name.clone()
+            push_event(mut st, "pod", "start", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        if (action == "/stop" && method == "POST") {
+            if (st.pods[i].status == "stopped") {
+                return http_resp("304 Not Modified", "text/plain", "")
+            }
+            st.pods[i].status = "stopped"
+            let pid = st.pods[i].id.clone()
+            let pname = st.pods[i].name.clone()
+            push_event(mut st, "pod", "stop", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        if (action == "/kill" && method == "POST") {
+            if (st.pods[i].status != "running") {
+                let pname = st.pods[i].name.clone()
+                return json_err("409 Conflict", "pod $pname is not running")
+            }
+            st.pods[i].status = "stopped"
+            st.pods[i].infra_pid = 0
+            st.pods[i].shared_namespaces = ""
+            st.pods[i].infra_vsock_uds = ""
+            let pid = st.pods[i].id.clone()
+            let pname = st.pods[i].name.clone()
+            push_event(mut st, "pod", "kill", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        if (action == "/restart" && method == "POST") {
+            st.pods[i].status = "running"
+            let pid = st.pods[i].id.clone()
+            let pname = st.pods[i].name.clone()
+            push_event(mut st, "pod", "restart", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        if (action == "" && method == "DELETE") {
+            let force = is_query_true(raw_path, "force")
+            let pname = st.pods[i].name.clone()
+            if (st.pods[i].status == "running" && !force) {
+                return json_err("409 Conflict", "cannot remove running pod $pname without force=true")
+            }
+            let pid = st.pods[i].id.clone()
+            try {
+                let _ = st.pods.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            push_event(mut st, "pod", "remove", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        return json_err("404 Not Found", "unsupported pod endpoint: $action")
+    }
+
+    // --- Libpod Play Kube MVP (strict bounded kind: Pod YAML parser) ---
+    if (path == "/libpod/play/kube" && (method == "POST" || method == "DELETE")) {
+        let pod_name = ""
+        match (parse_kube_pod_yaml(body)) {
+            .Ok(name) => { pod_name = name }
+            .Err(err) => {
+                if (err.starts_with("501:")) {
+                    return json_err("501 Not Implemented", err[4..err.len()].clone())
+                }
+                let msg = if (err.starts_with("400:")) { err[4..err.len()].clone() } else { err }
+                return json_err("400 Bad Request", msg)
+            }
+        }
+        if (method == "POST") {
+            if (st.pods.len() >= MAX_PODS) {
+                return json_err("507 Insufficient Storage", "pod limit reached")
+            }
+            if (find_pod_idx(st, pod_name).is_some()) {
+                return json_err("409 Conflict", "pod name already in use: $pod_name")
+            }
+            let seq = st.next_seq
+            st.next_seq += 1
+            let id = format_pod_id(seq, "ba0d")
+            let infra_id = format_pod_id(seq, "ba1f")
+            st.pods.push(PodRec {
+                id: id.clone(),
+                name: pod_name.clone(),
+                status: "created",
+                created: 1767050000 + seq,
+                labels: "{\"app.kubernetes.io/managed-by\":\"bloodainer-play-kube\"}",
+                infra_container_id: infra_id,
+                hostname: pod_name.clone(),
+                infra_pid: 0,
+                shared_namespaces: "",
+                requested_namespaces: "ipc,net,uts,pid",
+                infra_vsock_uds: "",
+            })
+            push_event(mut st, "pod", "create", id.clone(), pod_name)
+            return http_resp("200 OK", "application/json", "{\"Pods\":[{\"ID\":\"${json_escape(id)}\",\"ContainerErrors\":[]}]}")
+        }
+        let .Some(i) = find_pod_idx(st, pod_name) else {
+            return json_err("404 Not Found", "no such pod: $pod_name")
+        }
+        let force = is_query_true(raw_path, "force")
+        if (st.pods[i].status == "running" && !force) {
+            return json_err("409 Conflict", "cannot remove running pod $pod_name without force=true")
+        }
+        let pid = st.pods[i].id.clone()
+        try {
+            let _ = st.pods.remove(i)?
+        } catch {
+            std.NotFound { .. } => ()
+        }
+        push_event(mut st, "pod", "remove", pid.clone(), pod_name)
+        return http_resp("200 OK", "application/json", "{\"Pods\":[{\"ID\":\"${json_escape(pid)}\",\"ContainerErrors\":[]}]}")
+    }
+
+    // --- Libpod System Prune ---
+    if (path == "/libpod/system/prune" && method == "POST") {
+        let prune_all = is_query_true(raw_path, "all")
+        let prune_vols = is_query_true(raw_path, "volumes")
+        let prune_nets = is_query_true(raw_path, "networks")
+        let reclaimed: u64 = 0
+
+        let kept_c = Vec.new<ContainerRec>()
+        let pruned_c = "["
+        let first_c = true
+        for rec in st.containers {
+            if (rec.state == "running" || rec.state == "paused") {
+                kept_c.push(ContainerRec {
+                    id: rec.id.clone(),
+                    name: rec.name.clone(),
+                    image: rec.image.clone(),
+                    state: rec.state.clone(),
+                    created: rec.created,
+                    mem_limit_bytes: rec.mem_limit_bytes,
+                    readonly_rootfs: rec.readonly_rootfs,
+                    labels: rec.labels.clone(),
+                })
+            } else {
+                if (!first_c) { pruned_c.push(",") }
+                first_c = false
+                pruned_c.push("{\"Id\":\"${json_escape(rec.id)}\",\"Size\":0,\"Err\":null}")
+                release_container_volumes(mut st, rec.id.clone())
+                push_event(mut st, "container", "remove", rec.id.clone(), rec.name.clone())
+            }
+        }
+        pruned_c.push("]")
+        st.containers = kept_c
+
+        let kept_i = Vec.new<ImageRec>()
+        let pruned_i = "["
+        let first_i = true
+        for rec in st.images {
+            let tags_for_id = Vec.new<str>()
+            for other in st.images {
+                if (other.id == rec.id) {
+                    tags_for_id.push(other.repo_tag.clone())
+                }
+            }
+            let in_use = image_in_use(st, rec.id, rec.config_id, tags_for_id)
+            let should_prune = !in_use && (prune_all || is_dangling_tag(rec.repo_tag))
+            if (should_prune) {
+                if (!first_i) { pruned_i.push(",") }
+                first_i = false
+                let hid = image_hex_id(rec)
+                pruned_i.push("{\"Id\":\"${json_escape(hid)}\",\"Err\":null,\"Size\":${rec.size_bytes}}")
+                reclaimed += rec.size_bytes
+            } else {
+                kept_i.push(ImageRec {
+                    id: rec.id.clone(),
+                    repo_tag: rec.repo_tag.clone(),
+                    config_id: rec.config_id.clone(),
+                    registry_digest: rec.registry_digest.clone(),
+                    size_bytes: rec.size_bytes,
+                })
+            }
+        }
+        pruned_i.push("]")
+        st.images = kept_i
+
+        let pruned_n = "["
+        if (prune_nets) {
+            let kept_n = Vec.new<NetworkRec>()
+            let first_n = true
+            for n in st.networks {
+                if (n.builtin || network_has_endpoints(st, n.name, n.id)) {
+                    kept_n.push(NetworkRec {
+                        id: n.id.clone(),
+                        name: n.name.clone(),
+                        driver: n.driver.clone(),
+                        builtin: n.builtin,
+                        labels: n.labels.clone(),
+                        relay_pid: n.relay_pid,
+                        relay_sock: n.relay_sock.clone(),
+                    })
+                } else {
+                    if (!first_n) { pruned_n.push(",") }
+                    first_n = false
+                    pruned_n.push("{\"Name\":\"${json_escape(n.name)}\",\"Err\":null}")
+                }
+            }
+            st.networks = kept_n
+        }
+        pruned_n.push("]")
+
+        let pruned_v = "["
+        if (prune_vols) {
+            let kept_v = Vec.new<VolumeRec>()
+            let first_v = true
+            for v in st.volumes {
+                if (volume_in_use(st, v.name)) {
+                    kept_v.push(VolumeRec { name: v.name.clone(), driver: v.driver.clone(), labels: v.labels.clone() })
+                } else {
+                    if (!first_v) { pruned_v.push(",") }
+                    first_v = false
+                    let ename = json_escape(v.name)
+                    pruned_v.push("{\"Id\":\"$ename\",\"Size\":0}")
+                    push_event(mut st, "volume", "destroy", v.name.clone(), v.name.clone())
+                }
+            }
+            st.volumes = kept_v
+        }
+        pruned_v.push("]")
+
+        return http_resp("200 OK", "application/json", "{\"ContainerPruneReports\":$pruned_c,\"ImagePruneReports\":$pruned_i,\"NetworkPruneReports\":$pruned_n,\"VolumePruneReports\":$pruned_v,\"PodPruneReports\":[],\"ReclaimedSpace\":$reclaimed}")
+    }
+
+    // --- Libpod Generate Kube (v1 Pod YAML, round-trippable with play/kube) ---
+    if ((path == "/libpod/generate/kube" || (path.starts_with("/libpod/generate/") && path.ends_with("/kube") && path.len() > 22)) && method == "GET") {
+        let target = if (path == "/libpod/generate/kube") {
+            api_url_value(extract_query_param(raw_path, "names", ""))
+        } else {
+            api_url_value(path[17..path.len() - 5].clone())
+        }
+        if (!is_safe_name(target)) {
+            return json_err("400 Bad Request", "invalid generate kube target")
+        }
+        if (find_pod_idx(st, target) is .Some(pi)) {
+            let p = st.pods[pi]
+            let yaml = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: \"${p.name}\"\nspec:\n  containers:\n  - name: \"${p.name}-infra\"\n    image: \"pause:latest\"\n"
+            return http_resp("200 OK", "application/x-yaml", yaml)
+        }
+        if (find_container_idx(st, target) is .Some(ci)) {
+            let c = st.containers[ci]
+            let cimg = if (is_safe_image_ref(c.image) && !c.image.contains("..")) { c.image.clone() } else { "alpine:latest" }
+            let yaml = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: \"${c.name}\"\nspec:\n  containers:\n  - name: \"${c.name}\"\n    image: \"$cimg\"\n"
+            return http_resp("200 OK", "application/x-yaml", yaml)
+        }
+        return json_err("404 Not Found", "no such pod or container: $target")
+    }
+
+    if ((path == "/events" || path == "/libpod/events") && method == "GET") {
         return http_resp("200 OK", "application/json", events_ndjson(st))
     }
 
@@ -1811,6 +3255,17 @@ pub fn serve_docker_api(
         std.sys.Net.close_quiet(move conn)
     }
     BuildKitRelayNative.stop_all()
+    if (state_path.len() > 0) {
+        let short_dir = "/tmp/ba-${short_hash12(state_path)}"
+        provide { std.mem.Arena } {
+            try {
+                let c_short = std.ffi.CStr.from_str(short_dir)?
+                let _ = BuildApiNative.cleanup(c_short)
+            } catch {
+                std.Malformed { .. } => ()
+            }
+        }
+    }
     std.sys.Net.close_quiet(move listener)
     let _ = ImageNative.close(socket_lock)
     if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }
@@ -1929,6 +3384,51 @@ priv fn api_inspect(st: EngineState, target: str, libpod: bool) -> str
     let size = api_image_size(manifest)
     let json = "{\"Id\":\"$id\",\"Digest\":\"${image.digest}\",\"RepoTags\":$tags,\"RepoDigests\":$repo_digests,\"Os\":\"linux\",\"Architecture\":\"arm64\",\"Size\":$size,\"Config\":$process,\"RootFS\":{\"Type\":\"layers\",\"Layers\":$layers}}"
     http_resp("200 OK", "application/json", json)
+}
+
+priv fn api_image_history(st: EngineState, target: str) -> str
+    needs { std.sys.Fs, ImageNative, std.mem.Arena } {
+    let name = api_url_value(target)
+    if (name.len() == 0 || name.contains("..") || name.contains("\\")) {
+        return json_err("400 Bad Request", "invalid image name")
+    }
+    let .Some(image) = resolve_stored_image(st, name) else {
+        return json_err("404 Not Found", "no such local image: $name")
+    }
+    let data = api_blob(image, image.digest, 8192)
+    let manifest = std.json.Cursor.new(data.view_of())
+    let cfg_digest = try { manifest.field("config")?.str_or("digest", "")? } catch { _ => "" }
+    let id = if (stored_digest_valid(cfg_digest)) { cfg_digest[7..71].clone() } else { image.digest.clone() }
+    let tags = api_image_tags(st, image.digest)
+
+    let layer_sizes = try {
+        let out = Vec.new<u64>()
+        let lc = manifest.field("layers")?
+        loop {
+            let .Some(layer) = lc.next_elem() catch { _ => break } else { break }
+            out.push(layer.u64_or("size", 0) catch { _ => 0 })
+        }
+        out
+    } catch { _ => Vec.new<u64>() }
+
+    let entries = "["
+    let count: u64 = 0
+    if (layer_sizes.len() > 0) {
+        let idx = layer_sizes.len()
+        while (idx > 0) {
+            idx -= 1
+            if (count > 0) { entries.push(",") }
+            let entry_id = if (count == 0) { id.clone() } else { "<missing>" }
+            let entry_tags = if (count == 0) { tags.clone() } else { "[]" }
+            let sz = layer_sizes[idx]
+            entries.push("{\"id\":\"${json_escape(entry_id)}\",\"created\":0,\"created_by\":\"OCI layer ${idx + 1}\",\"size\":$sz,\"comment\":\"\",\"tags\":$entry_tags}")
+            count += 1
+        }
+    } else {
+        entries.push("{\"id\":\"${json_escape(id)}\",\"created\":0,\"created_by\":\"OCI image config\",\"size\":0,\"comment\":\"\",\"tags\":$tags}")
+    }
+    entries.push("]")
+    http_resp("200 OK", "application/json", entries)
 }
 
 priv fn api_image_load(mut st: EngineState, state_path: str, data: [u8]) -> str needs { ImageNative, std.mem.Arena, std.sys.Fs } {
@@ -2265,6 +3765,93 @@ priv fn api_pull(mut st: EngineState, state_path: str, raw_path: str, libpod: bo
     response
 }
 
+priv fn has_image_path_traversal(path: str) -> bool {
+    if (path.contains("..") || path.contains("\\")) {
+        return true
+    }
+    let n = path.len()
+    let i: u64 = 0
+    while (i + 2 < n) {
+        if (path.byte(i) == 37) {
+            let c1 = path.byte(i + 1)
+            let c2 = path.byte(i + 2)
+            let l1 = if (c1 >= 65 && c1 <= 90) { c1 + 32 } else { c1 }
+            let l2 = if (c2 >= 65 && c2 <= 90) { c2 + 32 } else { c2 }
+            // Reject %2e ('.'), %5c ('\'), %00 (NUL); allow %2f ('/') for encoded repo/tag image refs.
+            if ((l1 == 50 && l2 == 101) || (l1 == 53 && l2 == 99) || (l1 == 48 && l2 == 48)) {
+                return true
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn read_chunked_body_bounded(conn: std.os.Fd, limit: u64) -> Result<std.bytes.Bytes, str>
+    needs { std.sys.Net, std.mem.Arena } {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    let chunks: u64 = 0
+    loop {
+        chunks += 1
+        if (chunks > 1024) { return .Err("400:too many HTTP chunks") }
+        let line = std.bytes.Bytes.with_capacity(32)
+        loop {
+            if (line.len() >= 128) { return .Err("400:chunk header line too long") }
+            let n = std.sys.Net.recv_upto(conn, mut line, 1) catch { _ => 0 }
+            if (n == 0) { return .Err("400:incomplete chunk header") }
+            if (line.len() >= 2 && line.view_of()[line.len() - 2] == 13 && line.view_of()[line.len() - 1] == 10) {
+                break
+            }
+        }
+        let line_str = std.text.from_utf8_slice(line.view_of()[0..line.len() - 2]) catch {
+            _ => return .Err("400:invalid chunk header encoding")
+        }
+        let semi = line_str.find(";") catch { NotFound => line_str.len() }
+        let hex = yaml_trim_spaces(line_str[0..semi].clone())
+        if (hex.len() == 0 || hex.len() > 8) { return .Err("400:invalid chunk size") }
+        let size: u64 = 0
+        for i in 0..hex.len() {
+            let b = hex.byte(i)
+            let d: u64 = if (b >= 48 && b <= 57) {
+                (b - 48).to_u64()
+            } else if (b >= 97 && b <= 102) {
+                (b - 87).to_u64()
+            } else if (b >= 65 && b <= 70) {
+                (b - 55).to_u64()
+            } else {
+                return .Err("400:invalid hex digit in chunk size")
+            }
+            size = (size * 16) + d
+        }
+        if (size == 0) {
+            let tail = std.bytes.Bytes.with_capacity(2)
+            while (tail.len() < 2) {
+                let n = std.sys.Net.recv_upto(conn, mut tail, 2 - tail.len()) catch { _ => 0 }
+                if (n == 0) { break }
+            }
+            break
+        }
+        if (out.len() + size > limit) {
+            return .Err("413:chunked request body exceeds 256 KiB")
+        }
+        let rem = size
+        while (rem > 0) {
+            let n = std.sys.Net.recv_upto(conn, mut out, rem) catch { _ => 0 }
+            if (n == 0) { return .Err("400:incomplete chunk payload") }
+            rem -= n
+        }
+        let crlf = std.bytes.Bytes.with_capacity(2)
+        while (crlf.len() < 2) {
+            let n = std.sys.Net.recv_upto(conn, mut crlf, 2 - crlf.len()) catch { _ => 0 }
+            if (n == 0) { return .Err("400:incomplete chunk terminator") }
+        }
+        if (crlf.view_of()[0] != 13 || crlf.view_of()[1] != 10) {
+            return .Err("400:invalid chunk terminator")
+        }
+    }
+    .Ok(out)
+}
+
 priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_path: str, mut header: Vec<u8>) -> str
     needs { BaNative, BuildApiNative, BuildKitRelayNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let n = BuildApiNative.head(fd, mut header.items.slice_mut(0, 16384))
@@ -2323,6 +3910,9 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         if (rc == -5) {
             return json_err("503 Service Unavailable", "BuildKit concurrent relay limit reached")
         }
+        if (rc == -7) {
+            return json_err("400 Bad Request", "malformed BuildKit upgrade request")
+        }
         return json_err("500 Internal Server Error", "BuildKit relay failed to start")
     }
 
@@ -2335,7 +3925,8 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         return json_err("400 Bad Request", "unsupported or conflicting HTTP body framing")
     }
     let is_build = method == "POST" && (path == "/build" || path == "/libpod/build")
-    if (!is_build && (has_te || length > MAX_HTTP_BODY)) {
+    let is_kube = (method == "POST" || method == "DELETE") && path == "/libpod/play/kube"
+    if (!is_build && !(is_kube && has_te) && (has_te || length > MAX_HTTP_BODY)) {
         return json_err("413 Payload Too Large", "unsupported request framing or body exceeds 256 KiB")
     }
     if (length > 50331648) {
@@ -2368,16 +3959,37 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
         return api_image_load(mut st, state_path, load_buf.view_of())
     }
-    let buf = std.bytes.Bytes.with_capacity(length)
-    while (buf.len() < length) {
-        let count = std.sys.Net.recv_upto(conn, mut buf, length - buf.len()) catch { _ => 0 }
-        if (count == 0) { return json_err("400 Bad Request", "incomplete HTTP request body") }
+    let buf = if (is_kube && has_te) {
+        match (read_chunked_body_bounded(conn, MAX_HTTP_BODY)) {
+            .Ok(b) => b
+            .Err(err) => {
+                if (err.starts_with("413:")) {
+                    return json_err("413 Payload Too Large", err[4..err.len()].clone())
+                }
+                let msg = if (err.starts_with("400:")) { err[4..err.len()].clone() } else { err }
+                return json_err("400 Bad Request", msg)
+            }
+        }
+    } else {
+        let b = std.bytes.Bytes.with_capacity(length)
+        while (b.len() < length) {
+            let count = std.sys.Net.recv_upto(conn, mut b, length - b.len()) catch { _ => 0 }
+            if (count == 0) { return json_err("400 Bad Request", "incomplete HTTP request body") }
+        }
+        b
     }
     let body = buf.to_str() catch { _ => return json_err("400 Bad Request", "invalid HTTP body encoding") }
+    let is_image_route = path.starts_with("/images/") || path.starts_with("/libpod/images/")
+    if (if (is_image_route) { has_image_path_traversal(raw_path) } else { has_path_traversal(path) }) {
+        return json_err("400 Bad Request", "invalid path traversal sequence")
+    }
     if (method == "GET" && path.starts_with("/libpod/images/") && path.ends_with("/exists")) {
         let image = api_url_value(path[15..path.len() - 7])
         if (resolve_stored_image(st, image).is_some()) { return http_resp("204 No Content", "text/plain", "") }
         return json_err("404 Not Found", "No such local image")
+    }
+    if (method == "GET" && path.starts_with("/libpod/images/") && path.ends_with("/history") && path.len() > 23) {
+        return api_image_history(st, path[15..(path.len() - 8)])
     }
     if (method == "GET" && path.ends_with("/json") && path != "/images/json" && path != "/libpod/images/json") {
         if (path.starts_with("/images/")) {
@@ -2420,8 +4032,9 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     }
     st.pressure_level = BaNative.pressure_poll()
     let deleted_relay_pid: i32 = -1
-    if (method == "DELETE" && path.starts_with("/networks/")) {
-        let rest = path[10..path.len()].clone()
+    if (method == "DELETE" && (path.starts_with("/networks/") || path.starts_with("/libpod/networks/"))) {
+        let prefix_len = if (path.starts_with("/libpod/networks/")) { 17 } else { 10 }
+        let rest = path[prefix_len..path.len()].clone()
         let slash = rest.find("/") catch { NotFound => rest.len() }
         let target = rest[0..slash].clone()
         if (find_network_idx(st, target) is .Some(ni)) {
@@ -2430,15 +4043,19 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
             }
         }
     }
-    let response = handle_docker_http(mut st, method, raw_path, body)
-    if (deleted_relay_pid > 0 && response.contains(" 204 No Content\r\n")) {
+    let pod_resp = handle_pod_runtime_http(mut st, method, path, raw_path, body)
+    let response = match (pod_resp) {
+        .Some(r) => r,
+        .None => handle_docker_http(mut st, method, raw_path, body),
+    }
+    if (deleted_relay_pid > 0 && (response.contains(" 204 No Content\r\n") || (path.starts_with("/libpod/networks/") && response.contains(" 200 OK\r\n")))) {
         let _ = PortChildNative.kill(deleted_relay_pid, 15)
         let rcode: i32 = 0
         let _ = PortChildNative.wait_timeout(deleted_relay_pid, 500, mut rcode)
     }
     let is_mutation = (method == "POST" || method == "DELETE") &&
         (response.contains(" 201 Created\r\n") || response.contains(" 204 No Content\r\n") ||
-         (path.ends_with("/prune") && response.contains(" 200 OK\r\n")))
+         ((path.ends_with("/prune") || path.starts_with("/libpod/pods/") || path.starts_with("/libpod/networks/") || path.starts_with("/libpod/images/") || path == "/libpod/play/kube") && response.contains(" 200 OK\r\n")))
     if (state_path.len() > 0 && is_mutation) {
         let tsv = serialize_state(st)
         std.sys.Fs.write_atomic(state_path, std.bytes.of_str(tsv).view_of()) catch {
@@ -2446,6 +4063,184 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
     }
     response
+}
+
+priv fn resolve_pod_vsock_uds(st: EngineState, preferred: str) -> str needs { PortChildNative, std.mem.Arena } {
+    if (preferred.len() > 0) {
+        return preferred.clone()
+    }
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = PortChildNative.getenv_pod_vsock_uds(mut buf.items.slice_mut(0, 4096))
+    if (n > 0) {
+        let env_path = std.text.from_utf8_slice(buf.items.slice(0, n.to_u64())) catch { _ => "" }
+        if (env_path.len() > 0 && !env_path.contains("..")) {
+            return env_path
+        }
+    }
+    for r in st.runs {
+        if (r.child_pid > 0 && r.vsock_uds.len() > 0) {
+            return r.vsock_uds.clone()
+        }
+    }
+    ""
+}
+
+priv fn pod_guest_ctl(uds_path: str, cmd: str) -> Result<str, str> needs { PortChildNative, std.mem.Arena } {
+    let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Err("invalid vsock uds path") }
+    let c_cmd = std.ffi.CStr.from_str(cmd) catch { _ => return .Err("invalid pod control command") }
+    let resp_buf = Vec.filled<u8>(2048, 0)
+    let resp_len: u64 = 0
+    let rc = PortChildNative.control_bav1(c_uds, c_cmd, mut resp_buf.items.slice_mut(0, 2048), mut resp_len)
+    if (rc != 0) {
+        return .Err("guest pod control RPC failed (rc=$rc)")
+    }
+    let text = std.text.from_utf8_slice(resp_buf.items.slice(0, resp_len)) catch { _ => return .Err("invalid UTF-8 from guest agent") }
+    if (!text.starts_with("OK ")) {
+        return .Err(text.trim())
+    }
+    .Ok(text)
+}
+
+/// Bridges `/libpod/pods/{target}/{start,stop,json}` and `DELETE /libpod/pods/{target}`
+/// to the live guest BAV1 agent when a vsock UDS is available. Never reports
+/// `SharedNamespaces` or `guest-infra` mode unless verified by the guest agent.
+priv fn handle_pod_runtime_http(
+    mut st: EngineState,
+    method: str,
+    path: str,
+    raw_path: str,
+    _body: str,
+) -> Option<str> needs { PortChildNative, std.mem.Arena } {
+    if (!path.starts_with("/libpod/pods/") || path == "/libpod/pods/create" || path == "/libpod/pods/json" || path == "/libpod/pods/prune") {
+        return .None
+    }
+    if (has_path_traversal(path)) {
+        return .Some(json_err("400 Bad Request", "invalid path traversal sequence"))
+    }
+    let rest = path[13..path.len()].clone()
+    let slash = rest.find("/") catch { NotFound => rest.len() }
+    let target = rest[0..slash].clone()
+    let action = if (slash < rest.len()) { rest[slash..rest.len()].clone() } else { "" }
+    if (!is_safe_name(target)) {
+        return .Some(json_err("400 Bad Request", "invalid pod identifier"))
+    }
+    let .Some(i) = find_pod_idx(st, target) else {
+        return .None
+    }
+
+    if (action == "/json" && method == "GET") {
+        let uds = st.pods[i].infra_vsock_uds.clone()
+        if (uds.len() > 0 && st.pods[i].infra_pid > 0) {
+            let pid_id = st.pods[i].id.clone()
+            match (pod_guest_ctl(uds, agent_cmd_pod_inspect(pid_id))) {
+                .Ok(resp) => {
+                    let running = parse_kv_token(resp, "running")
+                    if (running == "1") {
+                        let ipid = std.num.parse_i32(parse_kv_token(resp, "infra_pid")) catch { _ => 0 }
+                        let shared = filter_verified_namespaces(parse_kv_token(resp, "shared"))
+                        st.pods[i].infra_pid = ipid
+                        st.pods[i].shared_namespaces = shared
+                    } else {
+                        st.pods[i].infra_pid = 0
+                        st.pods[i].shared_namespaces = ""
+                        st.pods[i].infra_vsock_uds = ""
+                        if (st.pods[i].status == "running") {
+                            st.pods[i].status = "stopped"
+                        }
+                    }
+                }
+                .Err(_) => {
+                    st.pods[i].infra_pid = 0
+                    st.pods[i].shared_namespaces = ""
+                    st.pods[i].infra_vsock_uds = ""
+                }
+            }
+        }
+        return .Some(http_resp("200 OK", "application/json", pod_inspect_json(st.pods[i])))
+    }
+
+    if (action == "/start" && method == "POST") {
+        if (st.pods[i].status == "running") {
+            return .Some(http_resp("304 Not Modified", "text/plain", ""))
+        }
+        let uds = resolve_pod_vsock_uds(st, st.pods[i].infra_vsock_uds.clone())
+        if (uds.len() == 0) {
+            // Honest host-metadata fallback when no live guest agent socket is attached.
+            return .None
+        }
+        let pid_id = st.pods[i].id.clone()
+        let pname = st.pods[i].name.clone()
+        let req_ns = if (st.pods[i].requested_namespaces.len() > 0) {
+            filter_verified_namespaces(st.pods[i].requested_namespaces)
+        } else {
+            "ipc,net,uts,pid"
+        }
+        let cmd = agent_cmd_pod_create(pid_id.clone(), if (req_ns.len() > 0) { req_ns } else { "default" })
+        match (pod_guest_ctl(uds.clone(), cmd)) {
+            .Ok(resp) => {
+                let ipid = std.num.parse_i32(parse_kv_token(resp, "infra_pid")) catch { _ => 0 }
+                let shared = filter_verified_namespaces(parse_kv_token(resp, "shared"))
+                if (ipid > 0 && shared.len() > 0) {
+                    st.pods[i].infra_pid = ipid
+                    st.pods[i].shared_namespaces = shared
+                    st.pods[i].infra_vsock_uds = uds
+                } else {
+                    st.pods[i].infra_pid = 0
+                    st.pods[i].shared_namespaces = ""
+                    st.pods[i].infra_vsock_uds = ""
+                }
+                st.pods[i].status = "running"
+                push_event(mut st, "pod", "start", pid_id.clone(), pname)
+                return .Some(http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid_id)}\"}"))
+            }
+            .Err(err) => {
+                st.pods[i].infra_pid = 0
+                st.pods[i].shared_namespaces = ""
+                st.pods[i].infra_vsock_uds = ""
+                return .Some(json_err("502 Bad Gateway", err))
+            }
+        }
+    }
+
+    if (action == "/stop" && method == "POST") {
+        if (st.pods[i].status == "stopped") {
+            return .Some(http_resp("304 Not Modified", "text/plain", ""))
+        }
+        let uds = st.pods[i].infra_vsock_uds.clone()
+        let pid_id = st.pods[i].id.clone()
+        let pname = st.pods[i].name.clone()
+        if (uds.len() > 0) {
+            let _ = pod_guest_ctl(uds, agent_cmd_pod_stop(pid_id.clone()))
+        }
+        st.pods[i].infra_pid = 0
+        st.pods[i].shared_namespaces = ""
+        st.pods[i].infra_vsock_uds = ""
+        st.pods[i].status = "stopped"
+        push_event(mut st, "pod", "stop", pid_id.clone(), pname)
+        return .Some(http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid_id)}\"}"))
+    }
+
+    if (action == "" && method == "DELETE") {
+        let force = is_query_true(raw_path, "force")
+        let pname = st.pods[i].name.clone()
+        if (st.pods[i].status == "running" && !force) {
+            return .Some(json_err("409 Conflict", "cannot remove running pod $pname without force=true"))
+        }
+        let uds = st.pods[i].infra_vsock_uds.clone()
+        let pid_id = st.pods[i].id.clone()
+        if (uds.len() > 0) {
+            let _ = pod_guest_ctl(uds, agent_cmd_pod_remove(pid_id.clone()))
+        }
+        try {
+            let _ = st.pods.remove(i)?
+        } catch {
+            std.NotFound { .. } => ()
+        }
+        push_event(mut st, "pod", "remove", pid_id.clone(), pname)
+        return .Some(http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid_id)}\"}"))
+    }
+
+    .None
 }
 
 priv fn format_mounts_json(binds: [BindMountSpec]) -> str {
@@ -2916,6 +4711,9 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
     let target = rest[0..slash]
     let action = rest[slash..rest.len()]
     let .Some(container) = find_container_idx(st, target) else { return .Some(json_err("404 Not Found", "No such container: $target")) }
+    if (action == "/exists" && method == "GET") {
+        return .Some(http_resp("204 No Content", "text/plain", ""))
+    }
     let id = st.containers[container].id.clone()
     let i: u64 = 0
     while (i < st.runs.len() && st.runs[i].id != id) { i += 1 }
@@ -2997,7 +4795,8 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             let binds_str = binds_buf.to_str() catch { _ => "" }
             let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
             let _ = PortChildNative.setenv_binds(c_binds)
-            let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = "${st.runtime_state_path}.ba-${id_tag}.vsock.sock"
+            let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = fit_private_sock_path(st.runtime_state_path, "${st.runtime_state_path}.ba-${id_tag}.vsock.sock", "v", id_tag)
+            if (uds_path.len() == 0) { return .Some(json_err("500 Internal Server Error", "vsock unix socket path exceeds sun_path limit")) }
             let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
             let _ = PortChildNative.setenv_vsock_uds(c_uds)
             let dns_str = build_container_dns_env(st, id.clone())
@@ -3018,6 +4817,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                 args_encoded.view_of(), arg_count,
                 mut pid, mut out_fd, mut err_fd,
             )
+            clear_container_net_env()
             if (rc != 0 || pid <= 0) {
                 return .Some(json_err("500 Internal Server Error", "failed to launch run-stored-net child"))
             }
@@ -3086,7 +4886,8 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                 let binds_str = binds_buf.to_str() catch { _ => "" }
                 let c_binds = std.ffi.CStr.from_str(binds_str) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid bind env")) }
                 let _ = PortChildNative.setenv_binds(c_binds)
-                let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = "${st.runtime_state_path}.ba-${id_tag}.vsock.sock"
+                let run_id = st.runs[i].id; let id_tag = if (run_id.len() > 12) { run_id[(run_id.len() - 12)..run_id.len()].clone() } else { run_id.clone() }; let uds_path = fit_private_sock_path(st.runtime_state_path, "${st.runtime_state_path}.ba-${id_tag}.vsock.sock", "v", id_tag)
+                if (uds_path.len() == 0) { return .Some(json_err("500 Internal Server Error", "vsock unix socket path exceeds sun_path limit")) }
                 let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid vsock uds path")) }
                 let _ = PortChildNative.setenv_vsock_uds(c_uds)
                 let dns_str = build_container_dns_env(st, id.clone())
@@ -3107,6 +4908,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                     args_encoded.view_of(), arg_count,
                     mut pid, mut out_fd, mut err_fd,
                 )
+                clear_container_net_env()
                 if (rc != 0 || pid <= 0) {
                     return .Some(json_err("500 Internal Server Error", "failed to launch detached guest child"))
                 }
@@ -3143,6 +4945,30 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
                 return .Some(http_resp("204 No Content", "text/plain", ""))
             }
         }
+        let exe_buf = Vec.filled<u8>(4096, 0)
+        let exe_len = PortChildNative.self_exe(mut exe_buf.items.slice_mut(0, 4096))
+        let fg_exe = if (exe_len > 0) {
+            std.text.from_utf8_slice(exe_buf.items.slice(0, exe_len.to_u64())) catch { _ => "" }
+        } else {
+            ""
+        }
+        let fg_dns = build_container_dns_env(st, id.clone())
+        let fg_self_ip = container_self_ip(st, id.clone())
+        let fg_relay_sock = if (fg_exe.len() > 0 && fg_self_ip.len() > 0) {
+            ensure_network_relay(mut st, fg_exe, id.clone())
+        } else {
+            ""
+        }
+        if (fg_relay_sock.len() > 0) {
+            let c_dns = std.ffi.CStr.from_str(fg_dns) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid dns env")) }
+            let _ = PortChildNative.setenv_dns(c_dns)
+            let c_relay = std.ffi.CStr.from_str(fg_relay_sock) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid relay socket path")) }
+            let _ = PortChildNative.setenv_net_sock(c_relay)
+            let c_self_ip = std.ffi.CStr.from_str(fg_self_ip) catch { _ => return .Some(json_err("500 Internal Server Error", "invalid self IP")) }
+            let _ = PortChildNative.setenv_self_ip(c_self_ip)
+        } else {
+            clear_container_net_env()
+        }
         let execution = {
             let image = st.runs[i].image.clone()
             let args = st.runs[i].args.clone()
@@ -3151,6 +4977,7 @@ priv fn try_one_shot_http(mut st: EngineState, fd: i32, method: str, path: str, 
             run_verified_oci_capture_binds(st.runtime_kernel.clone(), base.view_of(), image.layout, image.reference,
                 image.digest, args.items.slice_mut(0, args.len()), binds.view_of())
         }
+        clear_container_net_env()
         match (execution) {
             .Ok(result) => {
                 st.runs[i].status = result.status.to_i32()
