@@ -25,8 +25,18 @@ enum {
     BA_GRPC_LPM_HEADER_LEN = 5,
     BA_H2_FRAME_HEADER_LEN = 9,
     BA_H2_FRAME_TYPE_DATA = 0x00,
+    BA_H2_FRAME_TYPE_HEADERS = 0x01,
+    BA_H2_FRAME_TYPE_RST_STREAM = 0x03,
+    BA_H2_FRAME_TYPE_SETTINGS = 0x04,
+    BA_H2_FRAME_TYPE_PING = 0x06,
+    BA_H2_FRAME_TYPE_GOAWAY = 0x07,
+    BA_H2_FRAME_TYPE_WINDOW_UPDATE = 0x08,
+    BA_H2_FRAME_TYPE_CONTINUATION = 0x09,
     BA_H2_FLAG_END_STREAM = 0x01,
-    BA_BYTESMSG_MAX_PAYLOAD = BA_RELAY_BUF_SIZE
+    BA_H2_FLAG_ACK = 0x01,
+    BA_BYTESMSG_MAX_PAYLOAD = BA_RELAY_BUF_SIZE,
+    BA_SESSION_MAX_CHUNK = 16000,
+    BA_SESSION_MAX_FRAME = BA_SESSION_MAX_CHUNK + 32
 };
 
 typedef struct {
@@ -114,18 +124,40 @@ int ba_buildkit_parse_session_headers(const uint8_t *head, size_t head_len, ba_s
     return meta->has_uuid ? 0 : -1;
 }
 
+static int hpack_write_int7(uint8_t *out, size_t cap, size_t *pos, size_t value) {
+    /* RFC 7541 Section 5.1 integer encoding with 7-bit prefix (H=0). */
+    if (value < 127) {
+        if (*pos + 1 > cap) return -1;
+        out[(*pos)++] = (uint8_t)value;
+        return 0;
+    }
+    if (*pos + 1 > cap) return -1;
+    out[(*pos)++] = 0x7Fu;
+    value -= 127;
+    while (value >= 128) {
+        if (*pos + 1 > cap) return -1;
+        out[(*pos)++] = (uint8_t)((value & 0x7Fu) | 0x80u);
+        value >>= 7;
+    }
+    if (*pos + 1 > cap) return -1;
+    out[(*pos)++] = (uint8_t)value;
+    return 0;
+}
+
 static int hpack_write_literal(uint8_t *out, size_t cap, size_t *pos,
                                const char *name, const char *value) {
     size_t nlen = strlen(name);
     size_t vlen = strlen(value);
-    /* RFC 7541 literal without indexing (0x00), 7-bit prefix lengths (<127). */
-    if (nlen >= 127 || vlen >= 127) return -1;
-    if (*pos + 3 + nlen + vlen > cap) return -1;
+    if (nlen >= BA_SESSION_MAX_KEY || vlen >= BA_SESSION_MAX_VAL) return -1;
+    /* RFC 7541 literal without indexing (0x00). */
+    if (*pos + 1 > cap) return -1;
     out[(*pos)++] = 0x00;
-    out[(*pos)++] = (uint8_t)nlen;
+    if (hpack_write_int7(out, cap, pos, nlen) != 0) return -1;
+    if (*pos + nlen > cap) return -1;
     memcpy(out + *pos, name, nlen);
     *pos += nlen;
-    out[(*pos)++] = (uint8_t)vlen;
+    if (hpack_write_int7(out, cap, pos, vlen) != 0) return -1;
+    if (*pos + vlen > cap) return -1;
     memcpy(out + *pos, value, vlen);
     *pos += vlen;
     return 0;
@@ -270,6 +302,37 @@ int ba_buildkit_bytesmsg_decode(const uint8_t *in, size_t in_len,
     *data_out = in + pos;
     *data_len_out = (size_t)val;
     return (int)(pos + (size_t)val);
+}
+
+/* Translate a protobuf Exporter message type field (field 1, string type = 1)
+ * using ba_buildkit_exporter_translate(). Writes the translated message into
+ * [out, out + cap). Returns bytes written on success, or -1 on malformed or
+ * unsupported exporter. */
+int ba_buildkit_exporter_translate_pb(const uint8_t *in, size_t in_len,
+                                      uint8_t *out, size_t cap) {
+    if (!in || in_len < 2 || !out) return -1;
+    if (in[0] != 0x0A) return -1;
+    const uint8_t *name_ptr = NULL;
+    size_t name_len = 0;
+    int consumed = ba_buildkit_bytesmsg_decode(in, in_len, &name_ptr, &name_len);
+    if (consumed < 0 || name_len == 0 || name_len >= 64) return -1;
+
+    char name_buf[64];
+    memcpy(name_buf, name_ptr, name_len);
+    name_buf[name_len] = '\0';
+    const char *mapped = ba_buildkit_exporter_translate(name_buf);
+    if (!mapped) return -1;
+
+    size_t mapped_len = strlen(mapped);
+    int head_n = ba_buildkit_bytesmsg_encode((const uint8_t *)mapped, mapped_len, out, cap);
+    if (head_n < 0) return -1;
+
+    size_t rest_len = in_len - (size_t)consumed;
+    if (rest_len > cap - (size_t)head_n) return -1;
+    if (rest_len > 0) {
+        memcpy(out + head_n, in + consumed, rest_len);
+    }
+    return (int)((size_t)head_n + rest_len);
 }
 
 /* Encode a 5-byte gRPC Length-Prefixed-Message ([compressed=0][u32 BE len]) + payload.
@@ -446,11 +509,24 @@ typedef struct {
 } ba_ring_t;
 
 typedef struct {
+    uint8_t g_rx[BA_RELAY_BUF_SIZE];
+    size_t g_rx_len;
+    uint8_t g_lpm[BA_RELAY_BUF_SIZE];
+    size_t g_lpm_len;
+    int c_end_stream_sent;
+    int g_end_stream_seen;
+    int bridge_err;
+    uint64_t c_frames_encoded;
+    uint64_t g_frames_decoded;
+} ba_session_bridge_t;
+
+typedef struct {
     int client_fd;
     int guest_fd;
     int idle_timeout_ms;
     ba_ring_t c2g;
     ba_ring_t g2c;
+    ba_session_bridge_t *bridge;
 } ba_relay_session_t;
 
 static pthread_mutex_t g_relay_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -618,8 +694,251 @@ static int configured_idle_timeout_ms(void) {
     return (int)v;
 }
 
+static void h2_encode_settings_ack(uint8_t out[9]) {
+    memset(out, 0, 9);
+    out[3] = (uint8_t)BA_H2_FRAME_TYPE_SETTINGS;
+    out[4] = (uint8_t)BA_H2_FLAG_ACK;
+}
+
+static void h2_encode_ping_ack(const uint8_t payload[8], uint8_t out[17]) {
+    memset(out, 0, 9);
+    out[2] = 8;
+    out[3] = (uint8_t)BA_H2_FRAME_TYPE_PING;
+    out[4] = (uint8_t)BA_H2_FLAG_ACK;
+    memcpy(out + 9, payload, 8);
+}
+
+static void h2_encode_window_update(uint32_t stream_id, uint32_t inc, uint8_t out[13]) {
+    memset(out, 0, 13);
+    out[2] = 4;
+    out[3] = (uint8_t)BA_H2_FRAME_TYPE_WINDOW_UPDATE;
+    out[5] = (uint8_t)((stream_id >> 24) & 0x7Fu);
+    out[6] = (uint8_t)((stream_id >> 16) & 0xFFu);
+    out[7] = (uint8_t)((stream_id >> 8) & 0xFFu);
+    out[8] = (uint8_t)(stream_id & 0xFFu);
+    out[9] = (uint8_t)((inc >> 24) & 0x7Fu);
+    out[10] = (uint8_t)((inc >> 16) & 0xFFu);
+    out[11] = (uint8_t)((inc >> 8) & 0xFFu);
+    out[12] = (uint8_t)(inc & 0xFFu);
+}
+
+/* Drain complete gRPC LPM(BytesMessage) payloads from b->g_lpm into s->g2c.
+ * Returns 1 if progress was made, 0 if waiting for data/backpressure, -1 on error. */
+static int bridge_drain_lpm(ba_relay_session_t *s) {
+    ba_session_bridge_t *b = s->bridge;
+    int progress = 0;
+
+    while (b->g_lpm_len >= (size_t)BA_GRPC_LPM_HEADER_LEN) {
+        if (b->g_lpm[0] != 0x00) {
+            b->bridge_err = 1;
+            return -1;
+        }
+        uint32_t msg_len = ((uint32_t)b->g_lpm[1] << 24) |
+                           ((uint32_t)b->g_lpm[2] << 16) |
+                           ((uint32_t)b->g_lpm[3] << 8) |
+                           (uint32_t)b->g_lpm[4];
+        if (msg_len > (uint32_t)BA_BYTESMSG_MAX_PAYLOAD) {
+            b->bridge_err = 1;
+            return -1;
+        }
+        size_t need = (size_t)BA_GRPC_LPM_HEADER_LEN + (size_t)msg_len;
+        if (need > BA_RELAY_BUF_SIZE) {
+            b->bridge_err = 1;
+            return -1;
+        }
+        if (b->g_lpm_len < need) break;
+
+        const uint8_t *lpm_msg = NULL;
+        size_t lpm_msg_len = 0;
+        int lpm_consumed = ba_buildkit_grpc_lpm_decode(b->g_lpm, b->g_lpm_len,
+                                                       &lpm_msg, &lpm_msg_len);
+        if (lpm_consumed < 0) {
+            b->bridge_err = 1;
+            return -1;
+        }
+
+        const uint8_t *data_ptr = NULL;
+        size_t data_len = 0;
+        int bm_consumed = ba_buildkit_bytesmsg_decode(lpm_msg, lpm_msg_len,
+                                                      &data_ptr, &data_len);
+        if (bm_consumed < 0 || (size_t)bm_consumed != lpm_msg_len) {
+            b->bridge_err = 1;
+            return -1;
+        }
+
+        if (data_len > ring_free(&s->g2c)) break;
+        if (data_len > 0) {
+            (void)ring_push(&s->g2c, data_ptr, data_len);
+        }
+
+        size_t rem = b->g_lpm_len - (size_t)lpm_consumed;
+        if (rem > 0) {
+            memmove(b->g_lpm, b->g_lpm + lpm_consumed, rem);
+        }
+        b->g_lpm_len = rem;
+        b->g_frames_decoded++;
+        progress = 1;
+    }
+    return progress;
+}
+
+/* Parse HTTP/2 frames from buildkitd on b->g_rx, handling control frames and
+ * unwrapping DATA(gRPC LPM(BytesMessage)) into raw HTTP/2 bytes on s->g2c.
+ * Returns 1 if progress was made, 0 if waiting/backpressure, -1 on protocol error. */
+static int bridge_pump_guest(ba_relay_session_t *s) {
+    ba_session_bridge_t *b = s->bridge;
+    int progress = 0;
+
+    int dr = bridge_drain_lpm(s);
+    if (dr < 0) return -1;
+    if (dr > 0) progress = 1;
+
+    while (b->g_rx_len >= (size_t)BA_H2_FRAME_HEADER_LEN) {
+        uint32_t flen = ((uint32_t)b->g_rx[0] << 16) |
+                        ((uint32_t)b->g_rx[1] << 8) |
+                        (uint32_t)b->g_rx[2];
+        uint8_t ftype = b->g_rx[3];
+        uint8_t fflags = b->g_rx[4];
+        uint32_t sid = (((uint32_t)b->g_rx[5] & 0x7Fu) << 24) |
+                       ((uint32_t)b->g_rx[6] << 16) |
+                       ((uint32_t)b->g_rx[7] << 8) |
+                       (uint32_t)b->g_rx[8];
+        if (flen > (uint32_t)BA_BYTESMSG_MAX_PAYLOAD) {
+            b->bridge_err = 1;
+            return -1;
+        }
+        size_t total = (size_t)BA_H2_FRAME_HEADER_LEN + (size_t)flen;
+        if (total > BA_RELAY_BUF_SIZE) {
+            b->bridge_err = 1;
+            return -1;
+        }
+        if (b->g_rx_len < total) break;
+
+        if (ftype == (uint8_t)BA_H2_FRAME_TYPE_SETTINGS) {
+            if ((fflags & (uint8_t)BA_H2_FLAG_ACK) == 0) {
+                if (ring_free(&s->c2g) < 9) break;
+                uint8_t ack[9];
+                h2_encode_settings_ack(ack);
+                (void)ring_push(&s->c2g, ack, sizeof(ack));
+            }
+        } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_PING) {
+            if (flen != 8) {
+                b->bridge_err = 1;
+                return -1;
+            }
+            if ((fflags & (uint8_t)BA_H2_FLAG_ACK) == 0) {
+                if (ring_free(&s->c2g) < 17) break;
+                uint8_t ack[17];
+                h2_encode_ping_ack(b->g_rx + BA_H2_FRAME_HEADER_LEN, ack);
+                (void)ring_push(&s->c2g, ack, sizeof(ack));
+            }
+        } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_GOAWAY) {
+            b->g_end_stream_seen = 1;
+        } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_RST_STREAM) {
+            if (sid == 1) b->g_end_stream_seen = 1;
+        } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_WINDOW_UPDATE) {
+            if (flen != 4) {
+                b->bridge_err = 1;
+                return -1;
+            }
+        } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_HEADERS) {
+            if (sid == 1 && (fflags & (uint8_t)BA_H2_FLAG_END_STREAM) != 0) {
+                b->g_end_stream_seen = 1;
+            }
+        } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_CONTINUATION) {
+            /* Consumed cleanly; response/trailer headers are not raw client bytes. */
+        } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_DATA) {
+            if (sid != 1) {
+                b->bridge_err = 1;
+                return -1;
+            }
+            /* Fast path: complete single LPM(BytesMessage) inside DATA frame. */
+            const uint8_t *fast_ptr = NULL;
+            size_t fast_len = 0;
+            uint32_t dec_sid = 0;
+            uint8_t dec_flags = 0;
+            int fast_ok = (b->g_lpm_len == 0) &&
+                          (ba_buildkit_session_frame_decode(b->g_rx, total, &dec_sid, &dec_flags,
+                                                            &fast_ptr, &fast_len) == (int)total);
+            if (fast_ok) {
+                if (fast_len > ring_free(&s->g2c)) break;
+                if (flen > 0 && ring_free(&s->c2g) < 26) break;
+                if (fast_len > 0) {
+                    (void)ring_push(&s->g2c, fast_ptr, fast_len);
+                }
+                if (flen > 0) {
+                    uint8_t wu0[13], wu1[13];
+                    h2_encode_window_update(0, flen, wu0);
+                    h2_encode_window_update(1, flen, wu1);
+                    (void)ring_push(&s->c2g, wu0, sizeof(wu0));
+                    (void)ring_push(&s->c2g, wu1, sizeof(wu1));
+                }
+                b->g_frames_decoded++;
+                if ((dec_flags & (uint8_t)BA_H2_FLAG_END_STREAM) != 0) {
+                    b->g_end_stream_seen = 1;
+                }
+            } else {
+                const uint8_t *dpay = NULL;
+                size_t dlen = 0;
+                int h2_n = ba_buildkit_h2_data_decode(b->g_rx, total, &dec_sid, &dec_flags,
+                                                      &dpay, &dlen);
+                if (h2_n < 0) {
+                    b->bridge_err = 1;
+                    return -1;
+                }
+                if (dlen > BA_RELAY_BUF_SIZE - b->g_lpm_len) break;
+                if (dlen > 0 && ring_free(&s->c2g) < 26) break;
+                if (dlen > 0) {
+                    memcpy(b->g_lpm + b->g_lpm_len, dpay, dlen);
+                    b->g_lpm_len += dlen;
+                    uint8_t wu0[13], wu1[13];
+                    h2_encode_window_update(0, (uint32_t)dlen, wu0);
+                    h2_encode_window_update(1, (uint32_t)dlen, wu1);
+                    (void)ring_push(&s->c2g, wu0, sizeof(wu0));
+                    (void)ring_push(&s->c2g, wu1, sizeof(wu1));
+                }
+                if ((dec_flags & (uint8_t)BA_H2_FLAG_END_STREAM) != 0) {
+                    b->g_end_stream_seen = 1;
+                }
+            }
+        }
+        /* RFC 7540 Section 4.1: unknown extension frame types are ignored. */
+
+        size_t rem = b->g_rx_len - total;
+        if (rem > 0) {
+            memmove(b->g_rx, b->g_rx + total, rem);
+        }
+        b->g_rx_len = rem;
+        progress = 1;
+
+        dr = bridge_drain_lpm(s);
+        if (dr < 0) return -1;
+    }
+
+    return progress;
+}
+
+static ssize_t bridge_recv_client(ba_relay_session_t *s) {
+    uint8_t raw[BA_SESSION_MAX_CHUNK];
+    uint8_t frame[BA_SESSION_MAX_FRAME];
+    ssize_t n;
+    do { n = recv(s->client_fd, raw, sizeof(raw), 0); } while (n < 0 && errno == EINTR);
+    if (n <= 0) return n;
+
+    int flen = ba_buildkit_session_frame_encode(1, 0x00, raw, (size_t)n, frame, sizeof(frame));
+    if (flen <= 0 || (size_t)flen > ring_free(&s->c2g)) {
+        s->bridge->bridge_err = 1;
+        errno = EPROTO;
+        return -1;
+    }
+    (void)ring_push(&s->c2g, frame, (size_t)flen);
+    s->bridge->c_frames_encoded++;
+    return n;
+}
+
 static void *relay_thread(void *arg) {
     ba_relay_session_t *s = (ba_relay_session_t *)arg;
+    ba_session_bridge_t *b = s->bridge;
     int client_eof = 0;
     int guest_eof = 0;
     int guest_shutdown_wr = 0;
@@ -641,6 +960,28 @@ static void *relay_thread(void *arg) {
         if (now - start >= (uint64_t)BA_RELAY_MAX_DURATION_MS) break;
         if (now - last_activity >= (uint64_t)s->idle_timeout_ms) break;
 
+        if (b) {
+            int pr = bridge_pump_guest(s);
+            if (pr < 0) {
+                exit_reason = "bridge_proto_err";
+                break;
+            }
+            if (pr > 0) last_activity = now_ms();
+            if (client_eof && !b->c_end_stream_sent && ring_free(&s->c2g) >= 16) {
+                uint8_t eos[32];
+                int elen = ba_buildkit_session_frame_encode(1, (uint8_t)BA_H2_FLAG_END_STREAM,
+                                                            NULL, 0, eos, sizeof(eos));
+                if (elen > 0) {
+                    (void)ring_push(&s->c2g, eos, (size_t)elen);
+                    b->c_end_stream_sent = 1;
+                    b->c_frames_encoded++;
+                }
+            }
+            if (b->g_end_stream_seen) {
+                guest_eof = 1;
+            }
+        }
+
         struct pollfd pfds[2];
         pfds[0].fd = s->client_fd;
         pfds[0].events = 0;
@@ -649,13 +990,29 @@ static void *relay_thread(void *arg) {
         pfds[1].events = 0;
         pfds[1].revents = 0;
 
-        if (!client_eof && ring_free(&s->c2g) > 0) pfds[0].events |= POLLIN;
-        if (ring_used(&s->g2c) > 0) pfds[0].events |= POLLOUT;
-        if (!guest_eof && ring_free(&s->g2c) > 0) pfds[1].events |= POLLIN;
-        if (ring_used(&s->c2g) > 0) pfds[1].events |= POLLOUT;
+        if (b) {
+            if (!client_eof && ring_free(&s->c2g) >= (size_t)BA_SESSION_MAX_FRAME) {
+                pfds[0].events |= POLLIN;
+            }
+            if (ring_used(&s->g2c) > 0) pfds[0].events |= POLLOUT;
+            if (!guest_eof && b->g_rx_len < BA_RELAY_BUF_SIZE) {
+                pfds[1].events |= POLLIN;
+            }
+            if (ring_used(&s->c2g) > 0) pfds[1].events |= POLLOUT;
 
-        if (client_eof && guest_eof && ring_used(&s->c2g) == 0 && ring_used(&s->g2c) == 0) {
-            break;
+            if (client_eof && b->c_end_stream_sent && guest_eof &&
+                b->g_lpm_len == 0 && ring_used(&s->c2g) == 0 && ring_used(&s->g2c) == 0) {
+                break;
+            }
+        } else {
+            if (!client_eof && ring_free(&s->c2g) > 0) pfds[0].events |= POLLIN;
+            if (ring_used(&s->g2c) > 0) pfds[0].events |= POLLOUT;
+            if (!guest_eof && ring_free(&s->g2c) > 0) pfds[1].events |= POLLIN;
+            if (ring_used(&s->c2g) > 0) pfds[1].events |= POLLOUT;
+
+            if (client_eof && guest_eof && ring_used(&s->c2g) == 0 && ring_used(&s->g2c) == 0) {
+                break;
+            }
         }
         if (pfds[0].events == 0 && pfds[1].events == 0) {
             break;
@@ -669,13 +1026,15 @@ static void *relay_thread(void *arg) {
         if (rc == 0) continue;
 
         if (pfds[0].revents & (POLLIN | POLLHUP)) {
-            if (!client_eof && ring_free(&s->c2g) > 0) {
-                ssize_t n = ring_recv(&s->c2g, s->client_fd);
+            if (!client_eof && (!b || ring_free(&s->c2g) >= (size_t)BA_SESSION_MAX_FRAME) &&
+                (b || ring_free(&s->c2g) > 0)) {
+                ssize_t n = b ? bridge_recv_client(s) : ring_recv(&s->c2g, s->client_fd);
                 if (n > 0) {
                     last_activity = now_ms();
                 } else if (n == 0) {
                     client_eof = 1;
                 } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    if (b && b->bridge_err) exit_reason = "bridge_encode_err";
                     break;
                 }
             } else if (pfds[0].revents & POLLHUP) {
@@ -685,17 +1044,42 @@ static void *relay_thread(void *arg) {
         if (pfds[0].revents & POLLERR) break;
 
         if (pfds[1].revents & (POLLIN | POLLHUP)) {
-            if (!guest_eof && ring_free(&s->g2c) > 0) {
-                ssize_t n = ring_recv(&s->g2c, s->guest_fd);
-                if (n > 0) {
-                    last_activity = now_ms();
-                } else if (n == 0) {
+            if (b) {
+                if (!guest_eof && b->g_rx_len < BA_RELAY_BUF_SIZE) {
+                    ssize_t n;
+                    do {
+                        n = recv(s->guest_fd, b->g_rx + b->g_rx_len,
+                                 BA_RELAY_BUF_SIZE - b->g_rx_len, 0);
+                    } while (n < 0 && errno == EINTR);
+                    if (n > 0) {
+                        b->g_rx_len += (size_t)n;
+                        last_activity = now_ms();
+                        if (bridge_pump_guest(s) < 0) {
+                            exit_reason = "bridge_proto_err";
+                            break;
+                        }
+                        if (b->g_end_stream_seen) guest_eof = 1;
+                    } else if (n == 0) {
+                        guest_eof = 1;
+                    } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                        break;
+                    }
+                } else if (pfds[1].revents & POLLHUP) {
                     guest_eof = 1;
-                } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                    break;
                 }
-            } else if (pfds[1].revents & POLLHUP) {
-                guest_eof = 1;
+            } else {
+                if (!guest_eof && ring_free(&s->g2c) > 0) {
+                    ssize_t n = ring_recv(&s->g2c, s->guest_fd);
+                    if (n > 0) {
+                        last_activity = now_ms();
+                    } else if (n == 0) {
+                        guest_eof = 1;
+                    } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                        break;
+                    }
+                } else if (pfds[1].revents & POLLHUP) {
+                    guest_eof = 1;
+                }
             }
         }
         if (pfds[1].revents & POLLERR) break;
@@ -721,20 +1105,29 @@ static void *relay_thread(void *arg) {
             }
         }
 
-        if (client_eof && ring_used(&s->c2g) == 0 && !guest_shutdown_wr) {
+        if (client_eof && (!b || b->c_end_stream_sent) && ring_used(&s->c2g) == 0 && !guest_shutdown_wr) {
             (void)shutdown(s->guest_fd, SHUT_WR);
             guest_shutdown_wr = 1;
         }
-        if (guest_eof && ring_used(&s->g2c) == 0 && !client_shutdown_wr) {
+        if (guest_eof && (!b || b->g_lpm_len == 0) && ring_used(&s->g2c) == 0 && !client_shutdown_wr) {
             (void)shutdown(s->client_fd, SHUT_WR);
             client_shutdown_wr = 1;
         }
     }
 
 done:
-    fprintf(stderr, "BUILDKIT_RELAY done reason=%s c2g=%llu g2c=%llu client_eof=%d guest_eof=%d\n",
-            exit_reason, (unsigned long long)c2g_bytes, (unsigned long long)g2c_bytes,
-            client_eof, guest_eof);
+    if (b) {
+        fprintf(stderr,
+                "BUILDKIT_RELAY done reason=%s session_bridge=1 c2g=%llu g2c=%llu c_frames=%llu g_frames=%llu client_eof=%d guest_eof=%d\n",
+                exit_reason, (unsigned long long)c2g_bytes, (unsigned long long)g2c_bytes,
+                (unsigned long long)b->c_frames_encoded, (unsigned long long)b->g_frames_decoded,
+                client_eof, guest_eof);
+        free(b);
+    } else {
+        fprintf(stderr, "BUILDKIT_RELAY done reason=%s c2g=%llu g2c=%llu client_eof=%d guest_eof=%d\n",
+                exit_reason, (unsigned long long)c2g_bytes, (unsigned long long)g2c_bytes,
+                client_eof, guest_eof);
+    }
     close(s->client_fd);
     close(s->guest_fd);
     free(s);
@@ -827,6 +1220,16 @@ int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t
     s->guest_fd = guest_fd;
     s->idle_timeout_ms = configured_idle_timeout_ms();
     if (use_session_bridge) {
+        s->bridge = (ba_session_bridge_t *)calloc(1, sizeof(*s->bridge));
+        if (!s->bridge) {
+            close(dup_client);
+            close(guest_fd);
+            free(s);
+            pthread_mutex_lock(&g_relay_mu);
+            if (g_active_relays > 0) g_active_relays--;
+            pthread_mutex_unlock(&g_relay_mu);
+            return -6;
+        }
         (void)ring_push(&s->c2g, h2buf, (size_t)h2len);
         /* Log only header count, never secret header values. */
         fprintf(stderr, "BUILDKIT_RELAY start status=101 session_bridge=1 meta_count=%zu h2_len=%d\n",
@@ -852,6 +1255,7 @@ int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t
     if (prc != 0) {
         close(dup_client);
         close(guest_fd);
+        free(s->bridge);
         free(s);
         pthread_mutex_lock(&g_relay_mu);
         if (g_active_relays > 0) g_active_relays--;

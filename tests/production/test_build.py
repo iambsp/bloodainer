@@ -44,6 +44,7 @@ typedef struct {
 extern int ba_buildkit_parse_session_headers(const uint8_t *head, size_t head_len, ba_session_meta_t *meta);
 extern int ba_buildkit_encode_control_session_h2(const ba_session_meta_t *meta, uint8_t *out, size_t cap);
 extern const char *ba_buildkit_exporter_translate(const char *exporter);
+extern int ba_buildkit_exporter_translate_pb(const uint8_t *in, size_t in_len, uint8_t *out, size_t cap);
 extern int ba_buildkit_can_publish_export(int complete, int canceled, uint64_t byte_count);
 extern int ba_buildkit_bytesmsg_encode(const uint8_t *data, size_t data_len, uint8_t *out, size_t cap);
 extern int ba_buildkit_bytesmsg_decode(const uint8_t *in, size_t in_len, const uint8_t **data_out, size_t *data_len_out);
@@ -107,6 +108,23 @@ static void test_parse_and_encode(void) {
 
     /* Overflow must return -1. */
     assert(ba_buildkit_encode_control_session_h2(&meta, h2, 16) == -1);
+
+    /* RFC 7541 multi-byte HPACK integer encoding (value length >= 127). */
+    char long_val[161];
+    memset(long_val, 'x', 160);
+    long_val[160] = '\0';
+    char long_head[512];
+    snprintf(long_head, sizeof(long_head),
+             "POST /session HTTP/1.1\r\n"
+             "Connection: Upgrade\r\n"
+             "Upgrade: h2c\r\n"
+             "X-Docker-Expose-Session-Uuid: long-val-uuid\r\n"
+             "X-Docker-Expose-Session-Name: %s\r\n"
+             "\r\n", long_val);
+    assert(ba_buildkit_parse_session_headers((const uint8_t *)long_head, strlen(long_head), &meta) == 0);
+    int ln = ba_buildkit_encode_control_session_h2(&meta, h2, sizeof(h2));
+    assert(ln > 160);
+    assert(contains_bytes(h2, (size_t)ln, long_val));
 }
 
 static void test_exporter_and_publish_guard(void) {
@@ -121,6 +139,48 @@ static void test_exporter_and_publish_guard(void) {
     assert(ba_buildkit_can_publish_export(0, 0, 512) == 0);
     assert(ba_buildkit_can_publish_export(1, 1, 512) == 0);
     assert(ba_buildkit_can_publish_export(1, 0, 0) == 0);
+
+    /* Protobuf Exporter message translation (field 1 = type, trailing field preserved). */
+    const uint8_t pb_moby[] = {0x0A, 0x04, 'm', 'o', 'b', 'y', 0x12, 0x02, 'a', 'b'};
+    uint8_t pb_out[64];
+    int pn = ba_buildkit_exporter_translate_pb(pb_moby, sizeof(pb_moby), pb_out, sizeof(pb_out));
+    assert(pn == 9);
+    const uint8_t pb_expect[] = {0x0A, 0x03, 'o', 'c', 'i', 0x12, 0x02, 'a', 'b'};
+    assert(memcmp(pb_out, pb_expect, sizeof(pb_expect)) == 0);
+
+    const uint8_t pb_oci[] = {0x0A, 0x03, 'o', 'c', 'i'};
+    pn = ba_buildkit_exporter_translate_pb(pb_oci, sizeof(pb_oci), pb_out, sizeof(pb_out));
+    assert(pn == 5 && memcmp(pb_out, pb_oci, 5) == 0);
+
+    const uint8_t pb_bad[] = {0x0A, 0x07, 'u', 'n', 'k', 'n', 'o', 'w', 'n'};
+    assert(ba_buildkit_exporter_translate_pb(pb_bad, sizeof(pb_bad), pb_out, sizeof(pb_out)) == -1);
+    const uint8_t pb_tag[] = {0x12, 0x03, 'o', 'c', 'i'};
+    assert(ba_buildkit_exporter_translate_pb(pb_tag, sizeof(pb_tag), pb_out, sizeof(pb_out)) == -1);
+}
+
+static ssize_t recv_exact(int fd, uint8_t *buf, size_t n) {
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = recv(fd, buf + got, n - got, 0);
+        if (r <= 0) return -1;
+        got += (size_t)r;
+    }
+    return (ssize_t)got;
+}
+
+static int recv_h2_frame(int fd, uint8_t *type_out, uint8_t *flags_out,
+                         uint32_t *sid_out, uint8_t *payload, size_t cap, size_t *len_out) {
+    uint8_t hdr[9];
+    if (recv_exact(fd, hdr, 9) != 9) return -1;
+    uint32_t len = ((uint32_t)hdr[0] << 16) | ((uint32_t)hdr[1] << 8) | (uint32_t)hdr[2];
+    if (len > cap) return -1;
+    if (len > 0 && recv_exact(fd, payload, len) != (ssize_t)len) return -1;
+    *type_out = hdr[3];
+    *flags_out = hdr[4];
+    *sid_out = (((uint32_t)hdr[5] & 0x7Fu) << 24) | ((uint32_t)hdr[6] << 16) |
+               ((uint32_t)hdr[7] << 8) | (uint32_t)hdr[8];
+    *len_out = (size_t)len;
+    return 0;
 }
 
 static void test_relay_session_bridge(const char *sock_path) {
@@ -160,12 +220,105 @@ static void test_relay_session_bridge(const char *sock_path) {
     resp[rn] = '\0';
     assert(strstr(resp, "HTTP/1.1 101 Switching Protocols") != NULL);
 
-    uint8_t got[4096];
-    ssize_t gn = recv(guest, got, sizeof(got), 0);
-    assert(gn > 33);
-    assert(memcmp(got, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 24) == 0);
-    assert(contains_bytes(got, (size_t)gn, "/moby.buildkit.v1.Control/Session"));
-    assert(contains_bytes(got, (size_t)gn, "live-uuid-42"));
+    /* 1. Guest receives HTTP/2 client preface + SETTINGS + HEADERS for Control/Session. */
+    uint8_t preface[24];
+    assert(recv_exact(guest, preface, 24) == 24);
+    assert(memcmp(preface, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", 24) == 0);
+
+    uint8_t ftype = 0, fflags = 0, fpay[4096];
+    uint32_t fsid = 0;
+    size_t flen = 0;
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+    assert(ftype == 0x04 && fflags == 0x00 && fsid == 0 && flen == 0);
+
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+    assert(ftype == 0x01 && fflags == 0x04 && fsid == 1);
+    assert(contains_bytes(fpay, flen, "/moby.buildkit.v1.Control/Session"));
+    assert(contains_bytes(fpay, flen, "live-uuid-42"));
+
+    /* 2. Guest sends server SETTINGS + PING + HEADERS(:status 200). Relay must ACK
+     *    SETTINGS and PING on guest and NOT leak them to client. */
+    const uint8_t srv_settings[] = {0, 0, 6, 0x04, 0x00, 0, 0, 0, 0, 0x00, 0x05, 0x00, 0x00, 0x40, 0x00};
+    const uint8_t srv_ping[] = {0, 0, 8, 0x06, 0x00, 0, 0, 0, 0, 'B', 'K', 'P', 'I', 'N', 'G', '0', '1'};
+    const uint8_t srv_hdrs[] = {0, 0, 1, 0x01, 0x04, 0, 0, 0, 1, 0x88};
+    assert(send(guest, srv_settings, sizeof(srv_settings), 0) == (ssize_t)sizeof(srv_settings));
+    assert(send(guest, srv_ping, sizeof(srv_ping), 0) == (ssize_t)sizeof(srv_ping));
+    assert(send(guest, srv_hdrs, sizeof(srv_hdrs), 0) == (ssize_t)sizeof(srv_hdrs));
+
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+    assert(ftype == 0x04 && fflags == 0x01 && fsid == 0 && flen == 0);
+
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+    assert(ftype == 0x06 && fflags == 0x01 && fsid == 0 && flen == 8);
+    assert(memcmp(fpay, "BKPING01", 8) == 0);
+
+    /* 3. Client sends raw bytes -> guest receives DATA(gRPC LPM(BytesMessage)). */
+    const uint8_t client_raw[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x01\x02\xfe\xff";
+    const size_t client_raw_len = sizeof(client_raw) - 1;
+    assert(send(sv[1], client_raw, client_raw_len, 0) == (ssize_t)client_raw_len);
+
+    uint8_t raw_h2[4096];
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+    assert(ftype == 0x00 && fflags == 0x00 && fsid == 1);
+    assert(9 + flen <= sizeof(raw_h2));
+    raw_h2[0] = (uint8_t)((flen >> 16) & 0xFFu);
+    raw_h2[1] = (uint8_t)((flen >> 8) & 0xFFu);
+    raw_h2[2] = (uint8_t)(flen & 0xFFu);
+    raw_h2[3] = ftype; raw_h2[4] = fflags;
+    raw_h2[5] = 0; raw_h2[6] = 0; raw_h2[7] = 0; raw_h2[8] = 1;
+    memcpy(raw_h2 + 9, fpay, flen);
+    const uint8_t *dec_ptr = NULL;
+    size_t dec_len = 0;
+    uint32_t dec_sid = 0;
+    uint8_t dec_flags = 0;
+    assert(ba_buildkit_session_frame_decode(raw_h2, 9 + flen, &dec_sid, &dec_flags, &dec_ptr, &dec_len) == (int)(9 + flen));
+    assert(dec_sid == 1 && dec_flags == 0x00 && dec_len == client_raw_len);
+    assert(memcmp(dec_ptr, client_raw, client_raw_len) == 0);
+
+    /* 4. Guest sends reply DATA(LPM(BytesMessage)) (fast path) AND a split reply across
+     *    two DATA frames. Client must receive exact raw bytes with zero leaked control frames. */
+    const uint8_t reply1[] = "FIRST-REPLY";
+    const uint8_t reply2[] = "SECOND-SPLIT-REPLY";
+    uint8_t gf1[128], gf2[128], gf2_a[64], gf2_b[64];
+    int gf1_n = ba_buildkit_session_frame_encode(1, 0x00, reply1, sizeof(reply1) - 1, gf1, sizeof(gf1));
+    int gf2_n = ba_buildkit_session_frame_encode(1, 0x00, reply2, sizeof(reply2) - 1, gf2, sizeof(gf2));
+    assert(gf1_n > 0 && gf2_n > 14);
+    assert(send(guest, gf1, (size_t)gf1_n, 0) == gf1_n);
+
+    /* Split gf2's payload into two DATA frames (first 7 bytes, then the rest). */
+    size_t gf2_pay_len = (size_t)gf2_n - 9;
+    int a_n = ba_buildkit_h2_data_encode(1, 0x00, gf2 + 9, 7, gf2_a, sizeof(gf2_a));
+    int b_n = ba_buildkit_h2_data_encode(1, 0x00, gf2 + 9 + 7, gf2_pay_len - 7, gf2_b, sizeof(gf2_b));
+    assert(a_n > 0 && b_n > 0);
+    assert(send(guest, gf2_a, (size_t)a_n, 0) == a_n);
+    assert(send(guest, gf2_b, (size_t)b_n, 0) == b_n);
+
+    uint8_t got_client[128];
+    const size_t expect_len = (sizeof(reply1) - 1) + (sizeof(reply2) - 1);
+    assert(recv_exact(sv[1], got_client, expect_len) == (ssize_t)expect_len);
+    assert(memcmp(got_client, reply1, sizeof(reply1) - 1) == 0);
+    assert(memcmp(got_client + (sizeof(reply1) - 1), reply2, sizeof(reply2) - 1) == 0);
+
+    /* Guest must receive WINDOW_UPDATE frames for the consumed DATA payload. */
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+    assert(ftype == 0x08 && fsid == 0 && flen == 4);
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+    assert(ftype == 0x08 && fsid == 1 && flen == 4);
+
+    /* 5. Client half-close -> relay sends END_STREAM DATA frame on stream 1. */
+    assert(shutdown(sv[1], SHUT_WR) == 0);
+    for (int i = 0; i < 8; i++) {
+        assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+        if (ftype == 0x00) {
+            assert(fsid == 1 && (fflags & 0x01) != 0);
+            break;
+        }
+    }
+    assert(ftype == 0x00 && fsid == 1 && (fflags & 0x01) != 0);
+
+    /* 6. Guest sends GOAWAY -> relay shuts down cleanly. */
+    const uint8_t goaway[] = {0, 0, 8, 0x07, 0x00, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0};
+    assert(send(guest, goaway, sizeof(goaway), 0) == (ssize_t)sizeof(goaway));
 
     ba_buildkit_relay_stop_all();
     close(guest);

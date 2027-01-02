@@ -107,6 +107,18 @@ The full live path is operational and verified on Apple Silicon HVF:
   `moby/moby`), whereas standalone `buildkitd` provides `oci`, `docker`, `tar`,
   and `local` exporters.
 
+- **Full-duplex `/session` bridge (`BLOODAINER_BUILDKIT_SESSION_BRIDGE=1`)**:
+  `native/ba_buildkit_relay.c` wires the `BytesMessage` protobuf, 5-byte gRPC
+  LPM, and HTTP/2 `DATA` frame codecs into `relay_thread`, translating raw
+  Buildx HTTP/2 bytes into `DATA(gRPC LPM(BytesMessage))` frames on
+  `Control/Session` stream 1, handling `SETTINGS`/`PING` ACKs,
+  `WINDOW_UPDATE`s, `HEADERS`/`CONTINUATION`, `GOAWAY`, `RST_STREAM`, split or
+  coalesced LPM messages across `DATA` frames, and `END_STREAM` half-close.
+  `hpack_write_literal` supports RFC 7541 multi-byte integer lengths up to the
+  existing header caps, and `ba_buildkit_exporter_translate_pb` translates
+  protobuf `Exporter.type = "moby"` to `"oci"` while keeping all size limits
+  intact.
+
 ## Regression
 
 Run `tests/compatibility/verify_buildkit.sh /absolute/path/to/signed/bloodainer`
