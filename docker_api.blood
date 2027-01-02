@@ -511,6 +511,22 @@ priv fn remove_container_endpoints(mut st: EngineState, container_id: str) {
     st.endpoints = kept
 }
 
+priv fn remove_network_endpoint(mut st: EngineState, net_name: str, net_id: str, container_id: str) {
+    let kept = Vec.new<NetworkEndpointRec>()
+    for ep in st.endpoints {
+        let same_net = ep.network_id == net_name || ep.network_id == net_id
+        if (!(same_net && ep.container_id == container_id)) {
+            kept.push(NetworkEndpointRec {
+                network_id: ep.network_id.clone(),
+                container_id: ep.container_id.clone(),
+                alias: ep.alias.clone(),
+                ipv4: ep.ipv4.clone(),
+            })
+        }
+    }
+    st.endpoints = kept
+}
+
 /// Resolves a DNS alias strictly within the given network identity.
 /// Returns None if the alias does not exist on that network (preventing cross-project leaks).
 pub fn resolve_network_dns(st: EngineState, network_id: str, alias: str) -> Option<str> {
@@ -940,9 +956,16 @@ priv fn networks_json(st: EngineState, raw_path: str) -> str {
     out
 }
 
+priv fn libpod_network_id(raw_id: str) -> str {
+    if (raw_id.len() >= 12) {
+        return raw_id.clone()
+    }
+    "ba-net-${short_hash12(raw_id)}"
+}
+
 priv fn libpod_network_json(n: NetworkRec) -> str {
     let ename = json_escape(n.name)
-    let eid = json_escape(n.id)
+    let eid = json_escape(libpod_network_id(n.id))
     let edrv = json_escape(n.driver)
     let lbls = labels_or_empty(n.labels)
     "{\"name\":\"$ename\",\"id\":\"$eid\",\"driver\":\"$edrv\",\"network_interface\":\"\",\"created\":\"2027-01-02T00:00:00Z\",\"subnets\":[],\"ipv6_enabled\":false,\"internal\":false,\"dns_enabled\":false,\"labels\":$lbls,\"ipam_options\":{}}"
@@ -1265,7 +1288,7 @@ priv fn find_container_idx(st: EngineState, target: str) -> Option<u64> {
 priv fn find_network_idx(st: EngineState, target: str) -> Option<u64> {
     for i in 0..st.networks.len() {
         let n = st.networks[i]
-        if (n.id == target || n.name == target) {
+        if (n.id == target || n.name == target || libpod_network_id(n.id) == target) {
             return .Some(i)
         }
     }
@@ -1790,12 +1813,14 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             return http_resp("200 OK", "application/json", libpod_network_json(st.networks[i]))
         }
         if ((action == "/connect" || action == "/disconnect") && method == "POST") {
-            if (action == "/connect") {
-                let cid_or_name = extract_json_str(body, "container", extract_json_str(body, "Container", ""))
-                if (cid_or_name.len() > 0) {
-                    if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
-                        let c = st.containers[cidx]
+            let cid_or_name = extract_json_str(body, "container", extract_json_str(body, "Container", ""))
+            if (cid_or_name.len() > 0) {
+                if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
+                    let c = st.containers[cidx]
+                    if (action == "/connect") {
                         let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
+                    } else {
+                        remove_network_endpoint(mut st, st.networks[i].name.clone(), st.networks[i].id.clone(), c.id.clone())
                     }
                 }
             }
@@ -1832,12 +1857,14 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             return http_resp("200 OK", "application/json", "{\"Name\":\"${json_escape(n.name)}\",\"Id\":\"${json_escape(n.id)}\",\"Driver\":\"${json_escape(n.driver)}\",\"Scope\":\"local\",\"Labels\":${labels_or_empty(n.labels)},\"Containers\":{}}")
         }
         if ((action == "/connect" || action == "/disconnect") && method == "POST") {
-            if (action == "/connect") {
-                let cid_or_name = extract_json_str(body, "Container", "")
-                if (cid_or_name.len() > 0) {
-                    if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
-                        let c = st.containers[cidx]
+            let cid_or_name = extract_json_str(body, "Container", "")
+            if (cid_or_name.len() > 0) {
+                if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
+                    let c = st.containers[cidx]
+                    if (action == "/connect") {
                         let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
+                    } else {
+                        remove_network_endpoint(mut st, st.networks[i].name.clone(), st.networks[i].id.clone(), c.id.clone())
                     }
                 }
             }
