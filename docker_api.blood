@@ -407,7 +407,8 @@ priv fn clear_container_net_env() needs { PortChildNative, std.mem.Arena } {
     let empty = std.ffi.CStr.from_str("") catch { _ => return }
     let _ = PortChildNative.setenv_dns(empty.clone())
     let _ = PortChildNative.setenv_net_sock(empty.clone())
-    let _ = PortChildNative.setenv_self_ip(empty)
+    let _ = PortChildNative.setenv_self_ip(empty.clone())
+    let _ = PortChildNative.setenv_vsock_uds(empty)
 }
 
 priv fn network_has_endpoints(st: EngineState, net_name: str, net_id: str) -> bool {
@@ -1815,13 +1816,14 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         if ((action == "/connect" || action == "/disconnect") && method == "POST") {
             let cid_or_name = extract_json_str(body, "container", extract_json_str(body, "Container", ""))
             if (cid_or_name.len() > 0) {
-                if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
-                    let c = st.containers[cidx]
-                    if (action == "/connect") {
-                        let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
-                    } else {
-                        remove_network_endpoint(mut st, st.networks[i].name.clone(), st.networks[i].id.clone(), c.id.clone())
-                    }
+                let .Some(cidx) = find_container_idx(st, cid_or_name) else {
+                    return json_err("404 Not Found", "no such container: $cid_or_name")
+                }
+                let c = st.containers[cidx]
+                if (action == "/connect") {
+                    let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
+                } else {
+                    remove_network_endpoint(mut st, st.networks[i].name.clone(), st.networks[i].id.clone(), c.id.clone())
                 }
             }
             return http_resp("200 OK", "application/json", "")
@@ -1859,13 +1861,14 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         if ((action == "/connect" || action == "/disconnect") && method == "POST") {
             let cid_or_name = extract_json_str(body, "Container", "")
             if (cid_or_name.len() > 0) {
-                if (find_container_idx(st, cid_or_name) is .Some(cidx)) {
-                    let c = st.containers[cidx]
-                    if (action == "/connect") {
-                        let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
-                    } else {
-                        remove_network_endpoint(mut st, st.networks[i].name.clone(), st.networks[i].id.clone(), c.id.clone())
-                    }
+                let .Some(cidx) = find_container_idx(st, cid_or_name) else {
+                    return json_err("404 Not Found", "no such container: $cid_or_name")
+                }
+                let c = st.containers[cidx]
+                if (action == "/connect") {
+                    let _ = register_network_endpoint(mut st, st.networks[i].name.clone(), c.id.clone(), c.name.clone())
+                } else {
+                    remove_network_endpoint(mut st, st.networks[i].name.clone(), st.networks[i].id.clone(), c.id.clone())
                 }
             }
             return http_resp("200 OK", "application/json", "")
@@ -2238,6 +2241,17 @@ pub fn serve_docker_api(
         std.sys.Net.close_quiet(move conn)
     }
     BuildKitRelayNative.stop_all()
+    if (state_path.len() > 0) {
+        let short_dir = "/tmp/ba-${short_hash12(state_path)}"
+        provide { std.mem.Arena } {
+            try {
+                let c_short = std.ffi.CStr.from_str(short_dir)?
+                let _ = BuildApiNative.cleanup(c_short)
+            } catch {
+                std.Malformed { .. } => ()
+            }
+        }
+    }
     std.sys.Net.close_quiet(move listener)
     let _ = ImageNative.close(socket_lock)
     if (state_lock >= 0) { let _ = ImageNative.close(state_lock) }

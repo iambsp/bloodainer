@@ -289,6 +289,38 @@ class Contract(unittest.TestCase):
                     sock,
                     "POST",
                     "/libpod/networks/auditnet/connect",
+                    {"container": "no-such-container"},
+                )
+                self.assertEqual(st, 404)
+
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/libpod/networks/auditnet/disconnect",
+                    {"container": "no-such-container"},
+                )
+                self.assertEqual(st, 404)
+
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/networks/auditnet/connect",
+                    {"Container": "no-such-container"},
+                )
+                self.assertEqual(st, 404)
+
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/networks/auditnet/disconnect",
+                    {"Container": "no-such-container"},
+                )
+                self.assertEqual(st, 404)
+
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/libpod/networks/auditnet/connect",
                     {"container": "libpod-exists-ctr"},
                 )
                 self.assertEqual(st, 200)
