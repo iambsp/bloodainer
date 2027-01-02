@@ -24,8 +24,10 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -118,16 +120,97 @@ def _wait_for_socket(sock_path: Path, proc: subprocess.Popen[bytes], timeout: fl
     raise AssertionError(f"bloodainer daemon socket did not become ready at {sock_path}")
 
 
+class _MockBav1Agent:
+    """Minimal BAV1 AF_UNIX control server standing in for guest/bloodainer-agent.c."""
+
+    MAGIC = 0x42415631
+    KIND_CONTROL = 1
+
+    def __init__(self, sock_path: Path) -> None:
+        self.sock_path = sock_path
+        self.commands: list[str] = []
+        self.create_resp = ""
+        self.inspect_resp = ""
+        self.stop_event = threading.Event()
+        self._srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._srv.bind(str(sock_path))
+        os.chmod(sock_path, 0o600)
+        self._srv.listen(8)
+        self._srv.settimeout(0.1)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _recv_exact(self, conn: socket.socket, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = conn.recv(n - len(buf))
+            if not chunk:
+                return b""
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _serve(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                conn, _ = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            try:
+                hdr_bytes = self._recv_exact(conn, 16)
+                if len(hdr_bytes) != 16:
+                    continue
+                magic, _sid, kind, _flags, _rsv, length = struct.unpack("<IIBBHI", hdr_bytes)
+                if magic != self.MAGIC or kind != self.KIND_CONTROL or length > 65536:
+                    continue
+                payload = self._recv_exact(conn, length).decode("utf-8", errors="replace")
+                self.commands.append(payload)
+                if payload.startswith("POD_CREATE "):
+                    reply = self.create_resp or "ERR not_configured\n"
+                elif payload.startswith("POD_INSPECT "):
+                    reply = self.inspect_resp or "OK pod id=unknown infra_pid=0 running=0 shared=\n"
+                elif payload.startswith("POD_STOP "):
+                    parts = payload.split()
+                    pid_id = parts[1] if len(parts) >= 2 else "unknown"
+                    reply = f"OK pod_stopped id={pid_id}\n"
+                elif payload.startswith("POD_REMOVE "):
+                    parts = payload.split()
+                    pid_id = parts[1] if len(parts) >= 2 else "unknown"
+                    reply = f"OK pod_removed id={pid_id}\n"
+                else:
+                    reply = "ERR unknown_cmd\n"
+                rbytes = reply.encode("utf-8")
+                rhdr = struct.pack("<IIBBHI", self.MAGIC, 0, self.KIND_CONTROL, 0, 0, len(rbytes))
+                conn.sendall(rhdr + rbytes)
+            finally:
+                conn.close()
+
+    def close(self) -> None:
+        self.stop_event.set()
+        self._thread.join(timeout=2.0)
+        self._srv.close()
+
+
 class Contract(unittest.TestCase):
-    def _start_daemon(self, ba_bin: str, sock_path: Path, state_path: Path) -> subprocess.Popen[bytes]:
+    def _start_daemon(
+        self,
+        ba_bin: str,
+        sock_path: Path,
+        state_path: Path,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.Popen[bytes]:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/tmp"),
+        }
+        if extra_env:
+            env.update(extra_env)
         proc = subprocess.Popen(
             [ba_bin, "docker-api", str(sock_path), str(state_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            env={
-                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                "HOME": os.environ.get("HOME", "/tmp"),
-            },
+            env=env,
         )
         try:
             _wait_for_socket(sock_path, proc)
@@ -227,9 +310,19 @@ class Contract(unittest.TestCase):
                 self.assertRegex(insp["Created"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
                 self.assertEqual(insp["Labels"], {"env": "test", "app": "web"})
                 self.assertEqual(len(insp["InfraContainerId"]), 64)
+                self.assertEqual(insp["InfraPid"], 0)
                 self.assertEqual(insp["ExecutionMode"], "host-metadata")
                 self.assertEqual(insp["SharedNamespaces"], [])
-                self.assertIn("not yet wired", insp["Notes"])
+                self.assertIn("no live guest infra container", insp["Notes"])
+
+            # Invalid shared namespace token rejected (400).
+            code, raw = _request(
+                sock_path,
+                "POST",
+                "/v5.0.0/libpod/pods/create",
+                {"name": "bad-ns-pod", "shared_namespaces": ["ipc", "user-host-bypass"]},
+            )
+            self.assertEqual(code, 400, raw)
 
             # Start -> 200, idempotent start -> 304.
             code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/demo-pod/start")
@@ -313,6 +406,114 @@ class Contract(unittest.TestCase):
             code, raw = _request(sock_path, "GET", "/v5.0.0/libpod/pods/json")
             self.assertEqual(code, 200, raw)
             self.assertEqual(json.loads(raw), [])
+        finally:
+            self._stop_daemon(proc)
+
+    def test_pod_guest_infra_namespaces_and_restart_honesty(self) -> None:
+        ba_bin = os.environ.get("BLOODAINER_BIN", "").strip()
+        self.assertTrue(
+            ba_bin and Path(ba_bin).is_file() and os.access(ba_bin, os.X_OK),
+            "BLOODAINER_BIN must point to an executable signed bloodainer binary",
+        )
+
+        scratch = Path(tempfile.mkdtemp(prefix="ba-pods-ns-"))
+        self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
+        os.chmod(scratch, 0o700)
+
+        agent_sock = scratch / "guest-bav1.sock"
+        agent = _MockBav1Agent(agent_sock)
+        self.addCleanup(agent.close)
+
+        sock_path = scratch / "podman.sock"
+        state_path = scratch / "state.tsv"
+
+        proc = self._start_daemon(ba_bin, sock_path, state_path, {"BA_POD_VSOCK_UDS": str(agent_sock)})
+        try:
+            code, raw = _request(
+                sock_path,
+                "POST",
+                "/v5.0.0/libpod/pods/create",
+                {"name": "ns-pod", "shared_namespaces": ["ipc", "net", "uts", "pid"]},
+            )
+            self.assertEqual(code, 201, raw)
+            pod_id = json.loads(raw)["Id"]
+
+            # Guest verifies ipc,net,uts (deliberately omitting pid); daemon MUST report only verified ones.
+            agent.create_resp = f"OK pod_created id={pod_id} infra_pid=4242 shared=ipc,net,uts\n"
+            agent.inspect_resp = f"OK pod id={pod_id} infra_pid=4242 running=1 shared=ipc,net,uts\n"
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/ns-pod/start")
+            self.assertEqual(code, 200, raw)
+            self.assertTrue(any(c == f"POD_CREATE {pod_id} ipc,net,uts,pid" for c in agent.commands), agent.commands)
+
+            code, raw = _request(sock_path, "GET", "/v5.0.0/libpod/pods/ns-pod/json")
+            self.assertEqual(code, 200, raw)
+            insp = json.loads(raw)
+            self.assertEqual(insp["ExecutionMode"], "guest-infra")
+            self.assertEqual(insp["InfraPid"], 4242)
+            self.assertEqual(insp["SharedNamespaces"], ["ipc", "net", "uts"])
+
+            # If guest later reports infra died, inspect must drop SharedNamespaces back to [].
+            agent.inspect_resp = f"OK pod id={pod_id} infra_pid=0 running=0 shared=\n"
+            code, raw = _request(sock_path, "GET", "/v5.0.0/libpod/pods/ns-pod/json")
+            self.assertEqual(code, 200, raw)
+            insp = json.loads(raw)
+            self.assertEqual(insp["ExecutionMode"], "host-metadata")
+            self.assertEqual(insp["InfraPid"], 0)
+            self.assertEqual(insp["SharedNamespaces"], [])
+            self.assertEqual(insp["State"], "Stopped")
+
+            # Restarting start when guest returns ERR must fail 502 with empty SharedNamespaces.
+            agent.create_resp = "ERR infra_spawn_failed\n"
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/ns-pod/start")
+            self.assertEqual(code, 502, raw)
+            code, raw = _request(sock_path, "GET", "/v5.0.0/libpod/pods/ns-pod/json")
+            self.assertEqual(code, 200, raw)
+            insp = json.loads(raw)
+            self.assertEqual(insp["SharedNamespaces"], [])
+            self.assertEqual(insp["InfraPid"], 0)
+
+            # Successful start followed by stop + remove sends POD_STOP and POD_REMOVE.
+            agent.create_resp = f"OK pod_created id={pod_id} infra_pid=5150 shared=ipc,net,uts,pid\n"
+            agent.inspect_resp = f"OK pod id={pod_id} infra_pid=5150 running=1 shared=ipc,net,uts,pid\n"
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/ns-pod/start")
+            self.assertEqual(code, 200, raw)
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/ns-pod/stop")
+            self.assertEqual(code, 200, raw)
+            self.assertTrue(any(c == f"POD_STOP {pod_id}" for c in agent.commands), agent.commands)
+            code, raw = _request(sock_path, "DELETE", "/v5.0.0/libpod/pods/ns-pod")
+            self.assertEqual(code, 200, raw)
+        finally:
+            self._stop_daemon(proc)
+
+    def test_podman_cli_pods_if_present(self) -> None:
+        ba_bin = os.environ.get("BLOODAINER_BIN", "").strip()
+        podman_bin = Path("/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman")
+        if not podman_bin.is_file():
+            self.skipTest("podman 6.2.1 CLI not present")
+
+        scratch = Path(tempfile.mkdtemp(prefix="ba-pods-cli-"))
+        self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
+        os.chmod(scratch, 0o700)
+
+        sock_path = scratch / "podman.sock"
+        state_path = scratch / "state.tsv"
+        proc = self._start_daemon(ba_bin, sock_path, state_path)
+        try:
+            url = f"unix://{sock_path}"
+            base = [str(podman_bin), "--url", url, "pod"]
+            r = subprocess.run([*base, "create", "--name", "cli-pod"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, f"pod create failed: {r.stderr}")
+            r = subprocess.run([*base, "ls"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, f"pod ls failed: {r.stderr}")
+            self.assertIn("cli-pod", r.stdout)
+            r = subprocess.run([*base, "inspect", "cli-pod"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, f"pod inspect failed: {r.stderr}")
+            r = subprocess.run([*base, "start", "cli-pod"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, f"pod start failed: {r.stderr}")
+            r = subprocess.run([*base, "stop", "cli-pod"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, f"pod stop failed: {r.stderr}")
+            r = subprocess.run([*base, "rm", "cli-pod"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, f"pod rm failed: {r.stderr}")
         finally:
             self._stop_daemon(proc)
 

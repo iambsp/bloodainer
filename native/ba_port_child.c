@@ -299,6 +299,18 @@ int32_t ba_port_child_setenv_vsock_uds(const char *val) {
     return setenv("BA_VSOCK_UDS_PATH", val, 1);
 }
 
+int32_t ba_port_child_getenv_pod_vsock_uds(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return -1;
+    const char *v = getenv("BA_POD_VSOCK_UDS");
+    if (!v || v[0] == '\0') return 0;
+    size_t n = strlen(v);
+    if (n >= cap) return -1;
+    if (strstr(v, "..") != NULL) return -1;
+    memcpy(out, v, n);
+    out[n] = '\0';
+    return (int32_t)n;
+}
+
 int32_t ba_port_child_exec_bav1(
     const char *uds_path,
     uint32_t stream_id,
@@ -421,6 +433,80 @@ int32_t ba_port_child_exec_bav1(
                 got_eof, (unsigned long long)out_len, (unsigned long long)err_len);
     }
     return got_exit ? 0 : -8;
+}
+
+int32_t ba_port_child_control_bav1(
+    const char *uds_path,
+    const char *cmd,
+    uint8_t *resp_buf,
+    uint64_t resp_cap,
+    uint64_t *out_resp_len
+) {
+    if (!uds_path || uds_path[0] == '\0' || !cmd || cmd[0] == '\0' ||
+        !resp_buf || resp_cap < 2 || !out_resp_len) {
+        return -1;
+    }
+    *out_resp_len = 0;
+    size_t clen = strlen(cmd);
+    if (clen > 4096) return -1;
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -2;
+
+    struct timeval tv = { .tv_sec = 2, .tv_usec = 0 };
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(uds_path) >= sizeof(addr.sun_path)) {
+        close(fd);
+        return -3;
+    }
+    memcpy(addr.sun_path, uds_path, strlen(uds_path) + 1);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -4;
+    }
+
+    struct __attribute__((packed)) {
+        uint32_t magic;
+        uint32_t stream_id;
+        uint8_t  kind;
+        uint8_t  flags;
+        uint16_t reserved;
+        uint32_t len;
+    } hdr;
+    hdr.magic = 0x42415631u;
+    hdr.stream_id = 0;
+    hdr.kind = 1u; // CONTROL
+    hdr.flags = 0;
+    hdr.reserved = 0;
+    hdr.len = (uint32_t)clen;
+
+    if (write(fd, &hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) ||
+        write(fd, cmd, clen) != (ssize_t)clen) {
+        close(fd);
+        return -5;
+    }
+
+    ssize_t r = recv(fd, &hdr, sizeof(hdr), MSG_WAITALL);
+    if (r != (ssize_t)sizeof(hdr) || hdr.magic != 0x42415631u || hdr.kind != 1u || hdr.len >= resp_cap) {
+        close(fd);
+        return -6;
+    }
+    if (hdr.len > 0) {
+        r = recv(fd, resp_buf, hdr.len, MSG_WAITALL);
+        if (r != (ssize_t)hdr.len) {
+            close(fd);
+            return -7;
+        }
+    }
+    resp_buf[hdr.len] = '\0';
+    *out_resp_len = hdr.len;
+    close(fd);
+    return 0;
 }
 
 void ba_port_child_ms_sleep(int32_t ms) {
