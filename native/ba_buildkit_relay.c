@@ -511,6 +511,25 @@ int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t
         return -6;
     }
 
+    const char *session_bridge = getenv("BLOODAINER_BUILDKIT_SESSION_BRIDGE");
+    const int is_session_req = (head && head_len >= 13 && memcmp(head, "POST /session", 13) == 0);
+    const int use_session_bridge = (session_bridge && session_bridge[0] == '1' && is_session_req);
+    ba_session_meta_t meta;
+    uint8_t h2buf[4096];
+    int h2len = 0;
+    if (use_session_bridge) {
+        /* Validate and encode BEFORE connecting to the guest or sending 101,
+         * so a rejected POST /session never emits a bogus 101 before the
+         * caller writes an HTTP error response on the same socket. */
+        if (ba_buildkit_parse_session_headers(head, (size_t)head_len, &meta) != 0) {
+            return -7;
+        }
+        h2len = ba_buildkit_encode_control_session_h2(&meta, h2buf, sizeof(h2buf));
+        if (h2len <= 0) {
+            return -7;
+        }
+    }
+
     pthread_mutex_lock(&g_relay_mu);
     if (g_stop_all || g_active_relays >= BA_RELAY_MAX_SESSIONS) {
         pthread_mutex_unlock(&g_relay_mu);
@@ -564,30 +583,7 @@ int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t
     s->client_fd = dup_client;
     s->guest_fd = guest_fd;
     s->idle_timeout_ms = configured_idle_timeout_ms();
-    const char *session_bridge = getenv("BLOODAINER_BUILDKIT_SESSION_BRIDGE");
-    const int is_session_req = (head && head_len >= 13 && memcmp(head, "POST /session", 13) == 0);
-    if (session_bridge && session_bridge[0] == '1' && is_session_req) {
-        ba_session_meta_t meta;
-        if (ba_buildkit_parse_session_headers(head, (size_t)head_len, &meta) != 0) {
-            close(dup_client);
-            close(guest_fd);
-            free(s);
-            pthread_mutex_lock(&g_relay_mu);
-            if (g_active_relays > 0) g_active_relays--;
-            pthread_mutex_unlock(&g_relay_mu);
-            return -7;
-        }
-        uint8_t h2buf[4096];
-        int h2len = ba_buildkit_encode_control_session_h2(&meta, h2buf, sizeof(h2buf));
-        if (h2len <= 0) {
-            close(dup_client);
-            close(guest_fd);
-            free(s);
-            pthread_mutex_lock(&g_relay_mu);
-            if (g_active_relays > 0) g_active_relays--;
-            pthread_mutex_unlock(&g_relay_mu);
-            return -7;
-        }
+    if (use_session_bridge) {
         (void)ring_push(&s->c2g, h2buf, (size_t)h2len);
         /* Log only header count, never secret header values. */
         fprintf(stderr, "BUILDKIT_RELAY start status=101 session_bridge=1 meta_count=%zu h2_len=%d\n",

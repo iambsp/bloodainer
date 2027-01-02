@@ -165,10 +165,34 @@ static void test_relay_session_bridge(const char *sock_path) {
     close(srv);
 }
 
+static void test_relay_session_reject_before_101(const char *sock_path) {
+    int sv[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+
+    setenv("BLOODAINER_BUILDKIT_GUEST_SOCK", sock_path, 1);
+    setenv("BLOODAINER_BUILDKIT_SESSION_BRIDGE", "1", 1);
+
+    const char *bad_head =
+        "POST /session HTTP/1.1\r\n"
+        "Connection: Upgrade\r\n"
+        "Upgrade: h2c\r\n"
+        "\r\n";
+    int32_t rc = ba_buildkit_relay_start(sv[0], (const uint8_t *)bad_head, strlen(bad_head));
+    assert(rc == -7);
+    close(sv[0]);
+
+    /* Client must see EOF with zero bytes (no bogus 101 Switching Protocols). */
+    char resp[64];
+    ssize_t rn = recv(sv[1], resp, sizeof(resp), 0);
+    assert(rn == 0);
+    close(sv[1]);
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     test_parse_and_encode();
     test_exporter_and_publish_guard();
+    test_relay_session_reject_before_101(argv[1]);
     test_relay_session_bridge(argv[1]);
     printf("OK\n");
     return 0;
