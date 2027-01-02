@@ -3,6 +3,7 @@ namespace bloodainer
 priv const MAX_CONTAINERS: u64 = 1024
 priv const MAX_NETWORKS: u64 = 256
 priv const MAX_VOLUMES: u64 = 512
+priv const MAX_PODS: u64 = 256
 priv const MAX_IMAGES: u64 = 512
 priv const MAX_EVENTS: u64 = 256
 extern service BuildApiNative {
@@ -50,6 +51,16 @@ pub struct VolumeMountRec {
     pub volume_name: str
     pub dest: str
     pub read_only: bool
+}
+
+pub struct PodRec {
+    pub id: str
+    pub name: str
+    pub status: str
+    pub created: u64
+    pub labels: str
+    pub infra_container_id: str
+    pub hostname: str
 }
 
 pub struct ImageRec {
@@ -182,6 +193,7 @@ pub struct EngineState {
     pub endpoints: Vec<NetworkEndpointRec>
     pub volumes: Vec<VolumeRec>
     pub volume_mounts: Vec<VolumeMountRec>
+    pub pods: Vec<PodRec>
     pub images: Vec<ImageRec>
     pub image_root: str
     pub events: Vec<EventRec>
@@ -214,6 +226,7 @@ pub fn EngineState.new(mem_total_bytes: u64, ncpu: u32, owner_uid: u32) -> Engin
         endpoints: Vec.new<NetworkEndpointRec>(),
         volumes: Vec.new<VolumeRec>(),
         volume_mounts: Vec.new<VolumeMountRec>(),
+        pods: Vec.new<PodRec>(),
         images: Vec.new<ImageRec>(),
         image_root: "",
         events: Vec.new<EventRec>(),
@@ -473,6 +486,9 @@ priv fn serialize_state_images(st: EngineState, images: Vec<ImageRec>) -> str {
         let ro = if (m.read_only) { "1" } else { "0" }
         out.push("M\t${tsv_clean(m.container_id)}\t${tsv_clean(m.volume_name)}\t${tsv_clean(m.dest)}\t$ro\n")
     }
+    for p in st.pods {
+        out.push("P\t${tsv_clean(p.id)}\t${tsv_clean(p.name)}\t${tsv_clean(p.status)}\t${p.created}\t${tsv_clean(p.infra_container_id)}\t${tsv_clean(p.hostname)}\t${tsv_clean(labels_or_empty(p.labels))}\n")
+    }
     for img in images {
         out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\t${img.config_id}\t${img.registry_digest}\n")
     }
@@ -534,6 +550,20 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
                     read_only: parts[4] == "1",
                 })
             }
+        } else if (parts.len() >= 6 && parts[0] == "P") {
+            if (st.pods.len() < MAX_PODS && is_safe_name(parts[2])) {
+                let lbls = if (parts.len() >= 8) { labels_or_empty(parts[7]) } else { "{}" }
+                let host = if (parts.len() >= 7 && parts[6].len() > 0) { parts[6].clone() } else { parts[2].clone() }
+                st.pods.push(PodRec {
+                    id: parts[1].clone(),
+                    name: parts[2].clone(),
+                    status: parts[3].clone(),
+                    created: std.num.parse_u64(parts[4]) catch { _ => 0 },
+                    labels: lbls,
+                    infra_container_id: parts[5].clone(),
+                    hostname: host,
+                })
+            }
         } else if (parts.len() >= 4 && parts[0] == "I") {
             if (st.images.len() < MAX_IMAGES && stored_digest_valid(parts[1])) {
                 st.images.push(ImageRec {
@@ -578,6 +608,8 @@ pub fn strip_api_version(raw_path: str) -> str {
             } else if (minor_digits > 0 && i < qpos && raw_path.byte(i) == 47) {
                 return raw_path[i..qpos].clone()
             }
+        } else if (major_digits > 0 && i < qpos && raw_path[i..qpos].starts_with("/libpod/")) {
+            return raw_path[i..qpos].clone()
         }
     }
     raw_path[0..qpos].clone()
@@ -1148,6 +1180,96 @@ priv fn find_volume_idx(st: EngineState, target: str) -> Option<u64> {
     .None
 }
 
+priv fn hex_u64_padded(val: u64, width: u64) -> str {
+    let digits = "0123456789abcdef"
+    let rev = Vec.new<u8>()
+    let v = val
+    while (rev.len() < width) {
+        let nib = v & 15
+        rev.push(digits.byte(nib))
+        v = v >> 4
+    }
+    let out = std.bytes.Bytes.with_capacity(width)
+    let i = rev.len()
+    while (i > 0) {
+        i -= 1
+        out.push_byte(rev[i])
+    }
+    out.to_str() catch { _ => "" }
+}
+
+priv fn format_pod_id(seq: u64, prefix: str) -> str {
+    let pad_len: u64 = if (prefix.len() < 64) { 64 - prefix.len() } else { 0 }
+    "${prefix}${hex_u64_padded(seq, pad_len)}"
+}
+
+priv fn find_pod_idx(st: EngineState, target: str) -> Option<u64> {
+    for i in 0..st.pods.len() {
+        let p = st.pods[i]
+        if (p.id == target || p.name == target) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn pod_state_label(status: str) -> str {
+    if (status == "running") {
+        "Running"
+    } else if (status == "stopped") {
+        "Stopped"
+    } else if (status == "exited") {
+        "Exited"
+    } else if (status == "paused") {
+        "Paused"
+    } else {
+        "Created"
+    }
+}
+
+priv fn extract_libpod_labels(body: str) -> str {
+    let lower = extract_json_object_raw(body, "labels")
+    if (lower != "{}") {
+        return labels_or_empty(lower)
+    }
+    extract_json_labels(body)
+}
+
+priv fn pod_list_item_json(p: PodRec) -> str {
+    let eid = json_escape(p.id)
+    let ename = json_escape(p.name)
+    let einfra = json_escape(p.infra_container_id)
+    let state = pod_state_label(p.status)
+    let lbls = labels_or_empty(p.labels)
+    "{\"Id\":\"$eid\",\"Name\":\"$ename\",\"Status\":\"$state\",\"Created\":${p.created},\"Labels\":$lbls,\"InfraId\":\"$einfra\",\"Containers\":[{\"Id\":\"$einfra\",\"Names\":\"${ename}-infra\",\"Status\":\"$state\"}],\"ExecutionMode\":\"host-metadata\"}"
+}
+
+priv fn pods_list_json(st: EngineState, raw_path: str) -> str {
+    let out = "["
+    let first = true
+    for p in st.pods {
+        if (labels_match_filters(p.labels, raw_path)) {
+            if (!first) {
+                out.push(",")
+            }
+            first = false
+            out.push(pod_list_item_json(p))
+        }
+    }
+    out.push("]")
+    out
+}
+
+priv fn pod_inspect_json(p: PodRec) -> str {
+    let eid = json_escape(p.id)
+    let ename = json_escape(p.name)
+    let einfra = json_escape(p.infra_container_id)
+    let ehost = json_escape(p.hostname)
+    let state = pod_state_label(p.status)
+    let lbls = labels_or_empty(p.labels)
+    "{\"Id\":\"$eid\",\"Name\":\"$ename\",\"Created\":${p.created},\"State\":\"$state\",\"Status\":\"$state\",\"Hostname\":\"$ehost\",\"Labels\":$lbls,\"InfraContainerId\":\"$einfra\",\"InfraConfig\":{\"PortBindings\":{},\"HostNetwork\":false,\"StaticIP\":\"\",\"NoManageResolvConf\":false,\"NoManageHostname\":false,\"NoManageHosts\":false},\"Containers\":[{\"Id\":\"$einfra\",\"Name\":\"${ename}-infra\",\"State\":\"$state\"}],\"NumContainers\":1,\"ExecutionMode\":\"host-metadata\",\"SharedNamespaces\":[],\"Notes\":\"host-metadata pod lifecycle only; shared guest kernel namespaces are not yet wired\"}"
+}
+
 priv fn pressure_tag(lvl: u32) -> HostPressure {
     if (lvl >= 2) {
         .Critical
@@ -1680,6 +1802,100 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             push_event(mut st, "volume", "destroy", vname.clone(), vname)
             return http_resp("204 No Content", "text/plain", "")
         }
+    }
+
+    // --- Libpod Pods (host-metadata lifecycle) ---
+    if (path == "/libpod/pods/create" && method == "POST") {
+        if (st.pods.len() >= MAX_PODS) {
+            return json_err("507 Insufficient Storage", "pod limit reached")
+        }
+        let seq = st.next_seq
+        let default_name = "ba-pod-$seq"
+        let name = extract_json_str(body, "name", extract_json_str(body, "Name", default_name))
+        if (!is_safe_name(name)) {
+            return json_err("400 Bad Request", "invalid pod name")
+        }
+        if (find_pod_idx(st, name).is_some()) {
+            return json_err("409 Conflict", "pod name already in use: $name")
+        }
+        let hostname = extract_json_str(body, "hostname", name.clone())
+        if (!is_safe_name(hostname)) {
+            return json_err("400 Bad Request", "invalid pod hostname")
+        }
+        st.next_seq += 1
+        let id = format_pod_id(seq, "ba0d")
+        let infra_id = format_pod_id(seq, "ba1f")
+        let labels = extract_libpod_labels(body)
+        st.pods.push(PodRec {
+            id: id.clone(),
+            name: name.clone(),
+            status: "created",
+            created: 1767050000 + seq,
+            labels: labels,
+            infra_container_id: infra_id,
+            hostname: hostname,
+        })
+        push_event(mut st, "pod", "create", id.clone(), name)
+        return http_resp("201 Created", "application/json", "{\"Id\":\"$id\"}")
+    }
+
+    if (path == "/libpod/pods/json" && method == "GET") {
+        return http_resp("200 OK", "application/json", pods_list_json(st, raw_path))
+    }
+
+    if (path.starts_with("/libpod/pods/")) {
+        let rest = path[13..path.len()].clone()
+        let slash = rest.find("/") catch { NotFound => rest.len() }
+        let target = rest[0..slash].clone()
+        let action = if (slash < rest.len()) { rest[slash..rest.len()].clone() } else { "" }
+        if (!is_safe_name(target)) {
+            return json_err("400 Bad Request", "invalid pod identifier")
+        }
+        let .Some(i) = find_pod_idx(st, target) else {
+            return json_err("404 Not Found", "no such pod: $target")
+        }
+        if (action == "/exists" && method == "GET") {
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (action == "/json" && method == "GET") {
+            return http_resp("200 OK", "application/json", pod_inspect_json(st.pods[i]))
+        }
+        if (action == "/start" && method == "POST") {
+            if (st.pods[i].status == "running") {
+                return http_resp("304 Not Modified", "text/plain", "")
+            }
+            st.pods[i].status = "running"
+            let pid = st.pods[i].id.clone()
+            let pname = st.pods[i].name.clone()
+            push_event(mut st, "pod", "start", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        if (action == "/stop" && method == "POST") {
+            if (st.pods[i].status == "stopped") {
+                return http_resp("304 Not Modified", "text/plain", "")
+            }
+            st.pods[i].status = "stopped"
+            let pid = st.pods[i].id.clone()
+            let pname = st.pods[i].name.clone()
+            push_event(mut st, "pod", "stop", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        if (action == "" && method == "DELETE") {
+            let force = is_query_true(raw_path, "force")
+            let pname = st.pods[i].name.clone()
+            if (st.pods[i].status == "running" && !force) {
+                return json_err("409 Conflict", "cannot remove running pod $pname without force=true")
+            }
+            let pid = st.pods[i].id.clone()
+            try {
+                let _ = st.pods.remove(i)?
+            } catch {
+                std.NotFound { .. } => ()
+            }
+            push_event(mut st, "pod", "remove", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        return json_err("404 Not Found", "unsupported pod endpoint: $action")
     }
 
     if (path == "/events" && method == "GET") {
@@ -2438,7 +2654,7 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     }
     let is_mutation = (method == "POST" || method == "DELETE") &&
         (response.contains(" 201 Created\r\n") || response.contains(" 204 No Content\r\n") ||
-         (path.ends_with("/prune") && response.contains(" 200 OK\r\n")))
+         ((path.ends_with("/prune") || path.starts_with("/libpod/pods/")) && response.contains(" 200 OK\r\n")))
     if (state_path.len() > 0 && is_mutation) {
         let tsv = serialize_state(st)
         std.sys.Fs.write_atomic(state_path, std.bytes.of_str(tsv).view_of()) catch {
