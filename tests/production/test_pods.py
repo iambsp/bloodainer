@@ -517,6 +517,78 @@ class Contract(unittest.TestCase):
         finally:
             self._stop_daemon(proc)
 
+    def test_wave19_pod_prune_kill_restart_and_cli(self) -> None:
+        ba_bin = os.environ.get("BLOODAINER_BIN", "").strip()
+        self.assertTrue(
+            ba_bin and Path(ba_bin).is_file() and os.access(ba_bin, os.X_OK),
+            "BLOODAINER_BIN must point to an executable signed bloodainer binary",
+        )
+        scratch = Path(tempfile.mkdtemp(prefix="ba-pods-w19-"))
+        self.addCleanup(lambda: shutil.rmtree(scratch, ignore_errors=True))
+        os.chmod(scratch, 0o700)
+
+        sock_path = scratch / "podman.sock"
+        state_path = scratch / "state.tsv"
+        proc = self._start_daemon(ba_bin, sock_path, state_path)
+        try:
+            # Missing pod -> 404
+            code, _ = _request(sock_path, "POST", "/v5.0.0/libpod/pods/missing/kill")
+            self.assertEqual(code, 404)
+            code, _ = _request(sock_path, "POST", "/v5.0.0/libpod/pods/missing/restart")
+            self.assertEqual(code, 404)
+
+            # Create two pods
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/create", {"name": "w19-p-run"})
+            self.assertEqual(code, 201, raw)
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/create", {"name": "w19-p-idle"})
+            self.assertEqual(code, 201, raw)
+
+            # Kill on non-running pod -> 409
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/w19-p-idle/kill")
+            self.assertEqual(code, 409, raw)
+
+            # Restart sets running
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/w19-p-run/restart")
+            self.assertEqual(code, 200, raw)
+            code, raw = _request(sock_path, "GET", "/v5.0.0/libpod/pods/w19-p-run/json")
+            self.assertEqual(code, 200, raw)
+            self.assertEqual(json.loads(raw)["State"], "Running")
+
+            # Kill on running pod -> 200, stopped
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/w19-p-run/kill")
+            self.assertEqual(code, 200, raw)
+            code, raw = _request(sock_path, "GET", "/v5.0.0/libpod/pods/w19-p-run/json")
+            self.assertEqual(code, 200, raw)
+            self.assertEqual(json.loads(raw)["State"], "Stopped")
+
+            # Start w19-p-run so prune keeps it and removes w19-p-idle
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/w19-p-run/start")
+            self.assertEqual(code, 200, raw)
+            code, raw = _request(sock_path, "POST", "/v5.0.0/libpod/pods/prune")
+            self.assertEqual(code, 200, raw)
+            pruned = json.loads(raw)
+            self.assertEqual(len(pruned), 1)
+            code, _ = _request(sock_path, "GET", "/v5.0.0/libpod/pods/w19-p-run/exists")
+            self.assertEqual(code, 204)
+            code, _ = _request(sock_path, "GET", "/v5.0.0/libpod/pods/w19-p-idle/exists")
+            self.assertEqual(code, 404)
+
+            # Real arm64 podman 6.2.1 CLI smoke for pod kill, restart, prune
+            podman_bin = Path("/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman")
+            if podman_bin.is_file():
+                url = f"unix://{sock_path}"
+                base = [str(podman_bin), "--url", url, "pod"]
+                r = subprocess.run([*base, "restart", "w19-p-run"], capture_output=True, text=True, timeout=10)
+                self.assertEqual(r.returncode, 0, f"pod restart failed: {r.stderr}")
+                r = subprocess.run([*base, "kill", "w19-p-run"], capture_output=True, text=True, timeout=10)
+                self.assertEqual(r.returncode, 0, f"pod kill failed: {r.stderr}")
+                r = subprocess.run([*base, "prune", "-f"], capture_output=True, text=True, timeout=10)
+                self.assertEqual(r.returncode, 0, f"pod prune failed: {r.stderr}")
+                code, _ = _request(sock_path, "GET", "/v5.0.0/libpod/pods/w19-p-run/exists")
+                self.assertEqual(code, 404)
+        finally:
+            self._stop_daemon(proc)
+
 
 if __name__ == "__main__":
     unittest.main()

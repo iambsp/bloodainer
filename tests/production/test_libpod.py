@@ -739,6 +739,289 @@ class Contract(unittest.TestCase):
                     proc.kill()
                     proc.wait()
 
+    def test_wave19_atomic_batch_remove_and_new_routes(self) -> None:
+        ba_bin = _resolve_bloodainer_bin()
+        if ba_bin is None:
+            self.skipTest("bloodainer binary not available")
+
+        with tempfile.TemporaryDirectory(prefix="ba-w19-libpod-") as tmp:
+            os.chmod(tmp, 0o700)
+            sock = os.path.join(tmp, "podman.sock")
+            state = os.path.join(tmp, "state.tsv")
+            proc = subprocess.Popen(
+                [str(ba_bin), "docker-api", sock, state],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                _wait_for_daemon(sock)
+
+                # --- 1. Atomic batch DELETE /libpod/images/remove (P3 #1) ---
+                tag_unused = "w19-unused:v1"
+                tag_used = "w19-used:v1"
+                tar_unused = _make_minimal_oci_tar(tag_unused, b"w19-unused\n")
+                tar_used = _make_minimal_oci_tar(tag_used, b"w19-used\n")
+
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/images/load", tar_unused)
+                self.assertEqual(st, 200, body)
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/images/load", tar_used)
+                self.assertEqual(st, 200, body)
+
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/containers/create?name=w19-holder",
+                    {"Image": tag_used},
+                )
+                self.assertEqual(st, 201, body)
+
+                # Batch remove with unused FIRST and in-use SECOND must return 409
+                # WITHOUT deleting the earlier unused image!
+                enc_unused = quote(tag_unused, safe="")
+                enc_used = quote(tag_used, safe="")
+                st, _, body = _api_req(
+                    sock,
+                    "DELETE",
+                    f"/v5.0.0/libpod/images/remove?images={enc_unused}&images={enc_used}",
+                )
+                self.assertEqual(st, 409, body)
+
+                st, _, _ = _api_req(sock, "GET", f"/libpod/images/{enc_unused}/exists")
+                self.assertEqual(st, 204, "unused image must be preserved on atomic 409")
+                st, _, _ = _api_req(sock, "GET", f"/libpod/images/{enc_used}/exists")
+                self.assertEqual(st, 204, "in-use image must still exist")
+
+                # Batch remove with nonexistent second image must return 404 and preserve first
+                st, _, body = _api_req(
+                    sock,
+                    "DELETE",
+                    f"/v5.0.0/libpod/images/remove?images={enc_unused}&images=no-such:v1",
+                )
+                self.assertEqual(st, 404, body)
+                st, _, _ = _api_req(sock, "GET", f"/libpod/images/{enc_unused}/exists")
+                self.assertEqual(st, 204)
+
+                # --- 2. Container restart, rename, pause, unpause, prune ---
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/missing-ctr/restart")
+                self.assertEqual(st, 404)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/%2e%2e/restart")
+                self.assertEqual(st, 400)
+
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/containers/create?name=w19-ctr",
+                    {"Image": "alpine:latest"},
+                )
+                self.assertEqual(st, 201, body)
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/containers/create?name=w19-stopped",
+                    {"Image": "alpine:latest"},
+                )
+                self.assertEqual(st, 201, body)
+
+                # Restart created -> running (idempotent)
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/containers/w19-ctr/restart")
+                self.assertEqual(st, 204, body)
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/containers/w19-ctr/restart")
+                self.assertEqual(st, 204, body)
+                st, _, body = _api_req(sock, "GET", "/containers/w19-ctr/json")
+                self.assertEqual(st, 200, body)
+                self.assertEqual(json.loads(body)["State"]["Status"], "running")
+
+                # Rename validation (404, 400, 409, 204)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/missing/rename?name=new")
+                self.assertEqual(st, 404)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/w19-ctr/rename?name=../evil")
+                self.assertEqual(st, 400)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/w19-ctr/rename?name=w19-holder")
+                self.assertEqual(st, 409)
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/containers/w19-ctr/rename?name=w19-renamed")
+                self.assertEqual(st, 204, body)
+                st, _, _ = _api_req(sock, "GET", "/libpod/containers/w19-ctr/exists")
+                self.assertEqual(st, 404)
+                st, _, _ = _api_req(sock, "GET", "/libpod/containers/w19-renamed/exists")
+                self.assertEqual(st, 204)
+
+                # Pause / unpause (404, 409 wrong state, 501 freezer unavailable)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/missing/pause")
+                self.assertEqual(st, 404)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/w19-stopped/pause")
+                self.assertEqual(st, 409)
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/containers/w19-renamed/pause")
+                self.assertEqual(st, 501, body)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/missing/unpause")
+                self.assertEqual(st, 404)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/containers/w19-renamed/unpause")
+                self.assertEqual(st, 409)
+
+                # Container prune removes stopped/created, skips running
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/containers/prune")
+                self.assertEqual(st, 200, body)
+                pruned = json.loads(body)
+                self.assertEqual(len(pruned), 2)
+                st, _, _ = _api_req(sock, "GET", "/libpod/containers/w19-renamed/exists")
+                self.assertEqual(st, 204)
+                st, _, _ = _api_req(sock, "GET", "/libpod/containers/w19-stopped/exists")
+                self.assertEqual(st, 404)
+
+                # --- 3. Image untag, history, search ---
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    f"/v5.0.0/libpod/images/{enc_unused}/tag?repo=w19-alias&tag=t1",
+                )
+                self.assertEqual(st, 201, body)
+                st, _, _ = _api_req(sock, "POST", "/v5.0.0/libpod/images/missing/untag?repo=r&tag=t")
+                self.assertEqual(st, 404)
+                st, _, _ = _api_req(sock, "POST", f"/v5.0.0/libpod/images/{enc_unused}/untag?repo=../bad&tag=t")
+                self.assertEqual(st, 400)
+                st, _, _ = _api_req(sock, "POST", f"/v5.0.0/libpod/images/{enc_unused}/untag")
+                self.assertEqual(st, 400)
+                st, _, _ = _api_req(sock, "POST", f"/v5.0.0/libpod/images/{enc_unused}/untag?repo=w19-alias&tag=nope")
+                self.assertEqual(st, 404)
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    f"/v5.0.0/libpod/images/{enc_unused}/untag?repo=w19-alias&tag=t1",
+                )
+                self.assertEqual(st, 200, body)
+                st, _, _ = _api_req(sock, "GET", f"/libpod/images/{enc_unused}/exists")
+                self.assertEqual(st, 204)
+                st, _, _ = _api_req(sock, "GET", "/libpod/images/w19-alias%3At1/exists")
+                self.assertEqual(st, 404)
+
+                # History
+                st, _, _ = _api_req(sock, "GET", "/v5.0.0/libpod/images/missing/history")
+                self.assertEqual(st, 404)
+                st, _, body = _api_req(sock, "GET", f"/v5.0.0/libpod/images/{enc_unused}/history")
+                self.assertEqual(st, 200, body)
+                hist = json.loads(body)
+                self.assertIsInstance(hist, list)
+                self.assertGreaterEqual(len(hist), 1)
+                self.assertIn("id", hist[0])
+                self.assertIn("size", hist[0])
+                self.assertIn("created_by", hist[0])
+
+                # Search -> honest 501 offline
+                st, _, body = _api_req(sock, "GET", "/v5.0.0/libpod/images/search?term=alpine")
+                self.assertEqual(st, 501, body)
+
+                # --- 4. System prune (default keeps volumes/networks; flags prune them) ---
+                st, _, body = _api_req(sock, "POST", "/containers/create?name=w19-sys-stop", {"Image": "alpine:latest"})
+                self.assertEqual(st, 201, body)
+                st, _, body = _api_req(sock, "POST", "/libpod/volumes/create", {"Name": "w19-vol"})
+                self.assertEqual(st, 201, body)
+                st, _, body = _api_req(sock, "POST", "/libpod/networks/create", {"name": "w19-net"})
+                self.assertEqual(st, 201, body)
+
+                # Untag sole tag of w19-unused so it becomes dangling
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    f"/v5.0.0/libpod/images/{enc_unused}/untag?repo=w19-unused&tag=v1",
+                )
+                self.assertEqual(st, 200, body)
+
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/system/prune")
+                self.assertEqual(st, 200, body)
+                sys_report = json.loads(body)
+                self.assertEqual(len(sys_report["ContainerPruneReports"]), 1)
+                self.assertEqual(len(sys_report["ImagePruneReports"]), 1)
+                self.assertEqual(len(sys_report["NetworkPruneReports"]), 0)
+                self.assertEqual(len(sys_report["VolumePruneReports"]), 0)
+                st, _, _ = _api_req(sock, "GET", "/libpod/volumes/w19-vol/exists")
+                self.assertEqual(st, 204)
+                st, _, _ = _api_req(sock, "GET", "/libpod/networks/w19-net/exists")
+                self.assertEqual(st, 204)
+
+                # With volumes=true&networks=true
+                st, _, body = _api_req(
+                    sock,
+                    "POST",
+                    "/v5.0.0/libpod/system/prune?volumes=true&networks=true&all=true",
+                )
+                self.assertEqual(st, 200, body)
+                sys_report2 = json.loads(body)
+                self.assertEqual(len(sys_report2["NetworkPruneReports"]), 1)
+                self.assertEqual(len(sys_report2["VolumePruneReports"]), 1)
+
+                # --- 5. Generate Kube (404, 400, pod + container round-trip with play/kube) ---
+                st, _, _ = _api_req(sock, "GET", "/v5.0.0/libpod/generate/missing/kube")
+                self.assertEqual(st, 404)
+                st, _, _ = _api_req(sock, "GET", "/v5.0.0/libpod/generate/%2e%2e/kube")
+                self.assertEqual(st, 400)
+
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/pods/create", {"name": "w19-gen-pod"})
+                self.assertEqual(st, 201, body)
+                st, _, yaml_body = _api_req(sock, "GET", "/v5.0.0/libpod/generate/w19-gen-pod/kube")
+                self.assertEqual(st, 200, yaml_body)
+                self.assertIn("kind: Pod", yaml_body)
+                self.assertIn("w19-gen-pod", yaml_body)
+
+                # Round-trip with play/kube
+                st, _, _ = _api_req(sock, "DELETE", "/v5.0.0/libpod/pods/w19-gen-pod")
+                self.assertEqual(st, 200)
+                st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/play/kube", yaml_body.encode("utf-8"))
+                self.assertEqual(st, 200, body)
+                st, _, _ = _api_req(sock, "GET", "/libpod/pods/w19-gen-pod/exists")
+                self.assertEqual(st, 204)
+
+                # Generate kube for container
+                st, _, ctr_yaml = _api_req(sock, "GET", "/v5.0.0/libpod/generate/w19-renamed/kube")
+                self.assertEqual(st, 200, ctr_yaml)
+                self.assertIn("kind: Pod", ctr_yaml)
+                self.assertIn("w19-renamed", ctr_yaml)
+
+                # --- 6. Real arm64 podman 6.2.1 CLI smoke ---
+                podman_bin = Path("/tmp/ba-ge.SRLeoH/client-tools/podman-6.2.1/usr/bin/podman")
+                if podman_bin.is_file():
+                    url = f"unix://{sock}"
+                    # Reload an image for image history/untag smoke (previous all=true prune removed unused images)
+                    st, _, body = _api_req(sock, "POST", "/v5.0.0/libpod/images/load", tar_used)
+                    self.assertEqual(st, 200, body)
+
+                    r = subprocess.run(
+                        [str(podman_bin), "--url", url, "generate", "kube", "w19-gen-pod"],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(r.returncode, 0, f"generate kube failed: {r.stderr}")
+                    self.assertIn("kind: Pod", r.stdout)
+
+                    r = subprocess.run(
+                        [str(podman_bin), "--url", url, "image", "history", tag_used],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(r.returncode, 0, f"image history failed: {r.stderr}")
+
+                    r = subprocess.run(
+                        [str(podman_bin), "--url", url, "image", "search", "alpine"],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertNotEqual(r.returncode, 0, "offline search must fail honestly")
+                    self.assertIn("501", r.stderr + r.stdout) if "501" in (r.stderr + r.stdout) else self.assertIn("offline", (r.stderr + r.stdout).lower())
+
+                    r = subprocess.run(
+                        [str(podman_bin), "--url", url, "system", "prune", "-f"],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(r.returncode, 0, f"system prune failed: {r.stderr}")
+
+                    r = subprocess.run(
+                        [str(podman_bin), "--url", url, "container", "prune", "-f"],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(r.returncode, 0, f"container prune failed: {r.stderr}")
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+
 
 if __name__ == "__main__":
     unittest.main()
