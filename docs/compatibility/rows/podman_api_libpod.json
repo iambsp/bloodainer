@@ -18,19 +18,19 @@
       "id": "DELETE /libpod/containers/{name}",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:4270 (runtime-mode only)"
+      "evidence": "docker_api.blood:4621 (runtime-mode only)"
     },
     {
       "id": "DELETE /libpod/images/remove",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:2055 (handler present via rest == \"remove\" and ?images= query param; not exercised in test_libpod.py)"
+      "evidence": "docker_api.blood:2197 (handler present via rest == \"remove\" and ?images= query param; not exercised in test_libpod.py)"
     },
     {
       "id": "DELETE /libpod/images/{name}",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2055; tests/production/test_libpod.py:523-544,566-571"
+      "evidence": "docker_api.blood:2197; tests/production/test_libpod.py:523-544,566-571"
     },
     {
       "id": "DELETE /libpod/manifests/{name}",
@@ -42,19 +42,19 @@
       "id": "DELETE /libpod/networks/{name}",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2241; tests/production/test_libpod.py:415-417"
+      "evidence": "docker_api.blood:2398; tests/production/test_libpod.py:415-417"
     },
     {
       "id": "DELETE /libpod/play/kube",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2526; tests/production/test_libpod.py:642-652 (host-metadata Pod MVP)"
+      "evidence": "docker_api.blood:2691; tests/production/test_libpod.py:642-652 (host-metadata Pod MVP)"
     },
     {
       "id": "DELETE /libpod/pods/{name}",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2507; tests/production/test_pods.py:241-242,285-286,305-306 (host-metadata)"
+      "evidence": "docker_api.blood:2672; tests/production/test_pods.py:241-242,285-286,305-306 (host-metadata)"
     },
     {
       "id": "DELETE /libpod/quadlets",
@@ -78,13 +78,13 @@
       "id": "DELETE /libpod/volumes/{name}",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2389; tests/production/test_libpod.py:278-279"
+      "evidence": "docker_api.blood:2546; tests/production/test_libpod.py:278-279"
     },
     {
       "id": "GET /libpod/_ping",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:1641; tests/production/test_libpod.py:182-191"
+      "evidence": "docker_api.blood:1783; tests/production/test_libpod.py:182-191"
     },
     {
       "id": "GET /libpod/artifacts/json",
@@ -108,7 +108,7 @@
       "id": "GET /libpod/containers/json",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:3907 (runtime-mode only; 501 in control-plane verified by test_libpod.py:294)"
+      "evidence": "docker_api.blood:4258 (runtime-mode only; 501 in control-plane verified by test_libpod.py:294)"
     },
     {
       "id": "GET /libpod/containers/showmounted",
@@ -138,7 +138,7 @@
       "id": "GET /libpod/containers/{name}/exists",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:1815; tests/production/test_libpod.py:314,326-331"
+      "evidence": "docker_api.blood:1957; tests/production/test_libpod.py:314,326-331"
     },
     {
       "id": "GET /libpod/containers/{name}/export",
@@ -156,37 +156,37 @@
       "id": "GET /libpod/containers/{name}/json",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:4250 (runtime-mode only)"
+      "evidence": "docker_api.blood:4601 (runtime-mode only)"
     },
     {
       "id": "GET /libpod/containers/{name}/logs",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:4243 (runtime-mode only)"
+      "evidence": "docker_api.blood:4594 (runtime-mode only)"
     },
     {
       "id": "GET /libpod/containers/{name}/stats",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:1822; tests/production/test_libpod.py:581-606 (400/404/409 verified; running returns 501, no live guest container stats)"
+      "evidence": "docker_api.blood:1964; tests/production/test_libpod.py:581-606 (400/404/409 verified; running returns 501, no live guest container stats)"
     },
     {
       "id": "GET /libpod/containers/{name}/top",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:1822; tests/production/test_libpod.py:581-606 (400/404/409 verified; running returns 501, no live guest process table)"
+      "evidence": "docker_api.blood:1964; tests/production/test_libpod.py:581-606 (400/404/409 verified; running returns 501, no live guest process table)"
     },
     {
       "id": "GET /libpod/events",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2578; tests/production/test_libpod.py:434-438"
+      "evidence": "docker_api.blood:2747; tests/production/test_libpod.py:434-438"
     },
     {
       "id": "GET /libpod/exec/{id}/json",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:4455 (runtime-mode only)"
+      "evidence": "docker_api.blood:4806 (runtime-mode only)"
     },
     {
       "id": "GET /libpod/generate/kube",
@@ -210,7 +210,7 @@
       "id": "GET /libpod/images/json",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:1951; tests/production/test_libpod.py:217-219,479-484,514-520"
+      "evidence": "docker_api.blood:2093; tests/production/test_libpod.py:217-219,479-484,514-520"
     },
     {
       "id": "GET /libpod/images/search",
@@ -228,13 +228,13 @@
       "id": "GET /libpod/images/{name}/exists",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:3390; tests/production/test_libpod.py:223,305,511-512"
+      "evidence": "docker_api.blood:3559; tests/production/test_libpod.py:223,305,511-512"
     },
     {
       "id": "GET /libpod/images/{name}/get",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:3403; tests/production/test_libpod.py:224,306"
+      "evidence": "docker_api.blood:3572; tests/production/test_libpod.py:224,306"
     },
     {
       "id": "GET /libpod/images/{name}/history",
@@ -246,7 +246,7 @@
       "id": "GET /libpod/images/{name}/json",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:3399; tests/production/test_libpod.py:222,304"
+      "evidence": "docker_api.blood:3568; tests/production/test_libpod.py:222,304"
     },
     {
       "id": "GET /libpod/images/{name}/resolve",
@@ -264,7 +264,7 @@
       "id": "GET /libpod/info",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:1699; tests/production/test_libpod.py:205-214"
+      "evidence": "docker_api.blood:1841; tests/production/test_libpod.py:205-214"
     },
     {
       "id": "GET /libpod/manifests/{name}/exists",
@@ -282,25 +282,25 @@
       "id": "GET /libpod/networks/json",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2135; tests/production/test_libpod.py:334-337"
+      "evidence": "docker_api.blood:2292; tests/production/test_libpod.py:334-337"
     },
     {
       "id": "GET /libpod/networks/{name}/exists",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2220; tests/production/test_libpod.py:354-359"
+      "evidence": "docker_api.blood:2377; tests/production/test_libpod.py:354-359"
     },
     {
       "id": "GET /libpod/networks/{name}/json",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2223; tests/production/test_libpod.py:361-365"
+      "evidence": "docker_api.blood:2380; tests/production/test_libpod.py:361-365"
     },
     {
       "id": "GET /libpod/pods/json",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2466; tests/production/test_pods.py:171-173,203-215 (host-metadata, RFC3339 UTC Created)"
+      "evidence": "docker_api.blood:2631; tests/production/test_pods.py:171-173,203-215 (host-metadata, RFC3339 UTC Created)"
     },
     {
       "id": "GET /libpod/pods/stats",
@@ -312,13 +312,13 @@
       "id": "GET /libpod/pods/{name}/exists",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2481; tests/production/test_pods.py:193-196,291-292 (host-metadata)"
+      "evidence": "docker_api.blood:2646; tests/production/test_pods.py:193-196,291-292 (host-metadata)"
     },
     {
       "id": "GET /libpod/pods/{name}/json",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2484; tests/production/test_pods.py:219-232 (host-metadata, RFC3339 UTC Created, SharedNamespaces=[])"
+      "evidence": "docker_api.blood:2649; tests/production/test_pods.py:219-232 (host-metadata, RFC3339 UTC Created, SharedNamespaces=[])"
     },
     {
       "id": "GET /libpod/pods/{name}/top",
@@ -366,25 +366,25 @@
       "id": "GET /libpod/system/df",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:1713; tests/production/test_libpod.py:426-432"
+      "evidence": "docker_api.blood:1855; tests/production/test_libpod.py:426-432"
     },
     {
       "id": "GET /libpod/version",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:1691; tests/production/test_libpod.py:194-202"
+      "evidence": "docker_api.blood:1833; tests/production/test_libpod.py:194-202"
     },
     {
       "id": "GET /libpod/volumes/json",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2303; tests/production/test_libpod.py:243-245"
+      "evidence": "docker_api.blood:2460; tests/production/test_libpod.py:243-245"
     },
     {
       "id": "GET /libpod/volumes/{name}/exists",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2373; tests/production/test_libpod.py:258-260,270-272"
+      "evidence": "docker_api.blood:2530; tests/production/test_libpod.py:258-260,270-272"
     },
     {
       "id": "GET /libpod/volumes/{name}/export",
@@ -396,7 +396,7 @@
       "id": "GET /libpod/volumes/{name}/json",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2380; tests/production/test_libpod.py:262-268,274-276,300-301"
+      "evidence": "docker_api.blood:2537; tests/production/test_libpod.py:262-268,274-276,300-301"
     },
     {
       "id": "POST /libpod/artifacts/add",
@@ -426,7 +426,7 @@
       "id": "POST /libpod/build",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:3350 (handler present; not exercised in test_libpod.py)"
+      "evidence": "docker_api.blood:3519 (handler present; not exercised in test_libpod.py)"
     },
     {
       "id": "POST /libpod/commit",
@@ -438,19 +438,19 @@
       "id": "POST /libpod/containers/create",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:3904 (runtime-mode only; not exercised in test_libpod.py)"
+      "evidence": "docker_api.blood:4255 (runtime-mode only; not exercised in test_libpod.py)"
     },
     {
       "id": "POST /libpod/containers/prune",
       "kind": "method_path_libpod",
       "status": "missing",
-      "evidence": "docker_api.blood:3927 (returns 501 Not Implemented in runtime mode)"
+      "evidence": "docker_api.blood:4278 (returns 501 Not Implemented in runtime mode)"
     },
     {
       "id": "POST /libpod/containers/{name}/attach",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:3941 (runtime-mode only; 501 in control-plane at docker_api.blood:3426)"
+      "evidence": "docker_api.blood:4292 (runtime-mode only; 501 in control-plane at docker_api.blood:3595)"
     },
     {
       "id": "POST /libpod/containers/{name}/checkpoint",
@@ -462,7 +462,7 @@
       "id": "POST /libpod/containers/{name}/exec",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:4312 (runtime-mode only)"
+      "evidence": "docker_api.blood:4663 (runtime-mode only)"
     },
     {
       "id": "POST /libpod/containers/{name}/init",
@@ -474,7 +474,7 @@
       "id": "POST /libpod/containers/{name}/kill",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:4231 (runtime-mode only)"
+      "evidence": "docker_api.blood:4582 (runtime-mode only)"
     },
     {
       "id": "POST /libpod/containers/{name}/mount",
@@ -516,13 +516,13 @@
       "id": "POST /libpod/containers/{name}/start",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:3982 (runtime-mode only)"
+      "evidence": "docker_api.blood:4333 (runtime-mode only)"
     },
     {
       "id": "POST /libpod/containers/{name}/stop",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:4231 (runtime-mode only)"
+      "evidence": "docker_api.blood:4582 (runtime-mode only)"
     },
     {
       "id": "POST /libpod/containers/{name}/unmount",
@@ -546,7 +546,7 @@
       "id": "POST /libpod/containers/{name}/wait",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:3961 (runtime-mode only)"
+      "evidence": "docker_api.blood:4312 (runtime-mode only)"
     },
     {
       "id": "POST /libpod/exec/{id}/resize",
@@ -558,7 +558,7 @@
       "id": "POST /libpod/exec/{id}/start",
       "kind": "method_path_libpod",
       "status": "unverified",
-      "evidence": "docker_api.blood:4357 (runtime-mode only; stream framing unit-checked in tests/production/test_exec.py)"
+      "evidence": "docker_api.blood:4708 (runtime-mode only; stream framing unit-checked in tests/production/test_exec.py)"
     },
     {
       "id": "POST /libpod/images/import",
@@ -570,19 +570,19 @@
       "id": "POST /libpod/images/load",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:3356; tests/production/test_libpod.py:230-232,476-477,562-565"
+      "evidence": "docker_api.blood:3525; tests/production/test_libpod.py:230-232,476-477,562-565"
     },
     {
       "id": "POST /libpod/images/prune",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:1963; tests/production/test_libpod.py:547-553,574-578"
+      "evidence": "docker_api.blood:2105; tests/production/test_libpod.py:547-553,574-578"
     },
     {
       "id": "POST /libpod/images/pull",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:3352; tests/production/test_libpod.py:234-240"
+      "evidence": "docker_api.blood:3521; tests/production/test_libpod.py:234-240"
     },
     {
       "id": "POST /libpod/images/scp/{name}",
@@ -600,7 +600,7 @@
       "id": "POST /libpod/images/{name}/tag",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:1999; tests/production/test_libpod.py:487-519"
+      "evidence": "docker_api.blood:2141; tests/production/test_libpod.py:487-519"
     },
     {
       "id": "POST /libpod/images/{name}/untag",
@@ -654,25 +654,25 @@
       "id": "POST /libpod/networks/create",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2142; tests/production/test_libpod.py:339-352"
+      "evidence": "docker_api.blood:2299; tests/production/test_libpod.py:339-352"
     },
     {
       "id": "POST /libpod/networks/prune",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2172; tests/production/test_libpod.py:419-423"
+      "evidence": "docker_api.blood:2329; tests/production/test_libpod.py:419-423"
     },
     {
       "id": "POST /libpod/networks/{name}/connect",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2226; tests/production/test_libpod.py:367-373,399-405"
+      "evidence": "docker_api.blood:2383; tests/production/test_libpod.py:367-373,399-405"
     },
     {
       "id": "POST /libpod/networks/{name}/disconnect",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2226; tests/production/test_libpod.py:375-381,407-413"
+      "evidence": "docker_api.blood:2383; tests/production/test_libpod.py:375-381,407-413"
     },
     {
       "id": "POST /libpod/networks/{name}/update",
@@ -684,13 +684,13 @@
       "id": "POST /libpod/play/kube",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2526; tests/production/test_libpod.py:623-639,656-673 (host-metadata Pod MVP; Deployment returns 501)"
+      "evidence": "docker_api.blood:2691; tests/production/test_libpod.py:623-639,656-673 (host-metadata Pod MVP; Deployment returns 501)"
     },
     {
       "id": "POST /libpod/pods/create",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2432; tests/production/test_pods.py:176-200 (host-metadata, no shared guest namespaces)"
+      "evidence": "docker_api.blood:2589; tests/production/test_pods.py:176-200 (host-metadata, no shared guest namespaces)"
     },
     {
       "id": "POST /libpod/pods/prune",
@@ -720,13 +720,13 @@
       "id": "POST /libpod/pods/{name}/start",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2487; tests/production/test_pods.py:235-238,295-296 (host-metadata)"
+      "evidence": "docker_api.blood:2652; tests/production/test_pods.py:235-238,295-296 (host-metadata)"
     },
     {
       "id": "POST /libpod/pods/{name}/stop",
       "kind": "method_path_libpod",
       "status": "mock_control_plane",
-      "evidence": "docker_api.blood:2497; tests/production/test_pods.py:270-273,297-298 (host-metadata)"
+      "evidence": "docker_api.blood:2662; tests/production/test_pods.py:270-273,297-298 (host-metadata)"
     },
     {
       "id": "POST /libpod/pods/{name}/unpause",
@@ -762,13 +762,13 @@
       "id": "POST /libpod/volumes/create",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2322; tests/production/test_libpod.py:247-256,282-286"
+      "evidence": "docker_api.blood:2479; tests/production/test_libpod.py:247-256,282-286"
     },
     {
       "id": "POST /libpod/volumes/prune",
       "kind": "method_path_libpod",
       "status": "live_verified",
-      "evidence": "docker_api.blood:2342; tests/production/test_libpod.py:288-291"
+      "evidence": "docker_api.blood:2499; tests/production/test_libpod.py:288-291"
     },
     {
       "id": "POST /libpod/volumes/{name}/import",

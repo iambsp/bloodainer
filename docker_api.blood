@@ -1354,6 +1354,7 @@ priv fn parse_kube_pod_yaml(raw: str) -> Result<str, str> {
     let kind = ""
     let pod_name = ""
     let section = ""
+    let metadata_child_indent: u64 = 0
     let in_containers = false
     let containers_indent: u64 = 0
     let container_count: u64 = 0
@@ -1380,6 +1381,7 @@ priv fn parse_kube_pod_yaml(raw: str) -> Result<str, str> {
             in_containers = false
             if (trimmed == "metadata:") {
                 section = "metadata"
+                metadata_child_indent = 0
             } else if (trimmed == "spec:") {
                 section = "spec"
             } else if (trimmed.starts_with("kind:")) {
@@ -1394,7 +1396,10 @@ priv fn parse_kube_pod_yaml(raw: str) -> Result<str, str> {
                 return .Err("400:invalid YAML syntax")
             }
         } else if (section == "metadata") {
-            if (trimmed.starts_with("name:")) {
+            if (metadata_child_indent == 0) {
+                metadata_child_indent = indent
+            }
+            if (indent == metadata_child_indent && trimmed.starts_with("name:")) {
                 pod_name = yaml_unquote(trimmed[5..trimmed.len()].clone())
             }
         } else if (section == "spec") {
@@ -1766,7 +1771,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     // Reject raw AND percent-encoded path traversal (`%2e%2e`, `%5c`, `%2f`, `%00`).
     let is_image_route = path.starts_with("/images/") || path.starts_with("/libpod/images/")
-    if (if (is_image_route) { has_image_path_traversal(path) } else { has_path_traversal(path) }) {
+    if (if (is_image_route) { has_image_path_traversal(raw_path) } else { has_path_traversal(path) }) {
         return json_err("400 Bad Request", "invalid path traversal sequence")
     }
 
@@ -2190,80 +2195,95 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             return http_resp("201 Created", "application/json", "")
         }
         if (method == "DELETE" && rest.len() > 0 && rest != "json" && rest != "pull" && rest != "load" && rest != "prune") {
-            let target = if (rest == "remove") {
-                api_url_value(extract_query_param(raw_path, "images", ""))
+            let raw_targets = if (rest == "remove") {
+                extract_query_params(raw_path, "images")
             } else {
-                api_url_value(rest)
+                let single = Vec.new<str>()
+                single.push(rest.clone())
+                single
             }
-            if (target.len() == 0 || target.contains("..") || target.contains("\\")) {
+            if (raw_targets.len() == 0) {
                 return json_err("400 Bad Request", "invalid image name")
             }
-            let .Some(found) = resolve_stored_image(st, target) else {
-                return json_err("404 Not Found", "no such local image: $target")
+            let targets = Vec.new<str>()
+            for raw_t in raw_targets {
+                let target = api_url_value(raw_t)
+                if (target.len() == 0 || target.contains("..") || target.contains("\\")) {
+                    return json_err("400 Bad Request", "invalid image name")
+                }
+                if (resolve_stored_image(st, target).is_none()) {
+                    return json_err("404 Not Found", "no such local image: $target")
+                }
+                targets.push(target)
             }
             let force = is_query_true(raw_path, "force")
-            let target_tag = stored_tag(target)
-            let target_key = stored_name_key(target)
-            let exact_tag_match = false
-            let all_tags = Vec.new<str>()
-            let sample_rec = ImageRec { id: found.digest.clone(), repo_tag: "", config_id: "", registry_digest: "", size_bytes: 0 }
-            let have_sample = false
-            for rec in st.images {
-                if (rec.id == found.digest) {
-                    if (!have_sample) {
-                        sample_rec = ImageRec {
+            let deleted = Vec.new<str>()
+            let untagged = Vec.new<str>()
+            for target in targets {
+                let .Some(found) = resolve_stored_image(st, target) else {
+                    continue
+                }
+                let target_tag = stored_tag(target)
+                let target_key = stored_name_key(target)
+                let exact_tag_match = false
+                let all_tags = Vec.new<str>()
+                let sample_rec = ImageRec { id: found.digest.clone(), repo_tag: "", config_id: "", registry_digest: "", size_bytes: 0 }
+                let have_sample = false
+                for rec in st.images {
+                    if (rec.id == found.digest) {
+                        if (!have_sample) {
+                            sample_rec = ImageRec {
+                                id: rec.id.clone(),
+                                repo_tag: rec.repo_tag.clone(),
+                                config_id: rec.config_id.clone(),
+                                registry_digest: rec.registry_digest.clone(),
+                                size_bytes: rec.size_bytes,
+                            }
+                            have_sample = true
+                        }
+                        all_tags.push(rec.repo_tag.clone())
+                        if (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key) {
+                            exact_tag_match = true
+                        }
+                    }
+                }
+                let in_use = if (exact_tag_match) {
+                    let single = Vec.new<str>()
+                    single.push(target_tag.clone())
+                    image_in_use(st, found.digest, sample_rec.config_id, single)
+                } else {
+                    image_in_use(st, found.digest, sample_rec.config_id, all_tags)
+                }
+                if (in_use && !force) {
+                    return json_err("409 Conflict", "image is used by container: $target")
+                }
+                let kept = Vec.new<ImageRec>()
+                let remaining_for_digest: u64 = 0
+                for rec in st.images {
+                    let remove_this = if (exact_tag_match) {
+                        rec.id == found.digest && (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key)
+                    } else {
+                        rec.id == found.digest
+                    }
+                    if (remove_this) {
+                        untagged.push(rec.repo_tag.clone())
+                    } else {
+                        if (rec.id == found.digest) { remaining_for_digest += 1 }
+                        kept.push(ImageRec {
                             id: rec.id.clone(),
                             repo_tag: rec.repo_tag.clone(),
                             config_id: rec.config_id.clone(),
                             registry_digest: rec.registry_digest.clone(),
                             size_bytes: rec.size_bytes,
-                        }
-                        have_sample = true
-                    }
-                    all_tags.push(rec.repo_tag.clone())
-                    if (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key) {
-                        exact_tag_match = true
+                        })
                     }
                 }
-            }
-            let in_use = if (exact_tag_match) {
-                let single = Vec.new<str>()
-                single.push(target_tag.clone())
-                image_in_use(st, found.digest, sample_rec.config_id, single)
-            } else {
-                image_in_use(st, found.digest, sample_rec.config_id, all_tags)
-            }
-            if (in_use && !force) {
-                return json_err("409 Conflict", "image is used by container: $target")
-            }
-            let kept = Vec.new<ImageRec>()
-            let untagged = Vec.new<str>()
-            let remaining_for_digest: u64 = 0
-            for rec in st.images {
-                let remove_this = if (exact_tag_match) {
-                    rec.id == found.digest && (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key)
-                } else {
-                    rec.id == found.digest
+                st.images = kept
+                if (remaining_for_digest == 0) {
+                    deleted.push(image_hex_id(sample_rec))
                 }
-                if (remove_this) {
-                    untagged.push(rec.repo_tag.clone())
-                } else {
-                    if (rec.id == found.digest) { remaining_for_digest += 1 }
-                    kept.push(ImageRec {
-                        id: rec.id.clone(),
-                        repo_tag: rec.repo_tag.clone(),
-                        config_id: rec.config_id.clone(),
-                        registry_digest: rec.registry_digest.clone(),
-                        size_bytes: rec.size_bytes,
-                    })
-                }
+                push_event(mut st, "image", "remove", found.digest.clone(), target)
             }
-            st.images = kept
-            let deleted = Vec.new<str>()
-            if (remaining_for_digest == 0) {
-                deleted.push(image_hex_id(sample_rec))
-            }
-            push_event(mut st, "image", "remove", found.digest.clone(), target)
             return http_resp("200 OK", "application/json", "{\"Deleted\":${json_str_array(deleted)},\"Untagged\":${json_str_array(untagged)}}")
         }
     }
@@ -3533,7 +3553,7 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     }
     let body = buf.to_str() catch { _ => return json_err("400 Bad Request", "invalid HTTP body encoding") }
     let is_image_route = path.starts_with("/images/") || path.starts_with("/libpod/images/")
-    if (if (is_image_route) { has_image_path_traversal(path) } else { has_path_traversal(path) }) {
+    if (if (is_image_route) { has_image_path_traversal(raw_path) } else { has_path_traversal(path) }) {
         return json_err("400 Bad Request", "invalid path traversal sequence")
     }
     if (method == "GET" && path.starts_with("/libpod/images/") && path.ends_with("/exists")) {

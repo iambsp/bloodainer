@@ -405,6 +405,14 @@ static void test_bytesmsg_framing_refusals(void) {
     const uint8_t ovf_v[] = {0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02};
     assert(ba_buildkit_bytesmsg_decode(ovf_v, sizeof(ovf_v), &ptr, &len) == -1);
 
+    /* Overlong (non-canonical) varint encodings. */
+    const uint8_t overlong_0[] = {0x0A, 0x80, 0x00};
+    assert(ba_buildkit_bytesmsg_decode(overlong_0, sizeof(overlong_0), &ptr, &len) == -1);
+    const uint8_t overlong_1[] = {0x0A, 0x81, 0x00, 'x'};
+    assert(ba_buildkit_bytesmsg_decode(overlong_1, sizeof(overlong_1), &ptr, &len) == -1);
+    const uint8_t overlong_2[] = {0x0A, 0x80, 0x80, 0x00};
+    assert(ba_buildkit_bytesmsg_decode(overlong_2, sizeof(overlong_2), &ptr, &len) == -1);
+
     /* Oversized BytesMessage length (65537 = 0x10001). */
     const uint8_t big_v[] = {0x0A, 0x81, 0x80, 0x04};
     assert(ba_buildkit_bytesmsg_decode(big_v, sizeof(big_v), &ptr, &len) == -1);

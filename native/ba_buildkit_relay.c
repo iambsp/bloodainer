@@ -288,6 +288,8 @@ int ba_buildkit_bytesmsg_decode(const uint8_t *in, size_t in_len,
     while (pos < in_len) {
         uint8_t b = in[pos++];
         if (shift >= 64 || (shift == 63 && (b & 0x7Fu) > 1u)) return -1;
+        /* Reject overlong (non-canonical) varint: trailing 0x00 continuation byte. */
+        if (shift > 0 && b == 0) return -1;
         val |= ((uint64_t)(b & 0x7Fu)) << shift;
         if ((b & 0x80u) == 0) {
             done = 1;

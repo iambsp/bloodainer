@@ -570,6 +570,40 @@ class Contract(unittest.TestCase):
                 self.assertEqual(len(rm2["Deleted"][0]), 64)
                 self.assertEqual(rm2["Untagged"], [solo_tag])
 
+                # P3 #2: percent-encoded %00 in image route query params rejected at HTTP boundary
+                for bad_q in (
+                    "/libpod/images/json?filter=a%00b",
+                    "/libpod/images/remove?images=foo%00bar",
+                ):
+                    st, _, body = _api_req(sock, "GET" if "json" in bad_q else "DELETE", bad_q)
+                    self.assertEqual(st, 400, f"{bad_q} -> {st}: {body}")
+
+                # P3 #3: batch DELETE /libpod/images/remove?images=a&images=b removes all images
+                batch_a = "localhost/w18-batch-a:v1"
+                batch_b = "localhost/w18-batch-b:v1"
+                st, _, body = _api_req(
+                    sock, "POST", "/libpod/images/load", _make_minimal_oci_tar(batch_a, b"batch-a\n")
+                )
+                self.assertEqual(st, 200, body)
+                st, _, body = _api_req(
+                    sock, "POST", "/libpod/images/load", _make_minimal_oci_tar(batch_b, b"batch-b\n")
+                )
+                self.assertEqual(st, 200, body)
+                st, _, body = _api_req(sock, "DELETE", "/libpod/images/remove")
+                self.assertEqual(st, 400, body)
+                enc_a = quote(batch_a, safe="")
+                enc_b = quote(batch_b, safe="")
+                st, _, body = _api_req(
+                    sock, "DELETE", f"/libpod/images/remove?images={enc_a}&images={enc_b}"
+                )
+                self.assertEqual(st, 200, body)
+                rm_batch = json.loads(body)
+                self.assertEqual(sorted(rm_batch["Untagged"]), sorted([batch_a, batch_b]))
+                self.assertEqual(len(rm_batch["Deleted"]), 2)
+                for tag_enc in (enc_a, enc_b):
+                    st, _, _ = _api_req(sock, "GET", f"/libpod/images/{tag_enc}/exists")
+                    self.assertEqual(st, 404)
+
                 # Now prune?all=true removes the remaining unused alt_tag image
                 st, _, body = _api_req(sock, "POST", "/libpod/images/prune?all=true")
                 self.assertEqual(st, 200, body)
@@ -650,6 +684,32 @@ class Contract(unittest.TestCase):
                 # Delete missing -> 404
                 st, _, body = _api_req(sock, "DELETE", "/libpod/play/kube", pod_yaml)
                 self.assertEqual(st, 404, body)
+
+                # P3 #1: nested name: inside metadata.labels/annotations must not overwrite pod_name
+                nested_yaml = (
+                    "apiVersion: v1\n"
+                    "kind: Pod\n"
+                    "metadata:\n"
+                    "  name: w18-real-pod\n"
+                    "  labels:\n"
+                    "    name: wrong-label-name\n"
+                    "  annotations:\n"
+                    "    name: wrong-annot-name\n"
+                    "spec:\n"
+                    "  containers:\n"
+                    "    - name: app\n"
+                    "      image: alpine:latest\n"
+                ).encode("utf-8")
+                st, _, body = _api_req(sock, "POST", "/libpod/play/kube", nested_yaml)
+                self.assertEqual(st, 200, body)
+                st, _, _ = _api_req(sock, "GET", "/libpod/pods/w18-real-pod/exists")
+                self.assertEqual(st, 204)
+                st, _, _ = _api_req(sock, "GET", "/libpod/pods/wrong-label-name/exists")
+                self.assertEqual(st, 404)
+                st, _, _ = _api_req(sock, "GET", "/libpod/pods/wrong-annot-name/exists")
+                self.assertEqual(st, 404)
+                st, _, body = _api_req(sock, "DELETE", "/libpod/play/kube", nested_yaml)
+                self.assertEqual(st, 200, body)
 
                 # Unsupported kind -> 501
                 deploy_yaml = (
