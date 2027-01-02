@@ -1251,6 +1251,178 @@ priv fn api_image_count(st: EngineState) -> u64 {
     seen.len()
 }
 
+priv fn image_hex_id(rec: ImageRec) -> str {
+    if (stored_digest_valid(rec.config_id)) {
+        return rec.config_id[7..71].clone()
+    }
+    if (stored_digest_valid(rec.id)) {
+        return rec.id[7..71].clone()
+    }
+    rec.id.clone()
+}
+
+priv fn is_dangling_tag(tag: str) -> bool {
+    tag.len() == 0 || tag == "<none>:<none>" || tag.starts_with("<none>")
+}
+
+priv fn json_str_array(items: Vec<str>) -> str {
+    let out = "["
+    for i in 0..items.len() {
+        if (i > 0) { out.push(",") }
+        out.push("\"${json_escape(items[i])}\"")
+    }
+    out.push("]")
+    out
+}
+
+priv fn libpod_tag_valid(repo: str, tag: str) -> bool {
+    if (repo.len() == 0 || tag.len() == 0) { return false }
+    if (repo.contains("..") || repo.contains("\\") || repo.contains(":") || repo.contains("@") || repo.starts_with("/") || repo.ends_with("/") || repo.contains("//")) {
+        return false
+    }
+    if (tag.contains("..") || tag.contains("\\") || tag.contains("/") || tag.contains(":") || tag.contains("@") || tag.starts_with(".") || tag.starts_with("-")) {
+        return false
+    }
+    if (!is_safe_image_ref(repo) || !is_safe_image_ref(tag)) { return false }
+    true
+}
+
+priv fn image_in_use(st: EngineState, target_id: str, target_config_id: str, tags: Vec<str>) -> bool {
+    for c in st.containers {
+        if (c.image == target_id || (target_config_id.len() > 0 && c.image == target_config_id)) {
+            return true
+        }
+        if (stored_digest_valid(target_config_id) && c.image.len() >= 12 && target_config_id[7..71].starts_with(c.image)) {
+            return true
+        }
+        if (stored_digest_valid(target_id) && c.image.len() >= 12 && target_id[7..71].starts_with(c.image)) {
+            return true
+        }
+        for t in tags {
+            if (c.image == t || stored_name_key(c.image) == stored_name_key(t)) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn yaml_trim_spaces(s: str) -> str {
+    let start: u64 = 0
+    let end = s.len()
+    while (start < end && s.byte(start) == 32) { start += 1 }
+    while (end > start && (s.byte(end - 1) == 32 || s.byte(end - 1) == 13)) { end -= 1 }
+    s[start..end].clone()
+}
+
+priv fn yaml_unquote(s: str) -> str {
+    let t = yaml_trim_spaces(s)
+    if (t.len() >= 2) {
+        let first = t.byte(0)
+        let last = t.byte(t.len() - 1)
+        if ((first == 34 && last == 34) || (first == 39 && last == 39)) {
+            return t[1..t.len() - 1].clone()
+        }
+    }
+    t
+}
+
+priv fn parse_kube_pod_yaml(raw: str) -> Result<str, str> {
+    if (raw.len() == 0 || raw.len() > 262144) {
+        return .Err("400:empty or oversized Kubernetes manifest")
+    }
+    for idx in 0..raw.len() {
+        if (raw.byte(idx) == 0) {
+            return .Err("400:invalid NUL byte in Kubernetes manifest")
+        }
+    }
+    let kind = ""
+    let pod_name = ""
+    let section = ""
+    let in_containers = false
+    let containers_indent: u64 = 0
+    let container_count: u64 = 0
+    let lines = raw.split("\n")
+    for line in lines {
+        let clean = if (line.ends_with("\r")) { line[0..line.len() - 1].clone() } else { line.clone() }
+        if (clean.len() == 0) { continue }
+        let indent: u64 = 0
+        while (indent < clean.len()) {
+            let b = clean.byte(indent)
+            if (b == 32) {
+                indent += 1
+            } else if (b == 9) {
+                return .Err("400:tab indentation is not supported in YAML")
+            } else {
+                break
+            }
+        }
+        let trimmed = yaml_trim_spaces(clean[indent..clean.len()].clone())
+        if (trimmed.len() == 0 || trimmed.starts_with("#") || trimmed == "---" || trimmed == "...") {
+            continue
+        }
+        if (indent == 0) {
+            in_containers = false
+            if (trimmed == "metadata:") {
+                section = "metadata"
+            } else if (trimmed == "spec:") {
+                section = "spec"
+            } else if (trimmed.starts_with("kind:")) {
+                section = "top"
+                kind = yaml_unquote(trimmed[5..trimmed.len()].clone())
+                if (kind.contains("..") || kind.contains("\\")) {
+                    return .Err("400:invalid kind field")
+                }
+            } else if (trimmed.contains(":")) {
+                section = "other"
+            } else {
+                return .Err("400:invalid YAML syntax")
+            }
+        } else if (section == "metadata") {
+            if (trimmed.starts_with("name:")) {
+                pod_name = yaml_unquote(trimmed[5..trimmed.len()].clone())
+            }
+        } else if (section == "spec") {
+            if (trimmed == "containers:") {
+                in_containers = true
+                containers_indent = indent
+            } else if (in_containers && indent <= containers_indent) {
+                in_containers = false
+            } else if (in_containers) {
+                let item = trimmed
+                if (item.starts_with("- ")) {
+                    container_count += 1
+                    if (container_count > 16) {
+                        return .Err("400:too many containers in Pod manifest")
+                    }
+                    item = yaml_trim_spaces(item[2..item.len()].clone())
+                }
+                if (item.starts_with("name:")) {
+                    let cname = yaml_unquote(item[5..item.len()].clone())
+                    if (!is_safe_name(cname)) {
+                        return .Err("400:invalid container name in Pod manifest")
+                    }
+                } else if (item.starts_with("image:")) {
+                    let cimg = yaml_unquote(item[6..item.len()].clone())
+                    if (!is_safe_image_ref(cimg) || cimg.contains("..")) {
+                        return .Err("400:invalid container image in Pod manifest")
+                    }
+                }
+            }
+        }
+    }
+    if (kind.len() == 0) {
+        return .Err("400:missing kind field in Kubernetes manifest")
+    }
+    if (kind != "Pod") {
+        return .Err("501:unsupported Kubernetes kind: $kind")
+    }
+    if (!is_safe_name(pod_name)) {
+        return .Err("400:missing or invalid metadata.name in Pod manifest")
+    }
+    .Ok(pod_name)
+}
+
 priv fn images_json(st: EngineState, libpod: bool) -> str {
     let out = "["
     let seen = Vec.new<str>()
@@ -1410,7 +1582,8 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
     let path = strip_api_version(raw_path)
 
     // Reject raw AND percent-encoded path traversal (`%2e%2e`, `%5c`, `%2f`, `%00`).
-    if (has_path_traversal(path)) {
+    let is_image_route = path.starts_with("/images/") || path.starts_with("/libpod/images/")
+    if (if (is_image_route) { has_image_path_traversal(path) } else { has_path_traversal(path) }) {
         return json_err("400 Bad Request", "invalid path traversal sequence")
     }
 
@@ -1600,6 +1773,26 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             }
             return json_err("404 Not Found", "no such container: $target")
         }
+        if ((rest.ends_with("/top") || rest.ends_with("/stats")) && method == "GET") {
+            let is_top = rest.ends_with("/top")
+            let suf_len: u64 = if (is_top) { 4 } else { 6 }
+            let target = rest[0..rest.len() - suf_len].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            if (st.containers[i].state != "running") {
+                return json_err("409 Conflict", "container $target is not running")
+            }
+            let msg = if (is_top) {
+                "live guest process table is unavailable in this runtime"
+            } else {
+                "live guest container stats are unavailable in this runtime"
+            }
+            return json_err("501 Not Implemented", msg)
+        }
     }
 
     if (path.starts_with("/containers/")) {
@@ -1719,6 +1912,177 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
 
     if (path == "/images/prune" && method == "POST") {
         return http_resp("200 OK", "application/json", "{\"ImagesDeleted\":[],\"SpaceReclaimed\":0}")
+    }
+
+    if (path == "/libpod/images/prune" && method == "POST") {
+        let prune_all = is_query_true(raw_path, "all")
+        let kept = Vec.new<ImageRec>()
+        let pruned_json = "["
+        let pruned_count: u64 = 0
+        for rec in st.images {
+            let tags_for_id = Vec.new<str>()
+            for other in st.images {
+                if (other.id == rec.id) {
+                    tags_for_id.push(other.repo_tag.clone())
+                }
+            }
+            let in_use = image_in_use(st, rec.id, rec.config_id, tags_for_id)
+            let should_prune = !in_use && (prune_all || is_dangling_tag(rec.repo_tag))
+            if (should_prune) {
+                if (pruned_count > 0) { pruned_json.push(",") }
+                let hid = image_hex_id(rec)
+                pruned_json.push("{\"Id\":\"${json_escape(hid)}\",\"Err\":null,\"Size\":${rec.size_bytes}}")
+                pruned_count += 1
+            } else {
+                kept.push(ImageRec {
+                    id: rec.id.clone(),
+                    repo_tag: rec.repo_tag.clone(),
+                    config_id: rec.config_id.clone(),
+                    registry_digest: rec.registry_digest.clone(),
+                    size_bytes: rec.size_bytes,
+                })
+            }
+        }
+        st.images = kept
+        pruned_json.push("]")
+        return http_resp("200 OK", "application/json", pruned_json)
+    }
+
+    if (path.starts_with("/libpod/images/")) {
+        let rest = path[15..path.len()].clone()
+        if (rest.ends_with("/tag") && method == "POST") {
+            let src_raw = rest[0..rest.len() - 4].clone()
+            let src = api_url_value(src_raw)
+            if (src.len() == 0 || src.contains("..") || src.contains("\\")) {
+                return json_err("400 Bad Request", "invalid source image name")
+            }
+            let repo = api_url_value(extract_query_param(raw_path, "repo", ""))
+            let tag = api_url_value(extract_query_param(raw_path, "tag", "latest"))
+            if (tag.len() == 0) { tag = "latest" }
+            if (!libpod_tag_valid(repo, tag)) {
+                return json_err("400 Bad Request", "invalid repo or tag parameter")
+            }
+            let new_ref = "$repo:$tag"
+            if (!api_tag_valid(new_ref)) {
+                return json_err("400 Bad Request", "invalid target image reference")
+            }
+            let .Some(found) = resolve_stored_image(st, src) else {
+                return json_err("404 Not Found", "no such local image: $src")
+            }
+            let config_id = ""
+            let registry_digest = ""
+            let size_bytes: u64 = 0
+            for rec in st.images {
+                if (rec.id == found.digest) {
+                    config_id = rec.config_id.clone()
+                    registry_digest = rec.registry_digest.clone()
+                    size_bytes = rec.size_bytes
+                    break
+                }
+            }
+            let kept = Vec.new<ImageRec>()
+            for rec in st.images {
+                if (rec.repo_tag != new_ref) {
+                    kept.push(ImageRec {
+                        id: rec.id.clone(),
+                        repo_tag: rec.repo_tag.clone(),
+                        config_id: rec.config_id.clone(),
+                        registry_digest: rec.registry_digest.clone(),
+                        size_bytes: rec.size_bytes,
+                    })
+                }
+            }
+            if (kept.len() >= MAX_IMAGES) {
+                return json_err("507 Insufficient Storage", "image tag limit reached")
+            }
+            kept.push(ImageRec {
+                id: found.digest.clone(),
+                repo_tag: new_ref.clone(),
+                config_id: config_id,
+                registry_digest: registry_digest,
+                size_bytes: size_bytes,
+            })
+            st.images = kept
+            push_event(mut st, "image", "tag", found.digest.clone(), new_ref)
+            return http_resp("201 Created", "application/json", "")
+        }
+        if (method == "DELETE" && rest.len() > 0 && rest != "json" && rest != "pull" && rest != "load" && rest != "prune") {
+            let target = if (rest == "remove") {
+                api_url_value(extract_query_param(raw_path, "images", ""))
+            } else {
+                api_url_value(rest)
+            }
+            if (target.len() == 0 || target.contains("..") || target.contains("\\")) {
+                return json_err("400 Bad Request", "invalid image name")
+            }
+            let .Some(found) = resolve_stored_image(st, target) else {
+                return json_err("404 Not Found", "no such local image: $target")
+            }
+            let force = is_query_true(raw_path, "force")
+            let target_tag = stored_tag(target)
+            let target_key = stored_name_key(target)
+            let exact_tag_match = false
+            let all_tags = Vec.new<str>()
+            let sample_rec = ImageRec { id: found.digest.clone(), repo_tag: "", config_id: "", registry_digest: "", size_bytes: 0 }
+            let have_sample = false
+            for rec in st.images {
+                if (rec.id == found.digest) {
+                    if (!have_sample) {
+                        sample_rec = ImageRec {
+                            id: rec.id.clone(),
+                            repo_tag: rec.repo_tag.clone(),
+                            config_id: rec.config_id.clone(),
+                            registry_digest: rec.registry_digest.clone(),
+                            size_bytes: rec.size_bytes,
+                        }
+                        have_sample = true
+                    }
+                    all_tags.push(rec.repo_tag.clone())
+                    if (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key) {
+                        exact_tag_match = true
+                    }
+                }
+            }
+            let in_use = if (exact_tag_match) {
+                let single = Vec.new<str>()
+                single.push(target_tag.clone())
+                image_in_use(st, found.digest, sample_rec.config_id, single)
+            } else {
+                image_in_use(st, found.digest, sample_rec.config_id, all_tags)
+            }
+            if (in_use && !force) {
+                return json_err("409 Conflict", "image is used by container: $target")
+            }
+            let kept = Vec.new<ImageRec>()
+            let untagged = Vec.new<str>()
+            let remaining_for_digest: u64 = 0
+            for rec in st.images {
+                let remove_this = if (exact_tag_match) {
+                    rec.id == found.digest && (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key)
+                } else {
+                    rec.id == found.digest
+                }
+                if (remove_this) {
+                    untagged.push(rec.repo_tag.clone())
+                } else {
+                    if (rec.id == found.digest) { remaining_for_digest += 1 }
+                    kept.push(ImageRec {
+                        id: rec.id.clone(),
+                        repo_tag: rec.repo_tag.clone(),
+                        config_id: rec.config_id.clone(),
+                        registry_digest: rec.registry_digest.clone(),
+                        size_bytes: rec.size_bytes,
+                    })
+                }
+            }
+            st.images = kept
+            let deleted = Vec.new<str>()
+            if (remaining_for_digest == 0) {
+                deleted.push(image_hex_id(sample_rec))
+            }
+            push_event(mut st, "image", "remove", found.digest.clone(), target)
+            return http_resp("200 OK", "application/json", "{\"Deleted\":${json_str_array(deleted)},\"Untagged\":${json_str_array(untagged)}}")
+        }
     }
 
     // --- Networks (Docker + Libpod) ---
@@ -2110,6 +2474,59 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
         }
         return json_err("404 Not Found", "unsupported pod endpoint: $action")
+    }
+
+    // --- Libpod Play Kube MVP (strict bounded kind: Pod YAML parser) ---
+    if (path == "/libpod/play/kube" && (method == "POST" || method == "DELETE")) {
+        let pod_name = ""
+        match (parse_kube_pod_yaml(body)) {
+            .Ok(name) => { pod_name = name }
+            .Err(err) => {
+                if (err.starts_with("501:")) {
+                    return json_err("501 Not Implemented", err[4..err.len()].clone())
+                }
+                let msg = if (err.starts_with("400:")) { err[4..err.len()].clone() } else { err }
+                return json_err("400 Bad Request", msg)
+            }
+        }
+        if (method == "POST") {
+            if (st.pods.len() >= MAX_PODS) {
+                return json_err("507 Insufficient Storage", "pod limit reached")
+            }
+            if (find_pod_idx(st, pod_name).is_some()) {
+                return json_err("409 Conflict", "pod name already in use: $pod_name")
+            }
+            let seq = st.next_seq
+            st.next_seq += 1
+            let id = format_pod_id(seq, "ba0d")
+            let infra_id = format_pod_id(seq, "ba1f")
+            st.pods.push(PodRec {
+                id: id.clone(),
+                name: pod_name.clone(),
+                status: "created",
+                created: 1767050000 + seq,
+                labels: "{\"app.kubernetes.io/managed-by\":\"bloodainer-play-kube\"}",
+                infra_container_id: infra_id,
+                hostname: pod_name.clone(),
+            })
+            push_event(mut st, "pod", "create", id.clone(), pod_name)
+            return http_resp("200 OK", "application/json", "{\"Pods\":[{\"ID\":\"${json_escape(id)}\",\"ContainerErrors\":[]}]}")
+        }
+        let .Some(i) = find_pod_idx(st, pod_name) else {
+            return json_err("404 Not Found", "no such pod: $pod_name")
+        }
+        let force = is_query_true(raw_path, "force")
+        if (st.pods[i].status == "running" && !force) {
+            return json_err("409 Conflict", "cannot remove running pod $pod_name without force=true")
+        }
+        let pid = st.pods[i].id.clone()
+        try {
+            let _ = st.pods.remove(i)?
+        } catch {
+            std.NotFound { .. } => ()
+        }
+        push_event(mut st, "pod", "remove", pid.clone(), pod_name)
+        return http_resp("200 OK", "application/json", "{\"Pods\":[{\"ID\":\"${json_escape(pid)}\",\"ContainerErrors\":[]}]}")
     }
 
     if ((path == "/events" || path == "/libpod/events") && method == "GET") {
@@ -2728,6 +3145,71 @@ priv fn has_image_path_traversal(path: str) -> bool {
     false
 }
 
+priv fn read_chunked_body_bounded(conn: std.os.Fd, limit: u64) -> Result<std.bytes.Bytes, str>
+    needs { std.sys.Net, std.mem.Arena } {
+    let out = std.bytes.Bytes.with_capacity(1024)
+    let chunks: u64 = 0
+    loop {
+        chunks += 1
+        if (chunks > 1024) { return .Err("400:too many HTTP chunks") }
+        let line = std.bytes.Bytes.with_capacity(32)
+        loop {
+            if (line.len() >= 128) { return .Err("400:chunk header line too long") }
+            let n = std.sys.Net.recv_upto(conn, mut line, 1) catch { _ => 0 }
+            if (n == 0) { return .Err("400:incomplete chunk header") }
+            if (line.len() >= 2 && line.view_of()[line.len() - 2] == 13 && line.view_of()[line.len() - 1] == 10) {
+                break
+            }
+        }
+        let line_str = std.text.from_utf8_slice(line.view_of()[0..line.len() - 2]) catch {
+            _ => return .Err("400:invalid chunk header encoding")
+        }
+        let semi = line_str.find(";") catch { NotFound => line_str.len() }
+        let hex = yaml_trim_spaces(line_str[0..semi].clone())
+        if (hex.len() == 0 || hex.len() > 8) { return .Err("400:invalid chunk size") }
+        let size: u64 = 0
+        for i in 0..hex.len() {
+            let b = hex.byte(i)
+            let d: u64 = if (b >= 48 && b <= 57) {
+                (b - 48).to_u64()
+            } else if (b >= 97 && b <= 102) {
+                (b - 87).to_u64()
+            } else if (b >= 65 && b <= 70) {
+                (b - 55).to_u64()
+            } else {
+                return .Err("400:invalid hex digit in chunk size")
+            }
+            size = (size * 16) + d
+        }
+        if (size == 0) {
+            let tail = std.bytes.Bytes.with_capacity(2)
+            while (tail.len() < 2) {
+                let n = std.sys.Net.recv_upto(conn, mut tail, 2 - tail.len()) catch { _ => 0 }
+                if (n == 0) { break }
+            }
+            break
+        }
+        if (out.len() + size > limit) {
+            return .Err("413:chunked request body exceeds 256 KiB")
+        }
+        let rem = size
+        while (rem > 0) {
+            let n = std.sys.Net.recv_upto(conn, mut out, rem) catch { _ => 0 }
+            if (n == 0) { return .Err("400:incomplete chunk payload") }
+            rem -= n
+        }
+        let crlf = std.bytes.Bytes.with_capacity(2)
+        while (crlf.len() < 2) {
+            let n = std.sys.Net.recv_upto(conn, mut crlf, 2 - crlf.len()) catch { _ => 0 }
+            if (n == 0) { return .Err("400:incomplete chunk terminator") }
+        }
+        if (crlf.view_of()[0] != 13 || crlf.view_of()[1] != 10) {
+            return .Err("400:invalid chunk terminator")
+        }
+    }
+    .Ok(out)
+}
+
 priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_path: str, mut header: Vec<u8>) -> str
     needs { BaNative, BuildApiNative, BuildKitRelayNative, ImageNative, ImageRegistryNative, PortChildNative, std.mem.Arena, std.sys.Net, std.sys.Fs, std.sys.Stdio } {
     let n = BuildApiNative.head(fd, mut header.items.slice_mut(0, 16384))
@@ -2801,7 +3283,8 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         return json_err("400 Bad Request", "unsupported or conflicting HTTP body framing")
     }
     let is_build = method == "POST" && (path == "/build" || path == "/libpod/build")
-    if (!is_build && (has_te || length > MAX_HTTP_BODY)) {
+    let is_kube = (method == "POST" || method == "DELETE") && path == "/libpod/play/kube"
+    if (!is_build && !(is_kube && has_te) && (has_te || length > MAX_HTTP_BODY)) {
         return json_err("413 Payload Too Large", "unsupported request framing or body exceeds 256 KiB")
     }
     if (length > 50331648) {
@@ -2834,10 +3317,24 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
         return api_image_load(mut st, state_path, load_buf.view_of())
     }
-    let buf = std.bytes.Bytes.with_capacity(length)
-    while (buf.len() < length) {
-        let count = std.sys.Net.recv_upto(conn, mut buf, length - buf.len()) catch { _ => 0 }
-        if (count == 0) { return json_err("400 Bad Request", "incomplete HTTP request body") }
+    let buf = if (is_kube && has_te) {
+        match (read_chunked_body_bounded(conn, MAX_HTTP_BODY)) {
+            .Ok(b) => b
+            .Err(err) => {
+                if (err.starts_with("413:")) {
+                    return json_err("413 Payload Too Large", err[4..err.len()].clone())
+                }
+                let msg = if (err.starts_with("400:")) { err[4..err.len()].clone() } else { err }
+                return json_err("400 Bad Request", msg)
+            }
+        }
+    } else {
+        let b = std.bytes.Bytes.with_capacity(length)
+        while (b.len() < length) {
+            let count = std.sys.Net.recv_upto(conn, mut b, length - b.len()) catch { _ => 0 }
+            if (count == 0) { return json_err("400 Bad Request", "incomplete HTTP request body") }
+        }
+        b
     }
     let body = buf.to_str() catch { _ => return json_err("400 Bad Request", "invalid HTTP body encoding") }
     let is_image_route = path.starts_with("/images/") || path.starts_with("/libpod/images/")
@@ -2909,7 +3406,7 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
     }
     let is_mutation = (method == "POST" || method == "DELETE") &&
         (response.contains(" 201 Created\r\n") || response.contains(" 204 No Content\r\n") ||
-         ((path.ends_with("/prune") || path.starts_with("/libpod/pods/") || path.starts_with("/libpod/networks/")) && response.contains(" 200 OK\r\n")))
+         ((path.ends_with("/prune") || path.starts_with("/libpod/pods/") || path.starts_with("/libpod/networks/") || path.starts_with("/libpod/images/") || path == "/libpod/play/kube") && response.contains(" 200 OK\r\n")))
     if (state_path.len() > 0 && is_mutation) {
         let tsv = serialize_state(st)
         std.sys.Fs.write_atomic(state_path, std.bytes.of_str(tsv).view_of()) catch {
