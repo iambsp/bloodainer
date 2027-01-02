@@ -1952,10 +1952,44 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\",\"Warnings\":[]}")
     }
 
+    if (path == "/libpod/containers/prune" && method == "POST") {
+        let kept = Vec.new<ContainerRec>()
+        let deleted = "["
+        let first = true
+        for rec in st.containers {
+            if (rec.state == "running" || rec.state == "paused") {
+                kept.push(ContainerRec {
+                    id: rec.id.clone(),
+                    name: rec.name.clone(),
+                    image: rec.image.clone(),
+                    state: rec.state.clone(),
+                    created: rec.created,
+                    mem_limit_bytes: rec.mem_limit_bytes,
+                    readonly_rootfs: rec.readonly_rootfs,
+                    labels: rec.labels.clone(),
+                })
+            } else {
+                if (!first) {
+                    deleted.push(",")
+                }
+                first = false
+                deleted.push("{\"Id\":\"${json_escape(rec.id)}\",\"Size\":0,\"Err\":null}")
+                release_container_volumes(mut st, rec.id.clone())
+                push_event(mut st, "container", "remove", rec.id.clone(), rec.name.clone())
+            }
+        }
+        deleted.push("]")
+        st.containers = kept
+        return http_resp("200 OK", "application/json", deleted)
+    }
+
     if (path.starts_with("/libpod/containers/")) {
         let rest = path[19..path.len()].clone()
         if (rest.ends_with("/exists") && method == "GET") {
             let target = rest[0..rest.len() - 7].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
             if (find_container_idx(st, target).is_some()) {
                 return http_resp("204 No Content", "text/plain", "")
             }
@@ -1980,6 +2014,66 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                 "live guest container stats are unavailable in this runtime"
             }
             return json_err("501 Not Implemented", msg)
+        }
+        if (rest.ends_with("/restart") && rest.len() > 8 && method == "POST") {
+            let target = rest[0..rest.len() - 8].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            st.containers[i].state = "running"
+            let cid = st.containers[i].id.clone()
+            let cname = st.containers[i].name.clone()
+            push_event(mut st, "container", "restart", cid, cname)
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (rest.ends_with("/rename") && rest.len() > 7 && method == "POST") {
+            let target = rest[0..rest.len() - 7].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            let new_name = api_url_value(extract_query_param(raw_path, "name", ""))
+            if (!is_safe_name(new_name)) {
+                return json_err("400 Bad Request", "invalid container name")
+            }
+            if (find_container_idx(st, new_name).is_some()) {
+                return json_err("409 Conflict", "container name already in use: $new_name")
+            }
+            st.containers[i].name = new_name.clone()
+            let cid = st.containers[i].id.clone()
+            push_event(mut st, "container", "rename", cid, new_name)
+            return http_resp("204 No Content", "text/plain", "")
+        }
+        if (rest.ends_with("/pause") && rest.len() > 6 && method == "POST") {
+            let target = rest[0..rest.len() - 6].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            if (st.containers[i].state != "running") {
+                return json_err("409 Conflict", "container $target is not running")
+            }
+            return json_err("501 Not Implemented", "guest cgroup freezer is unavailable in this runtime")
+        }
+        if (rest.ends_with("/unpause") && rest.len() > 8 && method == "POST") {
+            let target = rest[0..rest.len() - 8].clone()
+            if (!is_safe_name(target)) {
+                return json_err("400 Bad Request", "invalid container identifier")
+            }
+            let .Some(i) = find_container_idx(st, target) else {
+                return json_err("404 Not Found", "no such container: $target")
+            }
+            if (st.containers[i].state != "paused") {
+                return json_err("409 Conflict", "container $target is not paused")
+            }
+            return json_err("501 Not Implemented", "guest cgroup freezer is unavailable in this runtime")
         }
     }
 
@@ -2136,8 +2230,81 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         return http_resp("200 OK", "application/json", pruned_json)
     }
 
+    if (path == "/libpod/images/search" && method == "GET") {
+        return json_err("501 Not Implemented", "registry search is unavailable in offline mode")
+    }
+
     if (path.starts_with("/libpod/images/")) {
         let rest = path[15..path.len()].clone()
+        if (rest.ends_with("/untag") && rest.len() > 6 && method == "POST") {
+            let src_raw = rest[0..rest.len() - 6].clone()
+            let src = api_url_value(src_raw)
+            if (src.len() == 0 || src.contains("..") || src.contains("\\")) {
+                return json_err("400 Bad Request", "invalid source image name")
+            }
+            let repo = api_url_value(extract_query_param(raw_path, "repo", ""))
+            let tag = api_url_value(extract_query_param(raw_path, "tag", "latest"))
+            if (tag.len() == 0) { tag = "latest" }
+            if (!libpod_tag_valid(repo, tag)) {
+                return json_err("400 Bad Request", "invalid repo or tag parameter")
+            }
+            let target_ref = "$repo:$tag"
+            if (!api_tag_valid(target_ref)) {
+                return json_err("400 Bad Request", "invalid target image reference")
+            }
+            let .Some(found) = resolve_stored_image(st, src) else {
+                return json_err("404 Not Found", "no such local image: $src")
+            }
+            let target_key = stored_name_key(target_ref)
+            let match_count: u64 = 0
+            let remaining_for_digest: u64 = 0
+            let sample_config = ""
+            let sample_reg = ""
+            let sample_size: u64 = 0
+            for rec in st.images {
+                if (rec.id == found.digest) {
+                    if (sample_config.len() == 0) {
+                        sample_config = rec.config_id.clone()
+                        sample_reg = rec.registry_digest.clone()
+                        sample_size = rec.size_bytes
+                    }
+                    if (rec.repo_tag == target_ref || stored_name_key(rec.repo_tag) == target_key) {
+                        match_count += 1
+                    } else {
+                        remaining_for_digest += 1
+                    }
+                }
+            }
+            if (match_count == 0) {
+                return json_err("404 Not Found", "no such tag $target_ref on image: $src")
+            }
+            let kept = Vec.new<ImageRec>()
+            for rec in st.images {
+                let remove_this = rec.id == found.digest &&
+                    (rec.repo_tag == target_ref || stored_name_key(rec.repo_tag) == target_key)
+                if (!remove_this) {
+                    kept.push(ImageRec {
+                        id: rec.id.clone(),
+                        repo_tag: rec.repo_tag.clone(),
+                        config_id: rec.config_id.clone(),
+                        registry_digest: rec.registry_digest.clone(),
+                        size_bytes: rec.size_bytes,
+                    })
+                }
+            }
+            if (remaining_for_digest == 0) {
+                kept.push(ImageRec {
+                    id: found.digest.clone(),
+                    repo_tag: "<none>:<none>",
+                    config_id: sample_config,
+                    registry_digest: sample_reg,
+                    size_bytes: sample_size,
+                })
+            }
+            st.images = kept
+            push_event(mut st, "image", "untag", found.digest.clone(), target_ref)
+            return http_resp("200 OK", "application/json", "")
+        }
         if (rest.ends_with("/tag") && method == "POST") {
             let src_raw = rest[0..rest.len() - 4].clone()
             let src = api_url_value(src_raw)
@@ -2194,7 +2361,7 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             push_event(mut st, "image", "tag", found.digest.clone(), new_ref)
             return http_resp("201 Created", "application/json", "")
         }
-        if (method == "DELETE" && rest.len() > 0 && rest != "json" && rest != "pull" && rest != "load" && rest != "prune") {
+        if (method == "DELETE" && rest.len() > 0 && rest != "json" && rest != "pull" && rest != "load" && rest != "prune" && rest != "search") {
             let raw_targets = if (rest == "remove") {
                 extract_query_params(raw_path, "images")
             } else {
@@ -2205,18 +2372,50 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             if (raw_targets.len() == 0) {
                 return json_err("400 Bad Request", "invalid image name")
             }
+            let force = is_query_true(raw_path, "force")
             let targets = Vec.new<str>()
+            // Pre-check validity, existence, and in-use status for EVERY requested image
+            // before mutating state so a later 409 Conflict never leaves earlier images deleted.
             for raw_t in raw_targets {
                 let target = api_url_value(raw_t)
                 if (target.len() == 0 || target.contains("..") || target.contains("\\")) {
                     return json_err("400 Bad Request", "invalid image name")
                 }
-                if (resolve_stored_image(st, target).is_none()) {
+                let .Some(found) = resolve_stored_image(st, target) else {
                     return json_err("404 Not Found", "no such local image: $target")
+                }
+                if (!force) {
+                    let target_tag = stored_tag(target)
+                    let target_key = stored_name_key(target)
+                    let exact_tag_match = false
+                    let all_tags = Vec.new<str>()
+                    let sample_config_id = ""
+                    let have_sample = false
+                    for rec in st.images {
+                        if (rec.id == found.digest) {
+                            if (!have_sample) {
+                                sample_config_id = rec.config_id.clone()
+                                have_sample = true
+                            }
+                            all_tags.push(rec.repo_tag.clone())
+                            if (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key) {
+                                exact_tag_match = true
+                            }
+                        }
+                    }
+                    let in_use = if (exact_tag_match) {
+                        let single = Vec.new<str>()
+                        single.push(target_tag.clone())
+                        image_in_use(st, found.digest, sample_config_id, single)
+                    } else {
+                        image_in_use(st, found.digest, sample_config_id, all_tags)
+                    }
+                    if (in_use) {
+                        return json_err("409 Conflict", "image is used by container: $target")
+                    }
                 }
                 targets.push(target)
             }
-            let force = is_query_true(raw_path, "force")
             let deleted = Vec.new<str>()
             let untagged = Vec.new<str>()
             for target in targets {
@@ -2226,7 +2425,6 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                 let target_tag = stored_tag(target)
                 let target_key = stored_name_key(target)
                 let exact_tag_match = false
-                let all_tags = Vec.new<str>()
                 let sample_rec = ImageRec { id: found.digest.clone(), repo_tag: "", config_id: "", registry_digest: "", size_bytes: 0 }
                 let have_sample = false
                 for rec in st.images {
@@ -2241,21 +2439,10 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                             }
                             have_sample = true
                         }
-                        all_tags.push(rec.repo_tag.clone())
                         if (rec.repo_tag == target_tag || stored_name_key(rec.repo_tag) == target_key) {
                             exact_tag_match = true
                         }
                     }
-                }
-                let in_use = if (exact_tag_match) {
-                    let single = Vec.new<str>()
-                    single.push(target_tag.clone())
-                    image_in_use(st, found.digest, sample_rec.config_id, single)
-                } else {
-                    image_in_use(st, found.digest, sample_rec.config_id, all_tags)
-                }
-                if (in_use && !force) {
-                    return json_err("409 Conflict", "image is used by container: $target")
                 }
                 let kept = Vec.new<ImageRec>()
                 let remaining_for_digest: u64 = 0
@@ -2632,6 +2819,37 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         return http_resp("200 OK", "application/json", pods_list_json(st, raw_path))
     }
 
+    if (path == "/libpod/pods/prune" && method == "POST") {
+        let kept = Vec.new<PodRec>()
+        let deleted = "["
+        let first = true
+        for p in st.pods {
+            if (p.status == "running") {
+                kept.push(PodRec {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    status: p.status.clone(),
+                    created: p.created,
+                    labels: p.labels.clone(),
+                    infra_container_id: p.infra_container_id.clone(),
+                    hostname: p.hostname.clone(),
+                    infra_pid: p.infra_pid,
+                    shared_namespaces: p.shared_namespaces.clone(),
+                    requested_namespaces: p.requested_namespaces.clone(),
+                    infra_vsock_uds: p.infra_vsock_uds.clone(),
+                })
+            } else {
+                if (!first) { deleted.push(",") }
+                first = false
+                deleted.push("{\"Id\":\"${json_escape(p.id)}\",\"Err\":null}")
+                push_event(mut st, "pod", "remove", p.id.clone(), p.name.clone())
+            }
+        }
+        deleted.push("]")
+        st.pods = kept
+        return http_resp("200 OK", "application/json", deleted)
+    }
+
     if (path.starts_with("/libpod/pods/")) {
         let rest = path[13..path.len()].clone()
         let slash = rest.find("/") catch { NotFound => rest.len() }
@@ -2667,6 +2885,27 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             let pid = st.pods[i].id.clone()
             let pname = st.pods[i].name.clone()
             push_event(mut st, "pod", "stop", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        if (action == "/kill" && method == "POST") {
+            if (st.pods[i].status != "running") {
+                let pname = st.pods[i].name.clone()
+                return json_err("409 Conflict", "pod $pname is not running")
+            }
+            st.pods[i].status = "stopped"
+            st.pods[i].infra_pid = 0
+            st.pods[i].shared_namespaces = ""
+            st.pods[i].infra_vsock_uds = ""
+            let pid = st.pods[i].id.clone()
+            let pname = st.pods[i].name.clone()
+            push_event(mut st, "pod", "kill", pid.clone(), pname)
+            return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
+        }
+        if (action == "/restart" && method == "POST") {
+            st.pods[i].status = "running"
+            let pid = st.pods[i].id.clone()
+            let pname = st.pods[i].name.clone()
+            push_event(mut st, "pod", "restart", pid.clone(), pname)
             return http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid)}\"}")
         }
         if (action == "" && method == "DELETE") {
@@ -2742,6 +2981,141 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         }
         push_event(mut st, "pod", "remove", pid.clone(), pod_name)
         return http_resp("200 OK", "application/json", "{\"Pods\":[{\"ID\":\"${json_escape(pid)}\",\"ContainerErrors\":[]}]}")
+    }
+
+    // --- Libpod System Prune ---
+    if (path == "/libpod/system/prune" && method == "POST") {
+        let prune_all = is_query_true(raw_path, "all")
+        let prune_vols = is_query_true(raw_path, "volumes")
+        let prune_nets = is_query_true(raw_path, "networks")
+        let reclaimed: u64 = 0
+
+        let kept_c = Vec.new<ContainerRec>()
+        let pruned_c = "["
+        let first_c = true
+        for rec in st.containers {
+            if (rec.state == "running" || rec.state == "paused") {
+                kept_c.push(ContainerRec {
+                    id: rec.id.clone(),
+                    name: rec.name.clone(),
+                    image: rec.image.clone(),
+                    state: rec.state.clone(),
+                    created: rec.created,
+                    mem_limit_bytes: rec.mem_limit_bytes,
+                    readonly_rootfs: rec.readonly_rootfs,
+                    labels: rec.labels.clone(),
+                })
+            } else {
+                if (!first_c) { pruned_c.push(",") }
+                first_c = false
+                pruned_c.push("{\"Id\":\"${json_escape(rec.id)}\",\"Size\":0,\"Err\":null}")
+                release_container_volumes(mut st, rec.id.clone())
+                push_event(mut st, "container", "remove", rec.id.clone(), rec.name.clone())
+            }
+        }
+        pruned_c.push("]")
+        st.containers = kept_c
+
+        let kept_i = Vec.new<ImageRec>()
+        let pruned_i = "["
+        let first_i = true
+        for rec in st.images {
+            let tags_for_id = Vec.new<str>()
+            for other in st.images {
+                if (other.id == rec.id) {
+                    tags_for_id.push(other.repo_tag.clone())
+                }
+            }
+            let in_use = image_in_use(st, rec.id, rec.config_id, tags_for_id)
+            let should_prune = !in_use && (prune_all || is_dangling_tag(rec.repo_tag))
+            if (should_prune) {
+                if (!first_i) { pruned_i.push(",") }
+                first_i = false
+                let hid = image_hex_id(rec)
+                pruned_i.push("{\"Id\":\"${json_escape(hid)}\",\"Err\":null,\"Size\":${rec.size_bytes}}")
+                reclaimed += rec.size_bytes
+            } else {
+                kept_i.push(ImageRec {
+                    id: rec.id.clone(),
+                    repo_tag: rec.repo_tag.clone(),
+                    config_id: rec.config_id.clone(),
+                    registry_digest: rec.registry_digest.clone(),
+                    size_bytes: rec.size_bytes,
+                })
+            }
+        }
+        pruned_i.push("]")
+        st.images = kept_i
+
+        let pruned_n = "["
+        if (prune_nets) {
+            let kept_n = Vec.new<NetworkRec>()
+            let first_n = true
+            for n in st.networks {
+                if (n.builtin || network_has_endpoints(st, n.name, n.id)) {
+                    kept_n.push(NetworkRec {
+                        id: n.id.clone(),
+                        name: n.name.clone(),
+                        driver: n.driver.clone(),
+                        builtin: n.builtin,
+                        labels: n.labels.clone(),
+                        relay_pid: n.relay_pid,
+                        relay_sock: n.relay_sock.clone(),
+                    })
+                } else {
+                    if (!first_n) { pruned_n.push(",") }
+                    first_n = false
+                    pruned_n.push("{\"Name\":\"${json_escape(n.name)}\",\"Err\":null}")
+                }
+            }
+            st.networks = kept_n
+        }
+        pruned_n.push("]")
+
+        let pruned_v = "["
+        if (prune_vols) {
+            let kept_v = Vec.new<VolumeRec>()
+            let first_v = true
+            for v in st.volumes {
+                if (volume_in_use(st, v.name)) {
+                    kept_v.push(VolumeRec { name: v.name.clone(), driver: v.driver.clone(), labels: v.labels.clone() })
+                } else {
+                    if (!first_v) { pruned_v.push(",") }
+                    first_v = false
+                    let ename = json_escape(v.name)
+                    pruned_v.push("{\"Id\":\"$ename\",\"Size\":0}")
+                    push_event(mut st, "volume", "destroy", v.name.clone(), v.name.clone())
+                }
+            }
+            st.volumes = kept_v
+        }
+        pruned_v.push("]")
+
+        return http_resp("200 OK", "application/json", "{\"ContainerPruneReports\":$pruned_c,\"ImagePruneReports\":$pruned_i,\"NetworkPruneReports\":$pruned_n,\"VolumePruneReports\":$pruned_v,\"PodPruneReports\":[],\"ReclaimedSpace\":$reclaimed}")
+    }
+
+    // --- Libpod Generate Kube (v1 Pod YAML, round-trippable with play/kube) ---
+    if ((path == "/libpod/generate/kube" || (path.starts_with("/libpod/generate/") && path.ends_with("/kube") && path.len() > 22)) && method == "GET") {
+        let target = if (path == "/libpod/generate/kube") {
+            api_url_value(extract_query_param(raw_path, "names", ""))
+        } else {
+            api_url_value(path[17..path.len() - 5].clone())
+        }
+        if (!is_safe_name(target)) {
+            return json_err("400 Bad Request", "invalid generate kube target")
+        }
+        if (find_pod_idx(st, target) is .Some(pi)) {
+            let p = st.pods[pi]
+            let yaml = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: \"${p.name}\"\nspec:\n  containers:\n  - name: \"${p.name}-infra\"\n    image: \"pause:latest\"\n"
+            return http_resp("200 OK", "application/x-yaml", yaml)
+        }
+        if (find_container_idx(st, target) is .Some(ci)) {
+            let c = st.containers[ci]
+            let cimg = if (is_safe_image_ref(c.image) && !c.image.contains("..")) { c.image.clone() } else { "alpine:latest" }
+            let yaml = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: \"${c.name}\"\nspec:\n  containers:\n  - name: \"${c.name}\"\n    image: \"$cimg\"\n"
+            return http_resp("200 OK", "application/x-yaml", yaml)
+        }
+        return json_err("404 Not Found", "no such pod or container: $target")
     }
 
     if ((path == "/events" || path == "/libpod/events") && method == "GET") {
@@ -3002,6 +3376,51 @@ priv fn api_inspect(st: EngineState, target: str, libpod: bool) -> str
     let size = api_image_size(manifest)
     let json = "{\"Id\":\"$id\",\"Digest\":\"${image.digest}\",\"RepoTags\":$tags,\"RepoDigests\":$repo_digests,\"Os\":\"linux\",\"Architecture\":\"arm64\",\"Size\":$size,\"Config\":$process,\"RootFS\":{\"Type\":\"layers\",\"Layers\":$layers}}"
     http_resp("200 OK", "application/json", json)
+}
+
+priv fn api_image_history(st: EngineState, target: str) -> str
+    needs { std.sys.Fs, ImageNative, std.mem.Arena } {
+    let name = api_url_value(target)
+    if (name.len() == 0 || name.contains("..") || name.contains("\\")) {
+        return json_err("400 Bad Request", "invalid image name")
+    }
+    let .Some(image) = resolve_stored_image(st, name) else {
+        return json_err("404 Not Found", "no such local image: $name")
+    }
+    let data = api_blob(image, image.digest, 8192)
+    let manifest = std.json.Cursor.new(data.view_of())
+    let cfg_digest = try { manifest.field("config")?.str_or("digest", "")? } catch { _ => "" }
+    let id = if (stored_digest_valid(cfg_digest)) { cfg_digest[7..71].clone() } else { image.digest.clone() }
+    let tags = api_image_tags(st, image.digest)
+
+    let layer_sizes = try {
+        let out = Vec.new<u64>()
+        let lc = manifest.field("layers")?
+        loop {
+            let .Some(layer) = lc.next_elem() catch { _ => break } else { break }
+            out.push(layer.u64_or("size", 0) catch { _ => 0 })
+        }
+        out
+    } catch { _ => Vec.new<u64>() }
+
+    let entries = "["
+    let count: u64 = 0
+    if (layer_sizes.len() > 0) {
+        let idx = layer_sizes.len()
+        while (idx > 0) {
+            idx -= 1
+            if (count > 0) { entries.push(",") }
+            let entry_id = if (count == 0) { id.clone() } else { "<missing>" }
+            let entry_tags = if (count == 0) { tags.clone() } else { "[]" }
+            let sz = layer_sizes[idx]
+            entries.push("{\"id\":\"${json_escape(entry_id)}\",\"created\":0,\"created_by\":\"OCI layer ${idx + 1}\",\"size\":$sz,\"comment\":\"\",\"tags\":$entry_tags}")
+            count += 1
+        }
+    } else {
+        entries.push("{\"id\":\"${json_escape(id)}\",\"created\":0,\"created_by\":\"OCI image config\",\"size\":0,\"comment\":\"\",\"tags\":$tags}")
+    }
+    entries.push("]")
+    http_resp("200 OK", "application/json", entries)
 }
 
 priv fn api_image_load(mut st: EngineState, state_path: str, data: [u8]) -> str needs { ImageNative, std.mem.Arena, std.sys.Fs } {
@@ -3561,6 +3980,9 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         if (resolve_stored_image(st, image).is_some()) { return http_resp("204 No Content", "text/plain", "") }
         return json_err("404 Not Found", "No such local image")
     }
+    if (method == "GET" && path.starts_with("/libpod/images/") && path.ends_with("/history") && path.len() > 23) {
+        return api_image_history(st, path[15..(path.len() - 8)])
+    }
     if (method == "GET" && path.ends_with("/json") && path != "/images/json" && path != "/libpod/images/json") {
         if (path.starts_with("/images/")) {
             return api_inspect(st, path[8..(path.len() - 5)], false)
@@ -3681,7 +4103,7 @@ priv fn handle_pod_runtime_http(
     raw_path: str,
     _body: str,
 ) -> Option<str> needs { PortChildNative, std.mem.Arena } {
-    if (!path.starts_with("/libpod/pods/") || path == "/libpod/pods/create" || path == "/libpod/pods/json") {
+    if (!path.starts_with("/libpod/pods/") || path == "/libpod/pods/create" || path == "/libpod/pods/json" || path == "/libpod/pods/prune") {
         return .None
     }
     if (has_path_traversal(path)) {
