@@ -34,6 +34,10 @@ enum {
     BA_H2_FRAME_TYPE_CONTINUATION = 0x09,
     BA_H2_FLAG_END_STREAM = 0x01,
     BA_H2_FLAG_ACK = 0x01,
+    BA_H2_FLAG_END_HEADERS = 0x04,
+    BA_H2_FLAG_PADDED = 0x08,
+    BA_H2_FLAG_PRIORITY = 0x20,
+    BA_H2_MAX_HDR_BLOCK = 16384,
     BA_BYTESMSG_MAX_PAYLOAD = BA_RELAY_BUF_SIZE,
     BA_SESSION_MAX_CHUNK = 16000,
     BA_SESSION_MAX_FRAME = BA_SESSION_MAX_CHUNK + 32
@@ -515,6 +519,13 @@ typedef struct {
     size_t g_rx_len;
     uint8_t g_lpm[BA_RELAY_BUF_SIZE];
     size_t g_lpm_len;
+    uint8_t g_hdr_buf[BA_H2_MAX_HDR_BLOCK];
+    size_t g_hdr_len;
+    int g_hdr_active;
+    int g_hdr_end_stream;
+    int g_hdr_overflow;
+    int grpc_status_seen;
+    int grpc_status;
     int c_end_stream_sent;
     int g_end_stream_seen;
     int bridge_err;
@@ -533,6 +544,8 @@ typedef struct {
 
 static pthread_mutex_t g_relay_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_active_relays = 0;
+static int g_last_grpc_status_seen = 0;
+static int g_last_grpc_status = 0;
 static volatile int g_stop_all = 0;
 
 static uint64_t now_ms(void) {
@@ -724,6 +737,168 @@ static void h2_encode_window_update(uint32_t stream_id, uint32_t inc, uint8_t ou
     out[12] = (uint8_t)(inc & 0xFFu);
 }
 
+static int hpack_read_int(const uint8_t *buf, size_t len, size_t *pos,
+                          uint8_t prefix_bits, uint64_t *val_out) {
+    if (!buf || !pos || !val_out || *pos >= len) return -1;
+    if (prefix_bits < 1 || prefix_bits > 8) return -1;
+    uint8_t mask = (prefix_bits == 8) ? 0xFFu : (uint8_t)((1u << prefix_bits) - 1u);
+    uint64_t val = (uint64_t)(buf[(*pos)++] & mask);
+    if (val < (uint64_t)mask) {
+        *val_out = val;
+        return 0;
+    }
+    uint64_t mult = 0;
+    while (*pos < len) {
+        uint8_t b = buf[(*pos)++];
+        if (mult >= 63) return -1;
+        uint64_t add = (uint64_t)(b & 0x7Fu);
+        if (add > ((UINT64_MAX - val) >> mult)) return -1;
+        val += add << mult;
+        if ((b & 0x80u) == 0) {
+            *val_out = val;
+            return 0;
+        }
+        mult += 7;
+    }
+    return -1;
+}
+
+static int hpack_read_str(const uint8_t *buf, size_t len, size_t *pos,
+                          const uint8_t **str_out, size_t *str_len_out, int *is_huff_out) {
+    if (!buf || !pos || !str_out || !str_len_out || !is_huff_out || *pos >= len) return -1;
+    int is_huff = (buf[*pos] & 0x80u) != 0 ? 1 : 0;
+    uint64_t slen = 0;
+    if (hpack_read_int(buf, len, pos, 7, &slen) != 0) return -1;
+    if (slen > (uint64_t)(len - *pos)) return -1;
+    *str_out = buf + *pos;
+    *str_len_out = (size_t)slen;
+    *is_huff_out = is_huff;
+    *pos += (size_t)slen;
+    return 0;
+}
+
+static int parse_grpc_status_value(const uint8_t *val, size_t vlen, int is_huff, int *status_out) {
+    /* Fail closed on Huffman-encoded values because we cannot confirm status == 0 without decoding. */
+    if (is_huff || !val || vlen == 0 || vlen > 10 || !status_out) return -1;
+    uint64_t v = 0;
+    for (size_t i = 0; i < vlen; i++) {
+        if (val[i] < '0' || val[i] > '9') return -1;
+        v = v * 10u + (uint64_t)(val[i] - '0');
+        if (v > (uint64_t)0x7FFFFFFFu) return -1;
+    }
+    *status_out = (int)v;
+    return 0;
+}
+
+/* Inspect an HPACK-encoded HEADERS/CONTINUATION block for a grpc-status trailer.
+ * Zero heap allocation, strictly bounded. Sets *found_out = 1 when grpc-status is
+ * present, with *status_out set to the parsed non-negative code or -2 if invalid.
+ * Returns 0 on valid HPACK traversal, -1 on truncated/malformed HPACK block. */
+int ba_buildkit_hpack_find_grpc_status(const uint8_t *block, size_t block_len,
+                                       int *found_out, int *status_out) {
+    if (!found_out || !status_out) return -1;
+    *found_out = 0;
+    *status_out = 0;
+    if (block_len == 0) return 0;
+    if (!block) return -1;
+
+    size_t pos = 0;
+    while (pos < block_len) {
+        uint8_t b = block[pos];
+        if ((b & 0x80u) != 0) {
+            /* Indexed Header Field (RFC 7541 Section 6.1). */
+            uint64_t idx = 0;
+            if (hpack_read_int(block, block_len, &pos, 7, &idx) != 0 || idx == 0) return -1;
+        } else if ((b & 0xE0u) == 0x20u) {
+            /* Dynamic Table Size Update (RFC 7541 Section 6.3). */
+            uint64_t sz = 0;
+            if (hpack_read_int(block, block_len, &pos, 5, &sz) != 0) return -1;
+        } else {
+            /* Literal Header Field (Incremental 6-bit, Without/Never 4-bit). */
+            uint8_t pbits = ((b & 0xC0u) == 0x40u) ? 6 : 4;
+            uint64_t idx = 0;
+            if (hpack_read_int(block, block_len, &pos, pbits, &idx) != 0) return -1;
+
+            const uint8_t *name = NULL;
+            size_t name_len = 0;
+            int name_huff = 0;
+            if (idx == 0) {
+                if (hpack_read_str(block, block_len, &pos, &name, &name_len, &name_huff) != 0) {
+                    return -1;
+                }
+            }
+
+            const uint8_t *val = NULL;
+            size_t val_len = 0;
+            int val_huff = 0;
+            if (hpack_read_str(block, block_len, &pos, &val, &val_len, &val_huff) != 0) {
+                return -1;
+            }
+
+            if (idx == 0 && !name_huff && name_len == 11 &&
+                ascii_casecmp_n((const char *)name, "grpc-status", 11) == 0) {
+                int parsed = 0;
+                *found_out = 1;
+                if (parse_grpc_status_value(val, val_len, val_huff, &parsed) != 0) {
+                    *status_out = -2;
+                } else if (*status_out == 0) {
+                    *status_out = parsed;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static void bridge_hdr_append(ba_session_bridge_t *b, const uint8_t *frag, size_t frag_len) {
+    if (b->g_hdr_overflow || frag_len == 0) return;
+    if (frag_len > (size_t)BA_H2_MAX_HDR_BLOCK - b->g_hdr_len) {
+        b->g_hdr_overflow = 1;
+        return;
+    }
+    memcpy(b->g_hdr_buf + b->g_hdr_len, frag, frag_len);
+    b->g_hdr_len += frag_len;
+}
+
+static int bridge_hdr_finish(ba_session_bridge_t *b) {
+    int end_stream = b->g_hdr_end_stream;
+    int overflow = b->g_hdr_overflow;
+    size_t hlen = b->g_hdr_len;
+    b->g_hdr_active = 0;
+    b->g_hdr_end_stream = 0;
+    b->g_hdr_overflow = 0;
+    b->g_hdr_len = 0;
+
+    if (overflow) {
+        b->bridge_err = 1;
+        b->g_end_stream_seen = 1;
+        return -1;
+    }
+
+    int found = 0;
+    int status = 0;
+    if (ba_buildkit_hpack_find_grpc_status(b->g_hdr_buf, hlen, &found, &status) != 0) {
+        b->bridge_err = 1;
+        b->g_end_stream_seen = 1;
+        return -1;
+    }
+    if (found) {
+        b->grpc_status_seen = 1;
+        if (b->grpc_status == 0) {
+            b->grpc_status = status;
+        }
+        if (status != 0) {
+            b->bridge_err = 1;
+            b->g_end_stream_seen = 1;
+            return -1;
+        }
+    }
+    if (end_stream) {
+        b->g_end_stream_seen = 1;
+    }
+    return 0;
+}
+
 /* Drain complete gRPC LPM(BytesMessage) payloads from b->g_lpm into s->g2c.
  * Returns 1 if progress was made, 0 if waiting for data/backpressure, -1 on error. */
 static int bridge_drain_lpm(ba_relay_session_t *s) {
@@ -844,11 +1019,47 @@ static int bridge_pump_guest(ba_relay_session_t *s) {
                 return -1;
             }
         } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_HEADERS) {
-            if (sid == 1 && (fflags & (uint8_t)BA_H2_FLAG_END_STREAM) != 0) {
-                b->g_end_stream_seen = 1;
+            if (sid == 1) {
+                const uint8_t *frag = b->g_rx + BA_H2_FRAME_HEADER_LEN;
+                size_t frag_len = (size_t)flen;
+                if ((fflags & (uint8_t)BA_H2_FLAG_PADDED) != 0) {
+                    if (frag_len < 1) {
+                        b->bridge_err = 1;
+                        return -1;
+                    }
+                    size_t pad_len = frag[0];
+                    frag++;
+                    frag_len--;
+                    if (pad_len > frag_len) {
+                        b->bridge_err = 1;
+                        return -1;
+                    }
+                    frag_len -= pad_len;
+                }
+                if ((fflags & (uint8_t)BA_H2_FLAG_PRIORITY) != 0) {
+                    if (frag_len < 5) {
+                        b->bridge_err = 1;
+                        return -1;
+                    }
+                    frag += 5;
+                    frag_len -= 5;
+                }
+                b->g_hdr_len = 0;
+                b->g_hdr_overflow = 0;
+                b->g_hdr_end_stream = (fflags & (uint8_t)BA_H2_FLAG_END_STREAM) != 0 ? 1 : 0;
+                b->g_hdr_active = 1;
+                bridge_hdr_append(b, frag, frag_len);
+                if ((fflags & (uint8_t)BA_H2_FLAG_END_HEADERS) != 0) {
+                    if (bridge_hdr_finish(b) < 0) return -1;
+                }
             }
         } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_CONTINUATION) {
-            /* Consumed cleanly; response/trailer headers are not raw client bytes. */
+            if (sid == 1 && b->g_hdr_active) {
+                bridge_hdr_append(b, b->g_rx + BA_H2_FRAME_HEADER_LEN, (size_t)flen);
+                if ((fflags & (uint8_t)BA_H2_FLAG_END_HEADERS) != 0) {
+                    if (bridge_hdr_finish(b) < 0) return -1;
+                }
+            }
         } else if (ftype == (uint8_t)BA_H2_FRAME_TYPE_DATA) {
             if (sid != 1) {
                 b->bridge_err = 1;
@@ -965,7 +1176,9 @@ static void *relay_thread(void *arg) {
         if (b) {
             int pr = bridge_pump_guest(s);
             if (pr < 0) {
-                exit_reason = "bridge_proto_err";
+                exit_reason = (b->grpc_status_seen && b->grpc_status != 0)
+                    ? "grpc_status_err"
+                    : "bridge_proto_err";
                 break;
             }
             if (pr > 0) last_activity = now_ms();
@@ -1057,7 +1270,9 @@ static void *relay_thread(void *arg) {
                         b->g_rx_len += (size_t)n;
                         last_activity = now_ms();
                         if (bridge_pump_guest(s) < 0) {
-                            exit_reason = "bridge_proto_err";
+                            exit_reason = (b->grpc_status_seen && b->grpc_status != 0)
+                                ? "grpc_status_err"
+                                : "bridge_proto_err";
                             break;
                         }
                         if (b->g_end_stream_seen) guest_eof = 1;
@@ -1120,11 +1335,22 @@ static void *relay_thread(void *arg) {
 done:
     if (b) {
         fprintf(stderr,
-                "BUILDKIT_RELAY done reason=%s session_bridge=1 c2g=%llu g2c=%llu c_frames=%llu g_frames=%llu client_eof=%d guest_eof=%d\n",
+                "BUILDKIT_RELAY done reason=%s session_bridge=1 c2g=%llu g2c=%llu c_frames=%llu g_frames=%llu client_eof=%d guest_eof=%d grpc_status_seen=%d grpc_status=%d\n",
                 exit_reason, (unsigned long long)c2g_bytes, (unsigned long long)g2c_bytes,
                 (unsigned long long)b->c_frames_encoded, (unsigned long long)b->g_frames_decoded,
-                client_eof, guest_eof);
+                client_eof, guest_eof, b->grpc_status_seen, b->grpc_status);
+        int seen = b->grpc_status_seen;
+        int gst = b->grpc_status;
         free(b);
+        close(s->client_fd);
+        close(s->guest_fd);
+        free(s);
+        pthread_mutex_lock(&g_relay_mu);
+        if (g_active_relays > 0) g_active_relays--;
+        g_last_grpc_status_seen = seen;
+        g_last_grpc_status = gst;
+        pthread_mutex_unlock(&g_relay_mu);
+        return NULL;
     } else {
         fprintf(stderr, "BUILDKIT_RELAY done reason=%s c2g=%llu g2c=%llu client_eof=%d guest_eof=%d\n",
                 exit_reason, (unsigned long long)c2g_bytes, (unsigned long long)g2c_bytes,
@@ -1277,4 +1503,11 @@ int32_t ba_buildkit_relay_active(void) {
     int n = g_active_relays;
     pthread_mutex_unlock(&g_relay_mu);
     return n;
+}
+
+int32_t ba_buildkit_relay_last_grpc_status(void) {
+    pthread_mutex_lock(&g_relay_mu);
+    int st = g_last_grpc_status_seen ? g_last_grpc_status : -1;
+    pthread_mutex_unlock(&g_relay_mu);
+    return (int32_t)st;
 }

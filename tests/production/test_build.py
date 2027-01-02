@@ -54,8 +54,11 @@ extern int ba_buildkit_h2_data_encode(uint32_t stream_id, uint8_t flags, const u
 extern int ba_buildkit_h2_data_decode(const uint8_t *in, size_t in_len, uint32_t *stream_id_out, uint8_t *flags_out, const uint8_t **payload_out, size_t *payload_len_out);
 extern int ba_buildkit_session_frame_encode(uint32_t stream_id, uint8_t flags, const uint8_t *data, size_t data_len, uint8_t *out, size_t cap);
 extern int ba_buildkit_session_frame_decode(const uint8_t *in, size_t in_len, uint32_t *stream_id_out, uint8_t *flags_out, const uint8_t **data_out, size_t *data_len_out);
+extern int ba_buildkit_hpack_find_grpc_status(const uint8_t *block, size_t block_len, int *found_out, int *status_out);
 extern int32_t ba_buildkit_relay_start(int32_t client_fd, const uint8_t *head, uint64_t head_len);
 extern void ba_buildkit_relay_stop_all(void);
+extern int32_t ba_buildkit_relay_active(void);
+extern int32_t ba_buildkit_relay_last_grpc_status(void);
 
 static int contains_bytes(const uint8_t *hay, size_t hlen, const char *needle) {
     size_t nlen = strlen(needle);
@@ -320,10 +323,181 @@ static void test_relay_session_bridge(const char *sock_path) {
     const uint8_t goaway[] = {0, 0, 8, 0x07, 0x00, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0};
     assert(send(guest, goaway, sizeof(goaway), 0) == (ssize_t)sizeof(goaway));
 
-    ba_buildkit_relay_stop_all();
     close(guest);
     close(sv[1]);
     close(srv);
+    for (int i = 0; i < 200 && ba_buildkit_relay_active() > 0; i++) usleep(10000);
+    assert(ba_buildkit_relay_active() == 0);
+}
+
+static size_t build_hpack_literal(uint8_t *out, uint8_t prefix, const char *name, const char *val) {
+    size_t nlen = strlen(name);
+    size_t vlen = strlen(val);
+    size_t pos = 0;
+    out[pos++] = prefix;
+    out[pos++] = (uint8_t)nlen;
+    memcpy(out + pos, name, nlen);
+    pos += nlen;
+    out[pos++] = (uint8_t)vlen;
+    memcpy(out + pos, val, vlen);
+    pos += vlen;
+    return pos;
+}
+
+static void send_h2_frame(int fd, uint8_t type, uint8_t flags, uint32_t sid,
+                          const uint8_t *payload, size_t len) {
+    uint8_t hdr[9] = {
+        (uint8_t)((len >> 16) & 0xFFu),
+        (uint8_t)((len >> 8) & 0xFFu),
+        (uint8_t)(len & 0xFFu),
+        type,
+        flags,
+        (uint8_t)((sid >> 24) & 0x7Fu),
+        (uint8_t)((sid >> 16) & 0xFFu),
+        (uint8_t)((sid >> 8) & 0xFFu),
+        (uint8_t)(sid & 0xFFu)
+    };
+    assert(send(fd, hdr, 9, 0) == 9);
+    if (len > 0) {
+        assert(send(fd, payload, len, 0) == (ssize_t)len);
+    }
+}
+
+static void test_hpack_grpc_status_parser(void) {
+    uint8_t buf[256];
+    int found = 0, status = 0;
+
+    /* 1. grpc-status: 0 with without-indexing (0x00), incremental (0x40), never-indexed (0x10). */
+    const uint8_t prefixes[] = {0x00, 0x40, 0x10};
+    for (size_t i = 0; i < 3; i++) {
+        size_t n = build_hpack_literal(buf, prefixes[i], "grpc-status", "0");
+        assert(ba_buildkit_hpack_find_grpc_status(buf, n, &found, &status) == 0);
+        assert(found == 1 && status == 0);
+    }
+
+    /* 2. Non-zero grpc-status with dynamic table size update + indexed header + case-insensitive name. */
+    size_t off = 0;
+    buf[off++] = 0x20; /* Dynamic table size update = 0 */
+    buf[off++] = 0x88; /* Indexed :status: 200 */
+    off += build_hpack_literal(buf + off, 0x00, "content-type", "application/grpc");
+    off += build_hpack_literal(buf + off, 0x00, "GRPC-STATUS", "13");
+    assert(ba_buildkit_hpack_find_grpc_status(buf, off, &found, &status) == 0);
+    assert(found == 1 && status == 13);
+
+    /* 3. Malformed non-numeric grpc-status fails closed (-2). */
+    size_t bad_n = build_hpack_literal(buf, 0x00, "grpc-status", "abc");
+    assert(ba_buildkit_hpack_find_grpc_status(buf, bad_n, &found, &status) == 0);
+    assert(found == 1 && status == -2);
+
+    /* 4. Huffman-encoded grpc-status value fails closed (-2). */
+    const uint8_t huff_val[] = {0x00, 0x0B, 'g','r','p','c','-','s','t','a','t','u','s', 0x81, 0x00};
+    assert(ba_buildkit_hpack_find_grpc_status(huff_val, sizeof(huff_val), &found, &status) == 0);
+    assert(found == 1 && status == -2);
+
+    /* 5. grpc-status: 0 followed by grpc-status: 7 preserves non-zero status 7. */
+    off = build_hpack_literal(buf, 0x00, "grpc-status", "0");
+    off += build_hpack_literal(buf + off, 0x00, "grpc-status", "7");
+    assert(ba_buildkit_hpack_find_grpc_status(buf, off, &found, &status) == 0);
+    assert(found == 1 && status == 7);
+
+    /* 6. Absent grpc-status -> found == 0. */
+    const uint8_t only_status[] = {0x88};
+    assert(ba_buildkit_hpack_find_grpc_status(only_status, sizeof(only_status), &found, &status) == 0);
+    assert(found == 0 && status == 0);
+
+    /* 7. Truncated HPACK block -> -1. */
+    const uint8_t trunc[] = {0x00, 0x0B, 'g', 'r', 'p', 'c'};
+    assert(ba_buildkit_hpack_find_grpc_status(trunc, sizeof(trunc), &found, &status) == -1);
+}
+
+static void run_relay_trailer_case(const char *sock_path, int use_continuation,
+                                   int use_pad_prio, const char *status_str,
+                                   int expected_status) {
+    unlink(sock_path);
+    int srv = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(srv >= 0);
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strcpy(addr.sun_path, sock_path);
+    assert(bind(srv, (struct sockaddr *)&addr, sizeof(addr)) == 0);
+    assert(listen(srv, 1) == 0);
+
+    int sv[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+
+    setenv("BLOODAINER_BUILDKIT_GUEST_SOCK", sock_path, 1);
+    setenv("BLOODAINER_BUILDKIT_SESSION_BRIDGE", "1", 1);
+
+    const char *head =
+        "POST /session HTTP/1.1\r\n"
+        "Connection: Upgrade\r\n"
+        "Upgrade: h2c\r\n"
+        "X-Docker-Expose-Session-Uuid: trailer-test-uuid\r\n"
+        "\r\n";
+    assert(ba_buildkit_relay_start(sv[0], (const uint8_t *)head, strlen(head)) == 0);
+    close(sv[0]);
+
+    int guest = accept(srv, NULL, NULL);
+    assert(guest >= 0);
+
+    char resp[256];
+    assert(recv(sv[1], resp, sizeof(resp) - 1, 0) > 0);
+
+    /* Consume client preface + SETTINGS + HEADERS. */
+    uint8_t preface[24], ftype = 0, fflags = 0, fpay[4096];
+    uint32_t fsid = 0;
+    size_t flen = 0;
+    assert(recv_exact(guest, preface, 24) == 24);
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+    assert(recv_h2_frame(guest, &ftype, &fflags, &fsid, fpay, sizeof(fpay), &flen) == 0);
+
+    /* Initial response HEADERS (:status: 200). */
+    const uint8_t resp_hdr[] = {0x88};
+    send_h2_frame(guest, 0x01, 0x04, 1, resp_hdr, sizeof(resp_hdr));
+
+    /* Trailer HEADERS (and optional CONTINUATION) carrying grpc-status. */
+    uint8_t block[128];
+    size_t blen = build_hpack_literal(block, 0x00, "grpc-status", status_str);
+    if (use_continuation) {
+        size_t split = 6;
+        if (use_pad_prio) {
+            uint8_t padded[160];
+            size_t poff = 0;
+            padded[poff++] = 2; /* pad_len */
+            padded[poff++] = 0; padded[poff++] = 0; padded[poff++] = 0; padded[poff++] = 0; padded[poff++] = 15; /* priority */
+            memcpy(padded + poff, block, split);
+            poff += split;
+            padded[poff++] = 0; padded[poff++] = 0; /* padding */
+            send_h2_frame(guest, 0x01, 0x01 | 0x08 | 0x20, 1, padded, poff);
+        } else {
+            send_h2_frame(guest, 0x01, 0x01, 1, block, split);
+        }
+        send_h2_frame(guest, 0x09, 0x04, 1, block + split, blen - split);
+    } else {
+        send_h2_frame(guest, 0x01, 0x01 | 0x04, 1, block, blen);
+    }
+
+    /* Half-close client side so grpc-status: 0 finishes promptly. */
+    shutdown(sv[1], SHUT_WR);
+    for (int i = 0; i < 300 && ba_buildkit_relay_active() > 0; i++) usleep(10000);
+    assert(ba_buildkit_relay_active() == 0);
+    assert(ba_buildkit_relay_last_grpc_status() == expected_status);
+
+    close(guest);
+    close(sv[1]);
+    close(srv);
+    unlink(sock_path);
+}
+
+static void test_relay_grpc_status_trailers(const char *sock_path) {
+    char tpath[256];
+    snprintf(tpath, sizeof(tpath), "%s.t", sock_path);
+    run_relay_trailer_case(tpath, 0, 0, "0", 0);
+    run_relay_trailer_case(tpath, 0, 0, "13", 13);
+    run_relay_trailer_case(tpath, 1, 0, "2", 2);
+    run_relay_trailer_case(tpath, 1, 1, "0", 0);
+    ba_buildkit_relay_stop_all();
 }
 
 static void test_bytesmsg_framing_roundtrip(void) {
@@ -504,8 +678,10 @@ int main(int argc, char **argv) {
     test_exporter_and_publish_guard();
     test_bytesmsg_framing_roundtrip();
     test_bytesmsg_framing_refusals();
+    test_hpack_grpc_status_parser();
     test_relay_session_reject_before_101(argv[1]);
     test_relay_session_bridge(argv[1]);
+    test_relay_grpc_status_trailers(argv[1]);
     printf("OK\n");
     return 0;
 }
@@ -554,6 +730,10 @@ class Contract(unittest.TestCase):
             )
             self.assertEqual(run.returncode, 0, f"C harness failed:\nstdout={run.stdout}\nstderr={run.stderr}")
             self.assertIn("OK", run.stdout)
+            self.assertIn("grpc_status_seen=1 grpc_status=0", run.stderr)
+            self.assertIn("reason=grpc_status_err", run.stderr)
+            self.assertIn("grpc_status_seen=1 grpc_status=13", run.stderr)
+            self.assertIn("grpc_status_seen=1 grpc_status=2", run.stderr)
             self.assertNotIn("DO_NOT_LOG_THIS_SECRET", run.stderr)
             self.assertNotIn("SUPER_SECRET_KEY_VALUE", run.stderr)
         finally:
