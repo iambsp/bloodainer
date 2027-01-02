@@ -61,6 +61,10 @@ pub struct PodRec {
     pub labels: str
     pub infra_container_id: str
     pub hostname: str
+    pub infra_pid: i32
+    pub shared_namespaces: str
+    pub requested_namespaces: str
+    pub infra_vsock_uds: str
 }
 
 pub struct ImageRec {
@@ -581,7 +585,7 @@ priv fn serialize_state_images(st: EngineState, images: Vec<ImageRec>) -> str {
         out.push("M\t${tsv_clean(m.container_id)}\t${tsv_clean(m.volume_name)}\t${tsv_clean(m.dest)}\t$ro\n")
     }
     for p in st.pods {
-        out.push("P\t${tsv_clean(p.id)}\t${tsv_clean(p.name)}\t${tsv_clean(p.status)}\t${p.created}\t${tsv_clean(p.infra_container_id)}\t${tsv_clean(p.hostname)}\t${tsv_clean(labels_or_empty(p.labels))}\n")
+        out.push("P\t${tsv_clean(p.id)}\t${tsv_clean(p.name)}\t${tsv_clean(p.status)}\t${p.created}\t${tsv_clean(p.infra_container_id)}\t${tsv_clean(p.hostname)}\t${tsv_clean(labels_or_empty(p.labels))}\t${tsv_clean(p.requested_namespaces)}\n")
     }
     for img in images {
         out.push("I\t${tsv_clean(img.id)}\t${tsv_clean(img.repo_tag)}\t${img.size_bytes}\t${img.config_id}\t${img.registry_digest}\n")
@@ -648,6 +652,13 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
             if (st.pods.len() < MAX_PODS && is_safe_name(parts[2])) {
                 let lbls = if (parts.len() >= 8) { labels_or_empty(parts[7]) } else { "{}" }
                 let host = if (parts.len() >= 7 && parts[6].len() > 0) { parts[6].clone() } else { parts[2].clone() }
+                let req_ns = if (parts.len() >= 9 && parts[8].len() > 0) {
+                    filter_verified_namespaces(parts[8])
+                } else {
+                    "ipc,net,uts,pid"
+                }
+                // Never persist live infra_pid or verified SharedNamespaces across restarts;
+                // they must be re-created/re-verified against a live guest agent.
                 st.pods.push(PodRec {
                     id: parts[1].clone(),
                     name: parts[2].clone(),
@@ -656,6 +667,10 @@ pub fn load_state_from_tsv(mut st: EngineState, text: str) {
                     labels: lbls,
                     infra_container_id: parts[5].clone(),
                     hostname: host,
+                    infra_pid: 0,
+                    shared_namespaces: "",
+                    requested_namespaces: req_ns,
+                    infra_vsock_uds: "",
                 })
             }
         } else if (parts.len() >= 4 && parts[0] == "I") {
@@ -1576,6 +1591,123 @@ priv fn format_rfc3339_utc(epoch: u64) -> str {
     "${pad4(year)}-${pad2(m)}-${pad2(d)}T${pad2(hour)}:${pad2(minute)}:${pad2(second)}Z"
 }
 
+priv fn pod_ns_token_allowed(tok: str) -> bool {
+    tok == "ipc" || tok == "net" || tok == "uts" || tok == "pid"
+}
+
+priv fn filter_verified_namespaces(raw: str) -> str {
+    let out = ""
+    let has_ipc = false
+    let has_net = false
+    let has_uts = false
+    let has_pid = false
+    for part in raw.split(",") {
+        let tok = part.trim()
+        if (tok == "ipc" && !has_ipc) { has_ipc = true }
+        else if (tok == "net" && !has_net) { has_net = true }
+        else if (tok == "uts" && !has_uts) { has_uts = true }
+        else if (tok == "pid" && !has_pid) { has_pid = true }
+    }
+    if (has_ipc) { out.push("ipc") }
+    if (has_net) {
+        if (out.len() > 0) { out.push(",") }
+        out.push("net")
+    }
+    if (has_uts) {
+        if (out.len() > 0) { out.push(",") }
+        out.push("uts")
+    }
+    if (has_pid) {
+        if (out.len() > 0) { out.push(",") }
+        out.push("pid")
+    }
+    out
+}
+
+priv fn parse_pod_requested_namespaces(body: str) -> Result<str, str> {
+    let raw = extract_json_str(body, "shared_namespaces", extract_json_str(body, "share_namespaces", ""))
+    if (raw.len() > 0) {
+        for part in raw.split(",") {
+            let tok = part.trim()
+            if (tok.len() > 0 && !pod_ns_token_allowed(tok)) {
+                return .Err("invalid shared namespace: $tok")
+            }
+        }
+        return .Ok(filter_verified_namespaces(raw))
+    }
+    let key_idx = body.find("\"shared_namespaces\"") catch {
+        NotFound => body.find("\"share_namespaces\"") catch { NotFound => return .Ok("ipc,net,uts,pid") }
+    }
+    let bracket = body[key_idx..body.len()].find("[") catch { NotFound => return .Ok("ipc,net,uts,pid") }
+    let start = key_idx + bracket + 1
+    let close = body[start..body.len()].find("]") catch { NotFound => return .Err("malformed shared_namespaces array") }
+    let inner = body[start..(start + close)].trim()
+    if (inner.len() == 0) {
+        return .Ok("")
+    }
+    let collected = ""
+    for item in inner.split(",") {
+        let t = item.trim()
+        if (t.len() >= 2 && t.byte(0) == 34 && t.byte(t.len() - 1) == 34) {
+            let tok = t[1..(t.len() - 1)].trim()
+            if (!pod_ns_token_allowed(tok)) {
+                return .Err("invalid shared namespace: $tok")
+            }
+            if (collected.len() > 0) { collected.push(",") }
+            collected.push(tok)
+        } else if (t.len() > 0) {
+            return .Err("invalid shared namespace entry")
+        }
+    }
+    .Ok(filter_verified_namespaces(collected))
+}
+
+priv fn shared_namespaces_json(ns_csv: str) -> str {
+    let filtered = filter_verified_namespaces(ns_csv)
+    if (filtered.len() == 0) {
+        return "[]"
+    }
+    let out = "["
+    let first = true
+    for part in filtered.split(",") {
+        if (!first) { out.push(",") }
+        first = false
+        out.push("\"$part\"")
+    }
+    out.push("]")
+    out
+}
+
+priv fn pod_execution_mode(p: PodRec) -> str {
+    let verified = filter_verified_namespaces(p.shared_namespaces)
+    if (p.infra_pid > 0 && verified.len() > 0) {
+        "guest-infra"
+    } else {
+        "host-metadata"
+    }
+}
+
+priv fn pod_notes(p: PodRec) -> str {
+    if (pod_execution_mode(p) == "guest-infra") {
+        "guest infra pause container active with verified shared kernel namespaces"
+    } else {
+        "host-metadata pod lifecycle only; no live guest infra container is attached"
+    }
+}
+
+priv fn parse_kv_token(resp: str, key: str) -> str {
+    let needle = "$key="
+    let pos = resp.find(needle) catch { NotFound => return "" }
+    let start = pos + needle.len()
+    let end = start
+    while (end < resp.len()) {
+        let b = resp.byte(end)
+        if (b == 32 || b == 10 || b == 13 || b == 9) { break }
+        end += 1
+    }
+    resp[start..end].clone()
+}
+
 priv fn pod_list_item_json(p: PodRec) -> str {
     let eid = json_escape(p.id)
     let ename = json_escape(p.name)
@@ -1583,7 +1715,8 @@ priv fn pod_list_item_json(p: PodRec) -> str {
     let state = pod_state_label(p.status)
     let created = format_rfc3339_utc(p.created)
     let lbls = labels_or_empty(p.labels)
-    "{\"Id\":\"$eid\",\"Name\":\"$ename\",\"Status\":\"$state\",\"Created\":\"$created\",\"Labels\":$lbls,\"InfraId\":\"$einfra\",\"Containers\":[{\"Id\":\"$einfra\",\"Names\":\"${ename}-infra\",\"Status\":\"$state\"}],\"ExecutionMode\":\"host-metadata\"}"
+    let mode = pod_execution_mode(p)
+    "{\"Id\":\"$eid\",\"Name\":\"$ename\",\"Status\":\"$state\",\"Created\":\"$created\",\"Labels\":$lbls,\"InfraId\":\"$einfra\",\"Containers\":[{\"Id\":\"$einfra\",\"Names\":\"${ename}-infra\",\"Status\":\"$state\"}],\"ExecutionMode\":\"$mode\"}"
 }
 
 priv fn pods_list_json(st: EngineState, raw_path: str) -> str {
@@ -1610,7 +1743,11 @@ priv fn pod_inspect_json(p: PodRec) -> str {
     let state = pod_state_label(p.status)
     let created = format_rfc3339_utc(p.created)
     let lbls = labels_or_empty(p.labels)
-    "{\"Id\":\"$eid\",\"Name\":\"$ename\",\"Created\":\"$created\",\"State\":\"$state\",\"Status\":\"$state\",\"Hostname\":\"$ehost\",\"Labels\":$lbls,\"InfraContainerId\":\"$einfra\",\"InfraConfig\":{\"PortBindings\":{},\"HostNetwork\":false,\"StaticIP\":\"\",\"NoManageResolvConf\":false,\"NoManageHostname\":false,\"NoManageHosts\":false},\"Containers\":[{\"Id\":\"$einfra\",\"Name\":\"${ename}-infra\",\"State\":\"$state\"}],\"NumContainers\":1,\"ExecutionMode\":\"host-metadata\",\"SharedNamespaces\":[],\"Notes\":\"host-metadata pod lifecycle only; shared guest kernel namespaces are not yet wired\"}"
+    let mode = pod_execution_mode(p)
+    let shared_json = shared_namespaces_json(p.shared_namespaces)
+    let notes = json_escape(pod_notes(p))
+    let ipid = if (p.infra_pid > 0) { p.infra_pid } else { 0 }
+    "{\"Id\":\"$eid\",\"Name\":\"$ename\",\"Created\":\"$created\",\"State\":\"$state\",\"Status\":\"$state\",\"Hostname\":\"$ehost\",\"Labels\":$lbls,\"InfraContainerId\":\"$einfra\",\"InfraPid\":$ipid,\"InfraConfig\":{\"PortBindings\":{},\"HostNetwork\":false,\"StaticIP\":\"\",\"NoManageResolvConf\":false,\"NoManageHostname\":false,\"NoManageHosts\":false},\"Containers\":[{\"Id\":\"$einfra\",\"Name\":\"${ename}-infra\",\"State\":\"$state\"}],\"NumContainers\":1,\"ExecutionMode\":\"$mode\",\"SharedNamespaces\":$shared_json,\"Notes\":\"$notes\"}"
 }
 
 priv fn pressure_tag(lvl: u32) -> HostPressure {
@@ -2446,6 +2583,10 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
         if (!is_safe_name(hostname)) {
             return json_err("400 Bad Request", "invalid pod hostname")
         }
+        let req_ns = match (parse_pod_requested_namespaces(body)) {
+            .Ok(ns) => ns,
+            .Err(msg) => return json_err("400 Bad Request", msg),
+        }
         st.next_seq += 1
         let id = format_pod_id(seq, "ba0d")
         let infra_id = format_pod_id(seq, "ba1f")
@@ -2458,6 +2599,10 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
             labels: labels,
             infra_container_id: infra_id,
             hostname: hostname,
+            infra_pid: 0,
+            shared_namespaces: "",
+            requested_namespaces: req_ns,
+            infra_vsock_uds: "",
         })
         push_event(mut st, "pod", "create", id.clone(), name)
         return http_resp("201 Created", "application/json", "{\"Id\":\"$id\"}")
@@ -2554,6 +2699,10 @@ pub fn handle_docker_http(mut st: EngineState, method: str, raw_path: str, body:
                 labels: "{\"app.kubernetes.io/managed-by\":\"bloodainer-play-kube\"}",
                 infra_container_id: infra_id,
                 hostname: pod_name.clone(),
+                infra_pid: 0,
+                shared_namespaces: "",
+                requested_namespaces: "ipc,net,uts,pid",
+                infra_vsock_uds: "",
             })
             push_event(mut st, "pod", "create", id.clone(), pod_name)
             return http_resp("200 OK", "application/json", "{\"Pods\":[{\"ID\":\"${json_escape(id)}\",\"ContainerErrors\":[]}]}")
@@ -3444,7 +3593,11 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
             }
         }
     }
-    let response = handle_docker_http(mut st, method, raw_path, body)
+    let pod_resp = handle_pod_runtime_http(mut st, method, path, raw_path, body)
+    let response = match (pod_resp) {
+        .Some(r) => r,
+        .None => handle_docker_http(mut st, method, raw_path, body),
+    }
     if (deleted_relay_pid > 0 && (response.contains(" 204 No Content\r\n") || (path.starts_with("/libpod/networks/") && response.contains(" 200 OK\r\n")))) {
         let _ = PortChildNative.kill(deleted_relay_pid, 15)
         let rcode: i32 = 0
@@ -3460,6 +3613,184 @@ priv fn serve_api_request(mut st: EngineState, conn: std.os.Fd, fd: i32, state_p
         }
     }
     response
+}
+
+priv fn resolve_pod_vsock_uds(st: EngineState, preferred: str) -> str needs { PortChildNative, std.mem.Arena } {
+    if (preferred.len() > 0) {
+        return preferred.clone()
+    }
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = PortChildNative.getenv_pod_vsock_uds(mut buf.items.slice_mut(0, 4096))
+    if (n > 0) {
+        let env_path = std.text.from_utf8_slice(buf.items.slice(0, n.to_u64())) catch { _ => "" }
+        if (env_path.len() > 0 && !env_path.contains("..")) {
+            return env_path
+        }
+    }
+    for r in st.runs {
+        if (r.child_pid > 0 && r.vsock_uds.len() > 0) {
+            return r.vsock_uds.clone()
+        }
+    }
+    ""
+}
+
+priv fn pod_guest_ctl(uds_path: str, cmd: str) -> Result<str, str> needs { PortChildNative, std.mem.Arena } {
+    let c_uds = std.ffi.CStr.from_str(uds_path) catch { _ => return .Err("invalid vsock uds path") }
+    let c_cmd = std.ffi.CStr.from_str(cmd) catch { _ => return .Err("invalid pod control command") }
+    let resp_buf = Vec.filled<u8>(2048, 0)
+    let resp_len: u64 = 0
+    let rc = PortChildNative.control_bav1(c_uds, c_cmd, mut resp_buf.items.slice_mut(0, 2048), mut resp_len)
+    if (rc != 0) {
+        return .Err("guest pod control RPC failed (rc=$rc)")
+    }
+    let text = std.text.from_utf8_slice(resp_buf.items.slice(0, resp_len)) catch { _ => return .Err("invalid UTF-8 from guest agent") }
+    if (!text.starts_with("OK ")) {
+        return .Err(text.trim())
+    }
+    .Ok(text)
+}
+
+/// Bridges `/libpod/pods/{target}/{start,stop,json}` and `DELETE /libpod/pods/{target}`
+/// to the live guest BAV1 agent when a vsock UDS is available. Never reports
+/// `SharedNamespaces` or `guest-infra` mode unless verified by the guest agent.
+priv fn handle_pod_runtime_http(
+    mut st: EngineState,
+    method: str,
+    path: str,
+    raw_path: str,
+    _body: str,
+) -> Option<str> needs { PortChildNative, std.mem.Arena } {
+    if (!path.starts_with("/libpod/pods/") || path == "/libpod/pods/create" || path == "/libpod/pods/json") {
+        return .None
+    }
+    if (has_path_traversal(path)) {
+        return .Some(json_err("400 Bad Request", "invalid path traversal sequence"))
+    }
+    let rest = path[13..path.len()].clone()
+    let slash = rest.find("/") catch { NotFound => rest.len() }
+    let target = rest[0..slash].clone()
+    let action = if (slash < rest.len()) { rest[slash..rest.len()].clone() } else { "" }
+    if (!is_safe_name(target)) {
+        return .Some(json_err("400 Bad Request", "invalid pod identifier"))
+    }
+    let .Some(i) = find_pod_idx(st, target) else {
+        return .None
+    }
+
+    if (action == "/json" && method == "GET") {
+        let uds = st.pods[i].infra_vsock_uds.clone()
+        if (uds.len() > 0 && st.pods[i].infra_pid > 0) {
+            let pid_id = st.pods[i].id.clone()
+            match (pod_guest_ctl(uds, agent_cmd_pod_inspect(pid_id))) {
+                .Ok(resp) => {
+                    let running = parse_kv_token(resp, "running")
+                    if (running == "1") {
+                        let ipid = std.num.parse_i32(parse_kv_token(resp, "infra_pid")) catch { _ => 0 }
+                        let shared = filter_verified_namespaces(parse_kv_token(resp, "shared"))
+                        st.pods[i].infra_pid = ipid
+                        st.pods[i].shared_namespaces = shared
+                    } else {
+                        st.pods[i].infra_pid = 0
+                        st.pods[i].shared_namespaces = ""
+                        st.pods[i].infra_vsock_uds = ""
+                        if (st.pods[i].status == "running") {
+                            st.pods[i].status = "stopped"
+                        }
+                    }
+                }
+                .Err(_) => {
+                    st.pods[i].infra_pid = 0
+                    st.pods[i].shared_namespaces = ""
+                    st.pods[i].infra_vsock_uds = ""
+                }
+            }
+        }
+        return .Some(http_resp("200 OK", "application/json", pod_inspect_json(st.pods[i])))
+    }
+
+    if (action == "/start" && method == "POST") {
+        if (st.pods[i].status == "running") {
+            return .Some(http_resp("304 Not Modified", "text/plain", ""))
+        }
+        let uds = resolve_pod_vsock_uds(st, st.pods[i].infra_vsock_uds.clone())
+        if (uds.len() == 0) {
+            // Honest host-metadata fallback when no live guest agent socket is attached.
+            return .None
+        }
+        let pid_id = st.pods[i].id.clone()
+        let pname = st.pods[i].name.clone()
+        let req_ns = if (st.pods[i].requested_namespaces.len() > 0) {
+            filter_verified_namespaces(st.pods[i].requested_namespaces)
+        } else {
+            "ipc,net,uts,pid"
+        }
+        let cmd = agent_cmd_pod_create(pid_id.clone(), if (req_ns.len() > 0) { req_ns } else { "default" })
+        match (pod_guest_ctl(uds.clone(), cmd)) {
+            .Ok(resp) => {
+                let ipid = std.num.parse_i32(parse_kv_token(resp, "infra_pid")) catch { _ => 0 }
+                let shared = filter_verified_namespaces(parse_kv_token(resp, "shared"))
+                if (ipid > 0 && shared.len() > 0) {
+                    st.pods[i].infra_pid = ipid
+                    st.pods[i].shared_namespaces = shared
+                    st.pods[i].infra_vsock_uds = uds
+                } else {
+                    st.pods[i].infra_pid = 0
+                    st.pods[i].shared_namespaces = ""
+                    st.pods[i].infra_vsock_uds = ""
+                }
+                st.pods[i].status = "running"
+                push_event(mut st, "pod", "start", pid_id.clone(), pname)
+                return .Some(http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid_id)}\"}"))
+            }
+            .Err(err) => {
+                st.pods[i].infra_pid = 0
+                st.pods[i].shared_namespaces = ""
+                st.pods[i].infra_vsock_uds = ""
+                return .Some(json_err("502 Bad Gateway", err))
+            }
+        }
+    }
+
+    if (action == "/stop" && method == "POST") {
+        if (st.pods[i].status == "stopped") {
+            return .Some(http_resp("304 Not Modified", "text/plain", ""))
+        }
+        let uds = st.pods[i].infra_vsock_uds.clone()
+        let pid_id = st.pods[i].id.clone()
+        let pname = st.pods[i].name.clone()
+        if (uds.len() > 0) {
+            let _ = pod_guest_ctl(uds, agent_cmd_pod_stop(pid_id.clone()))
+        }
+        st.pods[i].infra_pid = 0
+        st.pods[i].shared_namespaces = ""
+        st.pods[i].infra_vsock_uds = ""
+        st.pods[i].status = "stopped"
+        push_event(mut st, "pod", "stop", pid_id.clone(), pname)
+        return .Some(http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid_id)}\"}"))
+    }
+
+    if (action == "" && method == "DELETE") {
+        let force = is_query_true(raw_path, "force")
+        let pname = st.pods[i].name.clone()
+        if (st.pods[i].status == "running" && !force) {
+            return .Some(json_err("409 Conflict", "cannot remove running pod $pname without force=true"))
+        }
+        let uds = st.pods[i].infra_vsock_uds.clone()
+        let pid_id = st.pods[i].id.clone()
+        if (uds.len() > 0) {
+            let _ = pod_guest_ctl(uds, agent_cmd_pod_remove(pid_id.clone()))
+        }
+        try {
+            let _ = st.pods.remove(i)?
+        } catch {
+            std.NotFound { .. } => ()
+        }
+        push_event(mut st, "pod", "remove", pid_id.clone(), pname)
+        return .Some(http_resp("200 OK", "application/json", "{\"Errs\":[],\"Id\":\"${json_escape(pid_id)}\"}"))
+    }
+
+    .None
 }
 
 priv fn format_mounts_json(binds: [BindMountSpec]) -> str {

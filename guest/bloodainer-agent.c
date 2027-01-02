@@ -37,6 +37,7 @@
 #define BA_VSOCK_PORT       1024u
 #define BA_TELEMETRY_PORT   1026u
 #define BA_MAX_PROCS        32
+#define BA_MAX_PODS         16
 #define BA_FRAME_MAGIC      0x42415631u /* "BAV1" */
 #define BA_FRAME_HDR_LEN    16u
 #define BA_FRAME_MAX_PAY    65536u
@@ -76,7 +77,16 @@ typedef struct {
     char     cgroup[64];
 } ba_proc_t;
 
+typedef struct {
+    int      active;
+    char     id[65];
+    pid_t    infra_pid;
+    char     ns_mask[32];
+    char     cgroup[64];
+} ba_pod_t;
+
 static ba_proc_t g_procs[BA_MAX_PROCS];
+static ba_pod_t  g_pods[BA_MAX_PODS];
 static int g_sigchld_pipe[2] = { -1, -1 };
 
 static void on_sigchld(int sig) {
@@ -303,7 +313,326 @@ static void reap_children(int conn_fd) {
                 maybe_finish_proc(conn_fd, &g_procs[i]);
             }
         }
+        for (int i = 0; i < BA_MAX_PODS; i++) {
+            if (g_pods[i].active && g_pods[i].infra_pid == pid) {
+                if (g_pods[i].cgroup[0] != '\0') {
+                    cleanup_cgroup_v2(g_pods[i].cgroup);
+                    g_pods[i].cgroup[0] = '\0';
+                }
+                g_pods[i].infra_pid = -1;
+                g_pods[i].ns_mask[0] = '\0';
+            }
+        }
     }
+}
+
+static int is_valid_pod_id(const char *id) {
+    if (!id || id[0] == '\0') return 0;
+    size_t len = strlen(id);
+    if (len > 64) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)id[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9') || c == '-' || c == '_';
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+static int parse_ns_request(const char *req, int *want_ipc, int *want_net, int *want_uts, int *want_pid) {
+    *want_ipc = 0;
+    *want_net = 0;
+    *want_uts = 0;
+    *want_pid = 0;
+    if (!req || req[0] == '\0' || strcmp(req, "default") == 0) {
+        *want_ipc = 1;
+        *want_net = 1;
+        *want_uts = 1;
+        *want_pid = 1;
+        return 0;
+    }
+    const char *p = req;
+    while (*p != '\0') {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (len == 3 && strncmp(p, "ipc", 3) == 0) *want_ipc = 1;
+        else if (len == 3 && strncmp(p, "net", 3) == 0) *want_net = 1;
+        else if (len == 3 && strncmp(p, "uts", 3) == 0) *want_uts = 1;
+        else if (len == 3 && strncmp(p, "pid", 3) == 0) *want_pid = 1;
+        else return -1;
+        if (!comma) break;
+        p = comma + 1;
+    }
+    return 0;
+}
+
+static ba_pod_t *find_pod(const char *pod_id) {
+    for (int i = 0; i < BA_MAX_PODS; i++) {
+        if (g_pods[i].active && strcmp(g_pods[i].id, pod_id) == 0) return &g_pods[i];
+    }
+    return NULL;
+}
+
+static ba_pod_t *alloc_pod(const char *pod_id) {
+    ba_pod_t *existing = find_pod(pod_id);
+    if (existing) return existing;
+    for (int i = 0; i < BA_MAX_PODS; i++) {
+        if (!g_pods[i].active) {
+            memset(&g_pods[i], 0, sizeof(g_pods[i]));
+            g_pods[i].active = 1;
+            snprintf(g_pods[i].id, sizeof(g_pods[i].id), "%s", pod_id);
+            g_pods[i].infra_pid = -1;
+            return &g_pods[i];
+        }
+    }
+    return NULL;
+}
+
+static void verify_pod_namespaces(pid_t pid, int want_ipc, int want_net, int want_uts, int want_pid,
+                                  char *out_mask, size_t cap) {
+    out_mask[0] = '\0';
+#ifdef __linux__
+    if (pid <= 0) return;
+    struct {
+        const char *name;
+        int wanted;
+    } checks[4] = {
+        { "ipc", want_ipc },
+        { "net", want_net },
+        { "uts", want_uts },
+        { "pid", want_pid },
+    };
+    size_t pos = 0;
+    for (int i = 0; i < 4; i++) {
+        if (!checks[i].wanted) continue;
+        char target_path[128];
+        char self_path[128];
+        struct stat st_t, st_s;
+        snprintf(target_path, sizeof(target_path), "/proc/%d/ns/%s", (int)pid, checks[i].name);
+        snprintf(self_path, sizeof(self_path), "/proc/self/ns/%s", checks[i].name);
+        if (stat(target_path, &st_t) == 0 && stat(self_path, &st_s) == 0 &&
+            st_t.st_ino != st_s.st_ino) {
+            int n = snprintf(out_mask + pos, cap - pos, "%s%s", pos > 0 ? "," : "", checks[i].name);
+            if (n > 0 && (size_t)n < cap - pos) pos += (size_t)n;
+        }
+    }
+#else
+    (void)pid;
+    (void)want_ipc;
+    (void)want_net;
+    (void)want_uts;
+    (void)want_pid;
+    (void)cap;
+#endif
+}
+
+static void stop_pod_pid(ba_pod_t *pod) {
+    if (pod->infra_pid > 0) {
+        (void)kill(pod->infra_pid, SIGTERM);
+        int status = 0;
+        int waited = 0;
+        while (waited < 200) {
+            pid_t r = waitpid(pod->infra_pid, &status, WNOHANG);
+            if (r == pod->infra_pid || r < 0) break;
+            usleep(10000);
+            waited += 10;
+        }
+        if (kill(pod->infra_pid, 0) == 0) {
+            (void)kill(pod->infra_pid, SIGKILL);
+            (void)waitpid(pod->infra_pid, &status, 0);
+        }
+        pod->infra_pid = -1;
+    }
+    if (pod->cgroup[0] != '\0') {
+        cleanup_cgroup_v2(pod->cgroup);
+        pod->cgroup[0] = '\0';
+    }
+    pod->ns_mask[0] = '\0';
+}
+
+#ifdef __linux__
+static volatile sig_atomic_t g_infra_stop = 0;
+static void on_infra_stop(int sig) {
+    (void)sig;
+    g_infra_stop = 1;
+}
+#endif
+
+static int create_pod_infra(const char *pod_id, const char *ns_req, char *resp, size_t resp_cap) {
+    if (!is_valid_pod_id(pod_id)) {
+        snprintf(resp, resp_cap, "ERR invalid_pod_id\n");
+        return -1;
+    }
+    int want_ipc = 0, want_net = 0, want_uts = 0, want_pid = 0;
+    if (parse_ns_request(ns_req, &want_ipc, &want_net, &want_uts, &want_pid) != 0) {
+        snprintf(resp, resp_cap, "ERR invalid_ns_request\n");
+        return -1;
+    }
+#ifdef __linux__
+    ba_pod_t *existing = find_pod(pod_id);
+    if (existing && existing->infra_pid > 0 && kill(existing->infra_pid, 0) == 0) {
+        verify_pod_namespaces(existing->infra_pid, want_ipc, want_net, want_uts, want_pid,
+                              existing->ns_mask, sizeof(existing->ns_mask));
+        snprintf(resp, resp_cap, "OK pod_exists id=%s infra_pid=%d shared=%s\n",
+                 existing->id, (int)existing->infra_pid, existing->ns_mask);
+        return 0;
+    }
+    ba_pod_t *pod = existing ? existing : alloc_pod(pod_id);
+    if (!pod) {
+        snprintf(resp, resp_cap, "ERR max_pods\n");
+        return -1;
+    }
+    stop_pod_pid(pod);
+
+    int rdy_p[2] = { -1, -1 };
+    if (pipe(rdy_p) != 0) {
+        pod->active = 0;
+        snprintf(resp, resp_cap, "ERR pipe_failed errno=%d\n", errno);
+        return -1;
+    }
+
+    char short_id[13];
+    snprintf(short_id, sizeof(short_id), "%.12s", pod_id);
+    snprintf(pod->cgroup, sizeof(pod->cgroup), "pod-%s", short_id);
+    (void)setup_cgroup_v2(pod->cgroup, 64ull * 1024ull * 1024ull, 0, 32u);
+
+    pid_t mid = fork();
+    if (mid < 0) {
+        close(rdy_p[0]);
+        close(rdy_p[1]);
+        cleanup_cgroup_v2(pod->cgroup);
+        pod->cgroup[0] = '\0';
+        pod->active = 0;
+        snprintf(resp, resp_cap, "ERR fork_failed errno=%d\n", errno);
+        return -1;
+    }
+    if (mid == 0) {
+        close(rdy_p[0]);
+        char cgpath[256];
+        char pidbuf[32];
+        snprintf(cgpath, sizeof(cgpath), "%s/%s/cgroup.procs", BA_CGROUP_ROOT, pod->cgroup);
+        snprintf(pidbuf, sizeof(pidbuf), "%d", (int)getpid());
+        (void)write_text_file(cgpath, pidbuf);
+
+        /* Best-effort per-namespace unshare so unsupported flags do not mask supported ones.
+         * Actual shared namespaces are strictly verified below via /proc/<pid>/ns inode checks. */
+        if (want_ipc) (void)unshare(CLONE_NEWIPC);
+        if (want_uts) (void)unshare(CLONE_NEWUTS);
+        if (want_net) (void)unshare(CLONE_NEWNET);
+        int pid_unshared = (want_pid && unshare(CLONE_NEWPID) == 0);
+
+        if (pid_unshared) {
+            pid_t gc = fork();
+            if (gc < 0) {
+                int zero = 0;
+                (void)write(rdy_p[1], &zero, sizeof(zero));
+                close(rdy_p[1]);
+                _exit(126);
+            }
+            if (gc > 0) {
+                int reported = (int)gc;
+                (void)write(rdy_p[1], &reported, sizeof(reported));
+                close(rdy_p[1]);
+                _exit(0);
+            }
+        } else {
+            int reported = (int)getpid();
+            (void)write(rdy_p[1], &reported, sizeof(reported));
+        }
+        close(rdy_p[1]);
+        (void)prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        g_infra_stop = 0;
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_infra_stop;
+        (void)sigaction(SIGTERM, &sa, NULL);
+        (void)sigaction(SIGINT, &sa, NULL);
+        while (!g_infra_stop) {
+            pause();
+        }
+        _exit(0);
+    }
+
+    close(rdy_p[1]);
+    int reported_pid = 0;
+    ssize_t nr = read(rdy_p[0], &reported_pid, sizeof(reported_pid));
+    close(rdy_p[0]);
+
+    if (nr != (ssize_t)sizeof(reported_pid) || reported_pid <= 0) {
+        int st = 0;
+        (void)kill(mid, SIGKILL);
+        (void)waitpid(mid, &st, 0);
+        cleanup_cgroup_v2(pod->cgroup);
+        pod->cgroup[0] = '\0';
+        pod->active = 0;
+        snprintf(resp, resp_cap, "ERR infra_spawn_failed\n");
+        return -1;
+    }
+    if ((pid_t)reported_pid != mid) {
+        int st = 0;
+        (void)waitpid(mid, &st, 0);
+    }
+    pod->infra_pid = (pid_t)reported_pid;
+    verify_pod_namespaces(pod->infra_pid, want_ipc, want_net, want_uts, want_pid,
+                          pod->ns_mask, sizeof(pod->ns_mask));
+    snprintf(resp, resp_cap, "OK pod_created id=%s infra_pid=%d shared=%s\n",
+             pod->id, (int)pod->infra_pid, pod->ns_mask);
+    return 0;
+#else
+    (void)ns_req;
+    snprintf(resp, resp_cap, "ERR unsupported_host\n");
+    return -1;
+#endif
+}
+
+static int inspect_pod_infra(const char *pod_id, char *resp, size_t resp_cap) {
+    if (!is_valid_pod_id(pod_id)) {
+        snprintf(resp, resp_cap, "ERR invalid_pod_id\n");
+        return -1;
+    }
+    ba_pod_t *pod = find_pod(pod_id);
+    if (!pod) {
+        snprintf(resp, resp_cap, "ERR pod_not_found\n");
+        return -1;
+    }
+    int running = (pod->infra_pid > 0 && kill(pod->infra_pid, 0) == 0) ? 1 : 0;
+    if (running) {
+        verify_pod_namespaces(pod->infra_pid, 1, 1, 1, 1, pod->ns_mask, sizeof(pod->ns_mask));
+    } else {
+        pod->infra_pid = -1;
+        pod->ns_mask[0] = '\0';
+    }
+    snprintf(resp, resp_cap, "OK pod id=%s infra_pid=%d running=%d shared=%s\n",
+             pod->id, (int)(running ? pod->infra_pid : 0), running, pod->ns_mask);
+    return 0;
+}
+
+static int stop_pod_infra(const char *pod_id, char *resp, size_t resp_cap) {
+    if (!is_valid_pod_id(pod_id)) {
+        snprintf(resp, resp_cap, "ERR invalid_pod_id\n");
+        return -1;
+    }
+    ba_pod_t *pod = find_pod(pod_id);
+    if (pod) {
+        stop_pod_pid(pod);
+    }
+    snprintf(resp, resp_cap, "OK pod_stopped id=%s\n", pod_id);
+    return 0;
+}
+
+static int remove_pod_infra(const char *pod_id, char *resp, size_t resp_cap) {
+    if (!is_valid_pod_id(pod_id)) {
+        snprintf(resp, resp_cap, "ERR invalid_pod_id\n");
+        return -1;
+    }
+    ba_pod_t *pod = find_pod(pod_id);
+    if (pod) {
+        stop_pod_pid(pod);
+        pod->active = 0;
+        pod->id[0] = '\0';
+    }
+    snprintf(resp, resp_cap, "OK pod_removed id=%s\n", pod_id);
+    return 0;
 }
 
 static int start_proc(uint32_t sid, uid_t uid, gid_t gid, const char *cmdline, char *resp, size_t resp_cap) {
@@ -677,10 +1006,48 @@ static int handle_control_cmd(int conn_fd, const char *cmd, char *resp, size_t r
         snprintf(resp, resp_cap, "OK resized stream=%u %ux%u\n", sid, cols, rows);
         return 0;
     }
+    if (strncmp(cmd, "POD_CREATE ", 11) == 0) {
+        char pod_id[65];
+        char ns_req[64];
+        pod_id[0] = '\0';
+        ns_req[0] = '\0';
+        int n = sscanf(cmd + 11, "%64s %63s", pod_id, ns_req);
+        if (n < 1) {
+            snprintf(resp, resp_cap, "ERR bad_pod_create_args\n");
+            return -1;
+        }
+        return create_pod_infra(pod_id, n >= 2 ? ns_req : "default", resp, resp_cap);
+    }
+    if (strncmp(cmd, "POD_INSPECT ", 12) == 0) {
+        char pod_id[65];
+        if (sscanf(cmd + 12, "%64s", pod_id) != 1) {
+            snprintf(resp, resp_cap, "ERR bad_pod_inspect_args\n");
+            return -1;
+        }
+        return inspect_pod_infra(pod_id, resp, resp_cap);
+    }
+    if (strncmp(cmd, "POD_STOP ", 9) == 0) {
+        char pod_id[65];
+        if (sscanf(cmd + 9, "%64s", pod_id) != 1) {
+            snprintf(resp, resp_cap, "ERR bad_pod_stop_args\n");
+            return -1;
+        }
+        return stop_pod_infra(pod_id, resp, resp_cap);
+    }
+    if (strncmp(cmd, "POD_REMOVE ", 11) == 0) {
+        char pod_id[65];
+        if (sscanf(cmd + 11, "%64s", pod_id) != 1) {
+            snprintf(resp, resp_cap, "ERR bad_pod_remove_args\n");
+            return -1;
+        }
+        return remove_pod_infra(pod_id, resp, resp_cap);
+    }
     if (strcmp(cmd, "STATS") == 0) {
         int active = 0;
+        int active_pods = 0;
         for (int i = 0; i < BA_MAX_PROCS; i++) if (g_procs[i].active) active++;
-        snprintf(resp, resp_cap, "OK agent=bloodainer-pid1 cgroup_v2=1 nnp=1 active=%d\n", active);
+        for (int i = 0; i < BA_MAX_PODS; i++) if (g_pods[i].active && g_pods[i].infra_pid > 0) active_pods++;
+        snprintf(resp, resp_cap, "OK agent=bloodainer-pid1 cgroup_v2=1 nnp=1 active=%d pods=%d\n", active, active_pods);
         return 0;
     }
     if (strcmp(cmd, "POWEROFF") == 0) {
@@ -874,6 +1241,12 @@ static int serve_vsock_loop(void) {
             if (conn_closed) break;
         }
         close(conn_fd);
+    }
+    for (int i = 0; i < BA_MAX_PODS; i++) {
+        if (g_pods[i].active) {
+            stop_pod_pid(&g_pods[i]);
+            g_pods[i].active = 0;
+        }
     }
     for (int i = 0; i < BA_MAX_PROCS; i++) {
         if (g_procs[i].active) {
